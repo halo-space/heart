@@ -61,7 +61,7 @@ impl Access {
 
 pub(crate) enum Failure {
     Policy(Error),
-    Hook(Error),
+    Middleware(Error),
 }
 
 /// Interpret a completed decision in the Agent's existing lifecycle. This
@@ -69,7 +69,7 @@ pub(crate) enum Failure {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn check_permission<K, KF>(
     access: &Access,
-    hooks: &crate::runtime::agent::hooks::Hooks,
+    hooks: &crate::runtime::middlewares::Middlewares,
     mut metadata: serde_json::Map<String, serde_json::Value>,
     call: &crate::tool::Call,
     saved: Option<crate::runtime::agent::permission::State>,
@@ -83,7 +83,7 @@ where
     metadata.insert(
         "call".into(),
         serde_json::to_value(call).map_err(|_| {
-            Failure::Hook(Error::new(
+            Failure::Middleware(Error::new(
                 "INVALID_ARGUMENTS",
                 "cannot encode permission call",
             ))
@@ -97,15 +97,17 @@ where
     use crate::runtime::agent::permission::{State, identity};
     let mut state = match saved {
         Some(state) if state.stage != "complete" => {
-            state.validate(call, hooks.len()).map_err(Failure::Hook)?;
+            state
+                .validate(call, hooks.len())
+                .map_err(Failure::Middleware)?;
             state
         }
         _ => State::new(request.clone()),
     };
-    commit(state.clone()).await.map_err(Failure::Hook)?;
+    commit(state.clone()).await.map_err(Failure::Middleware)?;
     if state.stage == "before" {
         let input = Box::pin(hooks.apply_from_async(
-            crate::runtime::agent::hooks::Stage::Permission,
+            crate::runtime::middlewares::Stage::Permission,
             true,
             state.input.clone(),
             state.idx,
@@ -120,11 +122,11 @@ where
             cancellation,
         ))
         .await
-        .map_err(Failure::Hook)?;
+        .map_err(Failure::Middleware)?;
         state.input = input;
         state.stage = "check".into();
         state.idx = 0;
-        commit(state.clone()).await.map_err(Failure::Hook)?;
+        commit(state.clone()).await.map_err(Failure::Middleware)?;
     }
     // A saved decision is audit data, not a grant. Restoration always checks
     // current policy against the acknowledged before input, never after edits.
@@ -138,9 +140,9 @@ where
         state.output = Some(state.input.clone());
     }
     state.decision = Some(decision.clone());
-    commit(state.clone()).await.map_err(Failure::Hook)?;
+    commit(state.clone()).await.map_err(Failure::Middleware)?;
     let output = Box::pin(hooks.apply_from_async(
-        crate::runtime::agent::hooks::Stage::Permission,
+        crate::runtime::middlewares::Stage::Permission,
         false,
         state.output.clone().expect("after Request"),
         state.idx,
@@ -155,10 +157,10 @@ where
         cancellation,
     ))
     .await
-    .map_err(Failure::Hook)?;
+    .map_err(Failure::Middleware)?;
     state.output = Some(output);
     state.stage = "complete".into();
-    commit(state).await.map_err(Failure::Hook)?;
+    commit(state).await.map_err(Failure::Middleware)?;
     Ok(decision)
 }
 
@@ -167,7 +169,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn check_tool<K, KF>(
     access: &Access,
-    hooks: &crate::runtime::agent::hooks::Hooks,
+    hooks: &crate::runtime::middlewares::Middlewares,
     metadata: serde_json::Map<String, serde_json::Value>,
     call: &crate::tool::Call,
     cancellation: &Cancellation,

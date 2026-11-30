@@ -70,14 +70,19 @@ fn server_does_not_depend_on_harness() {
 }
 
 #[test]
-fn workflow_uses_only_the_agent_embedding_surface() {
-    let workflow = source("src/runtime/workflow");
+fn workflow_does_not_depend_on_agent_execution_internals() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut workflow = source("src/runtime/workflow");
+    // `runtime/workflow.rs` is the public facade and sits beside the module
+    // directory, so include it in the same dependency check.
+    workflow.push_str(
+        &std::fs::read_to_string(manifest.join("src/runtime/workflow.rs"))
+            .expect("workflow facade is readable"),
+    );
     for forbidden in [
         "crate::runtime::agent::chat",
         "crate::runtime::agent::react",
         "crate::runtime::agent::graph",
-        "crate::runtime::agent::history",
-        "crate::runtime::agent::memory",
         "crate::runtime::agent::model_steps",
         "crate::runtime::agent::completion",
         "crate::runtime::agent::lifecycle",
@@ -88,6 +93,20 @@ fn workflow_uses_only_the_agent_embedding_surface() {
             "Workflow must not depend on Agent execution internals: {forbidden}"
         );
     }
+}
+
+#[test]
+fn shared_runtime_memory_does_not_depend_on_agent_internals() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut memory = source("src/runtime/memory");
+    memory.push_str(
+        &std::fs::read_to_string(manifest.join("src/runtime/memory.rs"))
+            .expect("memory facade is readable"),
+    );
+    assert!(
+        !memory.contains("crate::runtime::agent"),
+        "shared Runtime memory must not depend on Agent internals"
+    );
 }
 
 #[test]

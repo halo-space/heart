@@ -30,12 +30,12 @@ use crate::core::dispatch::{Dispatch, ToolInputs};
 use crate::runtime::agent::access::Access;
 use crate::runtime::agent::checkpoint::{Backend, invalid as invalid_checkpoint};
 use crate::runtime::agent::graph::Graph;
-use crate::runtime::agent::history::{Execute, History};
-use crate::runtime::agent::hooks::Hooks;
 use crate::runtime::agent::node::Step;
 use crate::runtime::agent::subagent::SubAgent;
 use crate::runtime::agent::subagent::{Failure as SubAgentFailure, Progress as SubAgentProgress};
 use crate::runtime::agent::{State as AgentState, graph};
+use crate::runtime::memory::{Execute, Memory};
+use crate::runtime::middlewares::Middlewares;
 use crate::runtime::trace::fastrace::{Root, SpanScope};
 
 pub(crate) mod execution;
@@ -70,9 +70,9 @@ pub struct Builder<M = ()> {
     handoff_targets: Vec<String>,
     max_iters: usize,
     max_concurrency: usize,
-    hooks: Hooks,
+    hooks: Middlewares,
     access: Access,
-    history: History,
+    memory: Memory,
     id_fn: Option<fn() -> i64>,
     evaluator: Option<EvaluatorHandle>,
     checkpoint: Option<CheckpointSave>,
@@ -88,9 +88,9 @@ pub fn builder() -> Builder {
         handoff_targets: Vec::new(),
         max_iters: 20,
         max_concurrency: 100,
-        hooks: Hooks::default(),
+        hooks: Middlewares::default(),
         access: Access::default(),
-        history: History::default(),
+        memory: Memory::default(),
         id_fn: None,
         evaluator: None,
         checkpoint: None,
@@ -110,7 +110,7 @@ impl<M> Builder<M> {
             max_concurrency: self.max_concurrency,
             hooks: self.hooks,
             access: self.access,
-            history: self.history,
+            memory: self.memory,
             id_fn: self.id_fn,
             evaluator: self.evaluator,
             checkpoint: self.checkpoint,
@@ -124,7 +124,10 @@ impl<M> Builder<M> {
     }
 
     pub(crate) fn with_dispatch(mut self, dispatch: Dispatch) -> Self {
-        self.dispatch = dispatch;
+        // Harness adds Workspace-owned capabilities after the application has
+        // mounted ordinary Tools. Keep both sets until `build` validates the
+        // final namespace and constructs the runtime dispatch table.
+        self.dispatch = self.dispatch.append(dispatch);
         self
     }
 
@@ -211,12 +214,12 @@ impl<M> Builder<M> {
         self
     }
 
-    pub fn memory<S, L>(mut self, config: crate::runtime::agent::memory::Config<S, L>) -> Self
+    pub fn memory<S, L>(mut self, config: crate::runtime::memory::Config<S, L>) -> Self
     where
         S: crate::memory::short::Store + 'static,
         L: crate::memory::Memory + 'static,
     {
-        self.history.set(config);
+        self.memory.set(config);
         self
     }
 
@@ -266,7 +269,7 @@ where
                 "react max_concurrency must be positive",
             ));
         }
-        self.history.validate()?;
+        self.memory.validate()?;
         if self.dispatch.names().contains("plan") {
             return Err(Error::new(
                 "INVALID_ARGUMENTS",
@@ -285,7 +288,7 @@ where
             max_concurrency: self.max_concurrency,
             hooks: self.hooks,
             access: self.access,
-            history: self.history,
+            memory: self.memory,
             id_fn: self.id_fn,
             evaluator: self.evaluator,
             checkpoint: self.checkpoint,
@@ -303,9 +306,9 @@ pub struct Agent<M> {
     handoff_targets: std::sync::Arc<Vec<String>>,
     max_iters: usize,
     max_concurrency: usize,
-    hooks: Hooks,
+    hooks: Middlewares,
     access: Access,
-    history: History,
+    memory: Memory,
     #[doc(hidden)]
     pub id_fn: Option<fn() -> i64>,
     evaluator: Option<EvaluatorHandle>,
@@ -380,10 +383,10 @@ where
             self.replies.ensure_idle(&input.metadata)?;
         }
         let checkpoint = self.checkpoint.clone().filter(|_| !embedded);
-        let history = if embedded {
-            History::default()
+        let memory = if embedded {
+            Memory::default()
         } else {
-            self.history.clone()
+            self.memory.clone()
         };
         let checkpoint_id = checkpoint
             .as_ref()
@@ -492,13 +495,13 @@ where
                     &original,
                     &mut messages,
                     &mut run,
-                    &history,
+                    &memory,
                     &self.hooks,
                     &cancellation,
                 ))
                 .await?;
             } else {
-                run = history.resume(original.clone(), &cancellation).await?;
+                run = memory.resume(original.clone(), &cancellation).await?;
             }
             let dispatch = discovered_dispatch
                 .as_ref()

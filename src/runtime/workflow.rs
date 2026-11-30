@@ -23,7 +23,7 @@ use crate::Error;
 use crate::components::agent::{Input, Payload};
 use crate::components::message::{Messages, Role};
 use crate::components::node::{Signal, View};
-use crate::runtime::agent::history::{Execute, History};
+use crate::runtime::memory::Memory;
 use crate::runtime::workflow::node::ExecutionRef;
 
 pub use graph::{
@@ -176,16 +176,16 @@ impl Runtime {
     }
     pub fn memory<S, L>(
         mut self,
-        config: crate::runtime::agent::memory::Config<S, L>,
+        config: crate::runtime::memory::Config<S, L>,
     ) -> Result<Self, Error>
     where
         S: crate::memory::short::Store + 'static,
         L: crate::memory::Memory + 'static,
     {
         config.validate()?;
-        let mut history = History::default();
-        history.set(config);
-        self.engine_mut().memory = Some(history);
+        let mut memory = Memory::default();
+        memory.set(config);
+        self.engine_mut().memory = Some(memory);
         Ok(self)
     }
     pub fn with_checkpoint<C: crate::checkpoint::Checkpoint + 'static>(

@@ -1,5 +1,4 @@
-//! Settled model-call accounting for one Agent run. The history lifecycle uses
-//! the total when writing the Chat projection; persistence stays outside Runtime.
+//! Settled model-call accounting shared by Runtime execution owners.
 use std::sync::{Arc, Mutex};
 
 use crate::model::token::{self, Usage};

@@ -12,14 +12,66 @@ pub fn system_prompt(custom: Option<&str>) -> String {
         .to_owned()
 }
 
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll};
 
 use crate::components::message::{Message, Messages, Role};
 use crate::components::model::Error;
 use crate::components::model::chat::{Chat, Request};
 use crate::components::model::content::part::{Part, object};
-use crate::harness::state::Store;
-use serde_json::Value;
+use crate::harness::store::Store;
+use futures_core::Stream as EventStream;
+
+tokio::task_local! {
+    static CHAT_ID: Option<i64>;
+}
+
+/// Run one Harness request with its chat identity available to the model
+/// adapter. The identity remains in the public Input envelope and is not
+/// copied into provider-facing Message metadata.
+pub(crate) async fn with_chat_id<F, T>(chat_id: Option<i64>, future: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    CHAT_ID.scope(chat_id, future).await
+}
+
+/// Keeps the Harness chat identity available while the returned Agent stream
+/// is being polled. Agent `run` returns before the first model request is
+/// necessarily polled, so scoping only the `run` future would lose the id.
+#[doc(hidden)]
+pub struct Stream<S> {
+    inner: Pin<Box<S>>,
+    chat_id: Option<i64>,
+}
+
+impl<S> Stream<S> {
+    pub(crate) fn new(inner: S, chat_id: Option<i64>) -> Self {
+        Self {
+            inner: Box::pin(inner),
+            chat_id,
+        }
+    }
+}
+
+impl<S> EventStream for Stream<S>
+where
+    S: EventStream,
+{
+    type Item = S::Item;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
+        let this = unsafe { self.get_unchecked_mut() };
+        let mut inner = this.inner.as_mut();
+        let chat_id = this.chat_id;
+        let mut scoped = Box::pin(CHAT_ID.scope(
+            chat_id,
+            futures_util::future::poll_fn(|cx| inner.as_mut().poll_next(cx)),
+        ));
+        std::future::Future::poll(scoped.as_mut(), cx)
+    }
+}
 
 /// Chat adapter that refreshes Harness context immediately before each model
 /// request. Runtime continues to use only the ordinary `Chat` contract.
@@ -27,20 +79,11 @@ use serde_json::Value;
 pub struct ContextChat<M> {
     model: M,
     store: Arc<Mutex<Option<Arc<Store>>>>,
-    subagents: Arc<Mutex<Vec<String>>>,
 }
 
 impl<M> ContextChat<M> {
-    pub(crate) fn new(
-        model: M,
-        store: Arc<Mutex<Option<Arc<Store>>>>,
-        subagents: Arc<Mutex<Vec<String>>>,
-    ) -> Self {
-        Self {
-            model,
-            store,
-            subagents,
-        }
+    pub(crate) fn new(model: M, store: Arc<Mutex<Option<Arc<Store>>>>) -> Self {
+        Self { model, store }
     }
 }
 
@@ -64,17 +107,10 @@ where
         if let Some(store) = store
             && let Some(state) = store.load(&cancellation).await?
         {
-            let registered = self
-                .subagents
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            let session_id = request
-                .messages
-                .as_slice()
-                .iter()
-                .find_map(|message| message.metadata.get("session_id").and_then(Value::as_i64));
-            if let Some(context) = state.context_for(session_id, &registered)? {
+            let chat_id = CHAT_ID.try_with(|value| *value).ok().flatten();
+            if let Some(chat_id) = chat_id
+                && let Some(context) = state.context(chat_id)?
+            {
                 let mut context_message = Message::new(Role::System);
                 context_message.content.push(Part {
                     r#type: "text".into(),

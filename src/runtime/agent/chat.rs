@@ -26,14 +26,14 @@ use crate::components::{mcp::Server, skill::Skill};
 use crate::core::dispatch::{Dispatch, ToolInputs};
 use crate::runtime::agent::access::Access;
 use crate::runtime::agent::checkpoint::Backend;
-use crate::runtime::agent::history::{Execute, History};
-use crate::runtime::agent::hooks::Hooks;
 use crate::runtime::agent::node::Step;
 use crate::runtime::agent::step;
 use crate::runtime::agent::subagent::SubAgent;
 use crate::runtime::agent::subagent::{
     Failure as SubAgentFailure, Progress as SubAgentProgress, Root,
 };
+use crate::runtime::memory::{Execute, Memory};
+use crate::runtime::middlewares::Middlewares;
 use crate::runtime::trace::fastrace::{Root as TraceRoot, SpanScope};
 
 pub struct Builder<M = ()> {
@@ -41,11 +41,11 @@ pub struct Builder<M = ()> {
     system_prompt: Option<String>,
     dispatch: Option<Dispatch>,
     subagents: Vec<SubAgent>,
-    hooks: Hooks,
+    hooks: Middlewares,
     access: Access,
     evaluator: Option<EvaluatorHandle>,
     checkpoint: Option<CheckpointSave>,
-    history: History,
+    memory: Memory,
     #[doc(hidden)]
     pub max_concurrency: usize,
     id_fn: Option<fn() -> i64>,
@@ -57,11 +57,11 @@ pub fn builder() -> Builder {
         system_prompt: None,
         dispatch: None,
         subagents: Vec::new(),
-        hooks: Hooks::default(),
+        hooks: Middlewares::default(),
         access: Access::default(),
         evaluator: None,
         checkpoint: None,
-        history: History::default(),
+        memory: Memory::default(),
         max_concurrency: 100,
         id_fn: None,
     }
@@ -78,7 +78,7 @@ impl<M> Builder<M> {
             access: self.access,
             evaluator: self.evaluator,
             checkpoint: self.checkpoint,
-            history: self.history,
+            memory: self.memory,
             max_concurrency: self.max_concurrency,
             id_fn: self.id_fn,
         }
@@ -159,12 +159,12 @@ impl<M> Builder<M> {
     }
 
     /// Compose short history with explicitly selected long recall scopes.
-    pub fn memory<S, L>(mut self, config: crate::runtime::agent::memory::Config<S, L>) -> Self
+    pub fn memory<S, L>(mut self, config: crate::runtime::memory::Config<S, L>) -> Self
     where
         S: crate::memory::short::Store + 'static,
         L: crate::memory::Memory + 'static,
     {
-        self.history.set(config);
+        self.memory.set(config);
         self
     }
 
@@ -195,7 +195,7 @@ where
                 "agent limits must be positive",
             ));
         }
-        self.history.validate()?;
+        self.memory.validate()?;
         validate_subagents(&self.subagents)?;
         Ok(Agent {
             replies: Default::default(),
@@ -207,7 +207,7 @@ where
             access: self.access,
             evaluator: self.evaluator,
             checkpoint: self.checkpoint,
-            history: self.history,
+            memory: self.memory,
             max_concurrency: self.max_concurrency,
             id_fn: self.id_fn,
         })
@@ -220,11 +220,11 @@ pub struct Agent<M> {
     system_prompt: Option<String>,
     dispatch: Option<Dispatch>,
     subagents: Vec<SubAgent>,
-    hooks: Hooks,
+    hooks: Middlewares,
     access: Access,
     evaluator: Option<EvaluatorHandle>,
     checkpoint: Option<CheckpointSave>,
-    history: History,
+    memory: Memory,
     max_concurrency: usize,
     id_fn: Option<fn() -> i64>,
 }
@@ -292,10 +292,10 @@ where
         }
         let id_fn = crate::runtime::agent::scope::id_fn().or(self.id_fn);
         let checkpoint = self.checkpoint.clone().filter(|_| !embedded);
-        let history = if embedded {
-            History::default()
+        let memory = if embedded {
+            Memory::default()
         } else {
-            self.history.clone()
+            self.memory.clone()
         };
         let checkpoint_id = checkpoint
             .as_ref()
@@ -478,13 +478,13 @@ where
                     &original,
                     &mut preparation_messages,
                     &mut run,
-                    &history,
+                    &memory,
                     &self.hooks,
                     &cancellation,
                 ))
                 .await?;
             } else {
-                run = history.resume(original.clone(), &cancellation).await?;
+                run = memory.resume(original.clone(), &cancellation).await?;
             }
             let mut messages = preparation_messages.clone();
             if restored_waiting

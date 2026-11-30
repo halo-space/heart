@@ -1,9 +1,6 @@
 //! Agent-owned final-result processing, separate from an internal Model Step.
-use crate::runtime::agent::{
-    hooks::{Hooks, Stage},
-    model_steps,
-    node::Step,
-};
+use crate::runtime::agent::{model_steps, node::Step};
+use crate::runtime::middlewares::{Middlewares, Stage};
 use crate::{Cancellation, Error, Message, event::Event};
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +41,7 @@ impl State {
 }
 
 pub(super) async fn model(
-    hooks: &Hooks,
+    hooks: &Middlewares,
     mut saved: Step,
     mut commit: impl FnMut(Step) -> Result<(), Error>,
     cancellation: &Cancellation,
@@ -83,7 +80,7 @@ pub(super) async fn model(
 }
 
 pub(super) async fn agent(
-    hooks: &Hooks,
+    hooks: &Middlewares,
     mut saved: State,
     mut commit: impl FnMut(State) -> Result<(), Error>,
     cancellation: &Cancellation,

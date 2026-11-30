@@ -49,7 +49,7 @@ pub struct ToolBatchConfig {
     pub dispatch: Arc<Dispatch>,
     pub subagents: Vec<SubAgent>,
     pub access: Access,
-    pub hooks: Hooks,
+    pub hooks: Middlewares,
     pub metadata: Map<String, Value>,
     pub cancellation: Cancellation,
     pub max_concurrency: usize,
@@ -62,7 +62,7 @@ pub struct ToolBatchConfig {
 struct ToolExecution {
     dispatch: Arc<Dispatch>,
     access: Access,
-    hooks: Hooks,
+    hooks: Middlewares,
     metadata: Map<String, Value>,
     cancellation: Cancellation,
     steps: Arc<Mutex<Vec<Step>>>,
@@ -127,7 +127,7 @@ pub struct Events<S> {
     pub(super) request: Arc<Mutex<Option<Box<Request>>>>,
     pub(super) replayed_completion: bool,
     pub(super) finished: bool,
-    pub(super) hooks: Hooks,
+    pub(super) hooks: Middlewares,
     pub(super) dispatch: Option<Arc<Dispatch>>,
     pub(super) subagents: Vec<SubAgent>,
     pub(super) access: Access,
@@ -165,7 +165,12 @@ impl<S> std::fmt::Debug for Events<S> {
 
 impl<S> Events<S> {
     #[doc(hidden)]
-    pub fn new(provider: S, cancellation: Cancellation, input_tokens: u64, hooks: Hooks) -> Self {
+    pub fn new(
+        provider: S,
+        cancellation: Cancellation,
+        input_tokens: u64,
+        hooks: Middlewares,
+    ) -> Self {
         Self::new_with_trace(
             provider,
             cancellation,
@@ -179,7 +184,7 @@ impl<S> Events<S> {
         provider: S,
         cancellation: Cancellation,
         input_tokens: u64,
-        hooks: Hooks,
+        hooks: Middlewares,
         trace: TraceRoot,
     ) -> Self {
         let mut events = Self::empty_with_trace(cancellation, hooks, trace);
@@ -188,13 +193,13 @@ impl<S> Events<S> {
         events
     }
 
-    pub(super) fn empty(cancellation: Cancellation, hooks: Hooks) -> Self {
+    pub(super) fn empty(cancellation: Cancellation, hooks: Middlewares) -> Self {
         Self::empty_with_trace(cancellation, hooks, TraceRoot::noop())
     }
 
     pub(super) fn empty_with_trace(
         cancellation: Cancellation,
-        hooks: Hooks,
+        hooks: Middlewares,
         trace: TraceRoot,
     ) -> Self {
         Self {
@@ -1145,7 +1150,7 @@ impl<S: Stream<Item = Result<Event, Error>> + 'static> Events<S> {
 }
 
 pub(crate) async fn prepare_model(
-    hooks: &Hooks,
+    hooks: &Middlewares,
     steps: &Arc<Mutex<Vec<Step>>>,
     request: Request,
     cancellation: &Cancellation,

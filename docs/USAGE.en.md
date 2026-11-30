@@ -165,7 +165,11 @@ pub enum Event {
 Checkpoint stores the complete Runtime State as JSON. It is separate from Chat history and Memory; OpenTelemetry Trace is only an observability projection. The contract is asynchronous `save`, `load`, `delete`, and `validate_state`.
 
 ```rust
-let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::InMemory::new());
+let checkpoint_root = std::env::var("HEART_CHECKPOINT_DIR")
+    .unwrap_or_else(|_| "./heart-checkpoints".into());
+let checkpoint = std::sync::Arc::new(
+    halo::agent::core::checkpoint::file::File::new(checkpoint_root)?,
+);
 let runtime = halo::agent::workflow::Runtime::new(chat_id, workflow.clone())?
     .with_checkpoint(checkpoint.clone());
 runtime.save_checkpoint(&*checkpoint, &Cancellation::new()).await?;
@@ -175,7 +179,8 @@ let restored = halo::agent::workflow::Runtime::from_snapshot(chat_id, workflow, 
 
 Restore uses the same compiled definition and version, then loads the saved scene. Runtime reads saved facts instead of inferring success from a missing or present output. Waiting queues, attempts, failures, and completed nodes remain part of the State.
 
-No configured Checkpoint means no cross-process recovery. [`checkpoint.rs`](../examples/checkpoint.rs) is the complete example.
+The example uses the local File backend, so the current Runtime State remains available after a
+process restart. No configured Checkpoint means no cross-process recovery. [`checkpoint.rs`](../examples/checkpoint.rs) is the complete example.
 
 ---
 
@@ -441,27 +446,52 @@ second Harness execution loop. See [`console_harness.rs`](../examples/console_ha
 ### Durable Harness state
 
 Harness state is optional and separate from Runtime Checkpoint. Attach a
-`harness::state::Store` when prompts, memories, Skills, SubAgent descriptions,
-or a long-task Goal must survive the next Agent request:
+`harness::store::Store` when a long-task Goal must survive the next Agent
+request:
 
 ```rust,no_run
 let workspace = halo::agent::core::workspace::Local::new("./heart-workspace")?;
-let store = halo::harness::state::Store::new(workspace);
+let store = halo::harness::store::Store::new(workspace);
 let agent = halo::harness::builder()
     .model(chat)
     .state(store)
     .build()?;
 
-let item = halo::harness::state::Item { /* ... */ };
-let change = halo::harness::state::Change { /* ... */ };
-agent.refine(item, change, &halo::agent::Cancellation::new()).await?;
+agent
+    .update_goal(
+        1001,
+        halo::harness::state::Goal {
+            objective: "finish the report".into(),
+            status: halo::harness::state::GoalStatus::Active,
+            created_time: 1,
+            updated_time: 1,
+        },
+        &halo::agent::Cancellation::new(),
+    )
+    .await?;
 ```
 
-Each accepted refinement creates one new version and keeps the previous JSON
-snapshot under the Workspace. The model adapter reloads the latest state before
-each request, so a later request sees the newest context without a second
-execution loop. `harness::state::Store` currently persists to the configured
-local Workspace; a server or database-backed state contract is future work.
+Each Goal update creates one new version and keeps the previous JSON snapshot
+under the Workspace. The state map has one current Goal per `chat_id`. The
+model adapter reloads the latest Goal before each request, so a later request
+sees the newest context without a second execution loop. The history snapshots
+are the only Harness revision record; `State` does not duplicate a `changes`
+array. `harness::store::Store` currently persists to the configured local
+Workspace; a server or database-backed state contract is future work.
+Harness does not expose a Goal rollback operation. Correct a Goal with
+`update_goal`; starting a conversation from an earlier Chat message is a
+separate Chat-history operation.
+
+Runtime recovery is configured separately with the local File Checkpoint:
+
+```rust,no_run
+let checkpoint = halo::agent::core::checkpoint::file::File::new("./heart-checkpoints")?;
+let agent = halo::harness::builder()
+    .model(chat)
+    .state(store)
+    .checkpoint(checkpoint)
+    .build()?;
+```
 
 ---
 

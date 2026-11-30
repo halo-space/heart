@@ -6,6 +6,9 @@ use serde_json::Value;
 use crate::components::checkpoint::{Checkpoint, Error};
 use crate::{Cancellation, cancellation::check};
 
+/// Local file implementation of the current Runtime checkpoint.
+pub mod file;
+
 /// Zero-configuration checkpoint implementation. Each `id` has one
 /// current state and a later save atomically replaces that state.
 #[derive(Default)]

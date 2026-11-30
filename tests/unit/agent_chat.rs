@@ -172,7 +172,7 @@ fn stream_item_errors_and_normal_completion_are_terminal_once() {
         },
         Cancellation::new(),
         0,
-        Hooks::default(),
+        Middlewares::default(),
     );
     assert_eq!(
         next_now(&mut errored)
@@ -195,7 +195,7 @@ fn stream_item_errors_and_normal_completion_are_terminal_once() {
         },
         cancellation.clone(),
         0,
-        Hooks::default(),
+        Middlewares::default(),
     );
     assert!(matches!(
         next_now(&mut completed),
@@ -308,7 +308,7 @@ fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
                 steps: steps.clone(),
                 subagents: subagents.clone(),
                 access: Access::default(),
-                hooks: Hooks::default(),
+                hooks: Middlewares::default(),
                 metadata: Map::new(),
                 cancellation: Cancellation::new(),
                 max_concurrency: 2,
@@ -330,7 +330,7 @@ fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
                 steps,
                 subagents,
                 access: Access::default(),
-                hooks: Hooks::default(),
+                hooks: Middlewares::default(),
                 metadata: Map::new(),
                 cancellation: Cancellation::new(),
                 max_concurrency: 2,
@@ -403,7 +403,7 @@ fn batch_config(tool: BatchProbeTool, max_concurrency: usize) -> ToolBatchConfig
         dispatch: Arc::new(Dispatch::new().tools(tool)),
         subagents: Vec::new(),
         access: Access::default(),
-        hooks: Hooks::default(),
+        hooks: Middlewares::default(),
         metadata: Map::new(),
         cancellation: Cancellation::new(),
         max_concurrency,

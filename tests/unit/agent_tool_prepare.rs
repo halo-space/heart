@@ -95,7 +95,7 @@ fn fixture(fail: bool) -> (Dispatch, Access, Log, Step, Call) {
 fn both_strategies_share_reauthorization_and_native_before_acknowledgement() {
     block_on(async {
         let (dispatch, access, log, mut saved, call) = fixture(false);
-        let hooks = Hooks::default();
+        let hooks = Middlewares::default();
         let metadata = Map::new();
         let cancellation = Cancellation::new();
         let starting = saved.clone();
@@ -176,7 +176,7 @@ fn business_before_error_keeps_original_native_facts() {
         let result = tool_prepare(
             &dispatch,
             &access,
-            &Hooks::default(),
+            &Middlewares::default(),
             &Map::new(),
             None,
             None,
@@ -197,7 +197,7 @@ fn business_before_error_keeps_original_native_facts() {
 fn permission_middleware_error_is_control_failure_not_tool_feedback() {
     block_on(async {
         let (dispatch, access, log, saved, call) = fixture(false);
-        let mut hooks = Hooks::default();
+        let mut hooks = Middlewares::default();
         hooks.add(BrokenPermissionHook);
         let result = tool_prepare(
             &dispatch,
@@ -213,7 +213,7 @@ fn permission_middleware_error_is_control_failure_not_tool_feedback() {
             &Cancellation::new(),
         )
         .await;
-        assert!(matches!(result, Err(Failure::Hook(error)) if error.code == "BACKEND"));
+        assert!(matches!(result, Err(Failure::Middleware(error)) if error.code == "BACKEND"));
         assert!(log.lock().unwrap().is_empty());
     });
 }
@@ -225,7 +225,7 @@ fn failed_native_handoff_is_control_failure_without_second_authorization() {
         let result = tool_prepare(
             &dispatch,
             &access,
-            &Hooks::default(),
+            &Middlewares::default(),
             &Map::new(),
             None,
             None,
@@ -236,7 +236,7 @@ fn failed_native_handoff_is_control_failure_without_second_authorization() {
             &Cancellation::new(),
         )
         .await;
-        assert!(matches!(result, Err(Failure::Hook(error)) if error.code == "BACKEND"));
+        assert!(matches!(result, Err(Failure::Middleware(error)) if error.code == "BACKEND"));
         assert_eq!(*log.lock().unwrap(), ["authorize:Beijing", "before"]);
         assert_eq!(saved.stage.as_deref(), Some("before"));
         assert_eq!(saved.call, Some(call));

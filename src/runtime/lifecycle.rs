@@ -27,7 +27,7 @@ pub struct Methods<B, C, A, K> {
 }
 
 /// Advance only the unfinished methods in `[from, until)`. Business input and
-/// output types remain native; omitted Hooks are ordinary identity methods.
+/// output types remain native; omitted Middlewares are ordinary identity methods.
 /// Commit borrows successful values; the owner copies only what its native
 /// scene needs. A stateless caller need not clone large outputs for a no-op ack.
 #[doc(hidden)]

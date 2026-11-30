@@ -71,7 +71,7 @@ pub(crate) struct ReActState<M: Chat> {
     pub(crate) root: crate::runtime::agent::subagent::Root,
     pub(crate) partial: Message,
     pub(crate) done: bool,
-    pub(crate) hooks: Hooks,
+    pub(crate) hooks: Middlewares,
     pub(crate) access: Access,
     pub(crate) evaluator: Option<EvaluatorHandle>,
     pub(crate) metadata: Map<String, Value>,

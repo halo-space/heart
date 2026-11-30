@@ -6,11 +6,9 @@ use crate::runtime::agent::{node::Step, reply};
 use crate::runtime::lifecycle::{Methods, Phase, advance};
 use crate::{Cancellation, Error, Message, tool::Call};
 
-use super::{
-    access::{self, Access},
-    hooks::Hooks,
-};
+use super::access::{self, Access};
 use crate::core::dispatch::Dispatch;
+use crate::runtime::middlewares::Middlewares;
 use serde_json::{Map, Value};
 
 /// Close out observed unfinished Model output. Usage is accounted separately
@@ -45,10 +43,10 @@ pub fn model_unfinished(
     Some(usage)
 }
 
-/// Bind actual Model input to the same method driver used for all Hooks.
+/// Bind actual Model input to the same method driver used for all Middlewares.
 /// Only acknowledged transformations enter the actual owning Step.
 pub(super) async fn model_prepare(
-    hooks: &Hooks,
+    hooks: &Middlewares,
     mut saved: Step,
     mut commit: impl FnMut(Step) -> Result<(), Error>,
     cancellation: &Cancellation,
@@ -62,7 +60,7 @@ pub(super) async fn model_prepare(
         return Ok(request);
     }
     let result = Box::pin(hooks.apply_from(
-        super::hooks::Stage::Model,
+        crate::runtime::middlewares::Stage::Model,
         true,
         request,
         saved.idx.unwrap_or(0),
@@ -99,13 +97,13 @@ pub(super) async fn model_prepare(
 #[derive(Debug)]
 pub enum Failure {
     Policy(Error, Box<Call>),
-    Hook(Error),
+    Middleware(Error),
     Tool(Error),
 }
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
-        Self::Hook(error)
+        Self::Middleware(error)
     }
 }
 
@@ -117,7 +115,7 @@ impl From<Error> for Failure {
 pub async fn tool_prepare<K, KF, P, PF>(
     dispatch: &Dispatch,
     access: &Access,
-    hooks: &Hooks,
+    hooks: &Middlewares,
     metadata: &Map<String, Value>,
     interaction: Option<&reply::Handle>,
     id_fn: Option<fn() -> i64>,
@@ -138,11 +136,11 @@ where
         Some("call") => Phase::Call,
         Some("after" | "eval") => {
             return saved.call.clone().ok_or_else(|| {
-                Failure::Hook(Error::new("INVALID_STATE", "Tool step has no actual Call"))
+                Failure::Middleware(Error::new("INVALID_STATE", "Tool step has no actual Call"))
             });
         }
         _ => {
-            return Err(Failure::Hook(Error::new(
+            return Err(Failure::Middleware(Error::new(
                 "INVALID_STATE",
                 "invalid active Tool phase",
             )));
@@ -177,7 +175,7 @@ where
         },
         |effective| {
             let acknowledged = commit(effective);
-            async move { acknowledged.await.map_err(Failure::Hook) }
+            async move { acknowledged.await.map_err(Failure::Middleware) }
         },
         cancellation,
     )
@@ -203,7 +201,7 @@ where
 #[allow(clippy::too_many_arguments)]
 async fn authorize<P, PF>(
     access: &Access,
-    hooks: &Hooks,
+    hooks: &Middlewares,
     metadata: &Map<String, Value>,
     interaction: Option<&reply::Handle>,
     id_fn: Option<fn() -> i64>,
@@ -235,7 +233,7 @@ where
     .await
     .map_err(|failure| match failure {
         access::Failure::Policy(error) => Failure::Policy(error, Box::new(call.clone())),
-        access::Failure::Hook(error) => Failure::Hook(error),
+        access::Failure::Middleware(error) => Failure::Middleware(error),
     })
 }
 

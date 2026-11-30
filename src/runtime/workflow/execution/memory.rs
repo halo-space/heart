@@ -1,41 +1,41 @@
-//! Workflow history lifecycle: begin, resume, and close the short-memory record.
+//! Workflow memory lifecycle: begin, resume, and close the short-memory record.
 
 use super::*;
 
 impl Engine {
-    pub(super) async fn begin_history(
+    pub(super) async fn begin_memory(
         &mut self,
         initial_messages: &Messages,
         cancellation: &crate::Cancellation,
     ) -> Result<(), Error> {
-        let Some(history) = self.memory.clone() else {
+        let Some(memory) = self.memory.clone() else {
             return Ok(());
         };
-        if self.history_execute.is_some() {
+        if self.memory_execute.is_some() {
             return Ok(());
         }
         let input = messages_to_agent_input(initial_messages);
         let run = if self.state.initial.is_some() {
-            history
+            memory
                 .resume_for(input, crate::memory::short::Type::Workflow, cancellation)
                 .await?
         } else {
-            history
+            memory
                 .begin_for(input, crate::memory::short::Type::Workflow, cancellation)
                 .await?
         };
-        self.history_execute = Some(run);
+        self.memory_execute = Some(run);
         Ok(())
     }
 
-    pub(super) async fn close_history(
+    pub(super) async fn close_memory(
         &mut self,
         result: &Result<Messages, Error>,
     ) -> Result<(), Error> {
-        if self.history_closed {
+        if self.memory_closed {
             return Ok(());
         }
-        let Some(run) = self.history_execute.clone() else {
+        let Some(run) = self.memory_execute.clone() else {
             return Ok(());
         };
         let status = match result {
@@ -60,7 +60,7 @@ impl Engine {
         });
         run.close_workflow(status, message, Some(graph), Some(state))
             .await?;
-        self.history_closed = true;
+        self.memory_closed = true;
         Ok(())
     }
 }

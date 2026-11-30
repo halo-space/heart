@@ -389,7 +389,7 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                     return ToolProgress::Called(
                         index,
                         call,
-                        Box::new(Err(Failure::Hook(error))),
+                        Box::new(Err(Failure::Middleware(error))),
                         None,
                     );
                 }
@@ -410,7 +410,7 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                         return ToolProgress::Called(
                             index,
                             call,
-                            Box::new(Err(Failure::Hook(error))),
+                            Box::new(Err(Failure::Middleware(error))),
                             None,
                         );
                     }
@@ -668,7 +668,7 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                             tools::failed_message(&mut state.steps, &call.call_id, &message);
                             message
                         }
-                        Err(Failure::Hook(error)) => {
+                        Err(Failure::Middleware(error)) => {
                             tools::stopped(&mut state.steps, &call.call_id, &error);
                             state.done = true;
                             return emitted((Err(error), state));

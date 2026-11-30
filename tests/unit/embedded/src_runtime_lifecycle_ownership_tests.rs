@@ -314,7 +314,7 @@ async fn absent_hooks_pass_through_direct_tool_mounted_capabilities_and_workflow
         .await
         .unwrap()
     else {
-        panic!("default Hooks cannot wait")
+        panic!("default Middlewares cannot wait")
     };
     assert_eq!(messages.as_slice()[0].values, direct.values);
     assert_eq!(calls.load(Ordering::SeqCst), 3);

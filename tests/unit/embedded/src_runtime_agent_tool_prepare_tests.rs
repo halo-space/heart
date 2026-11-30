@@ -1,8 +1,8 @@
 #![allow(unused_imports)]
 use crate::core::dispatch::Dispatch;
 use crate::runtime::agent::access::Access;
-use crate::runtime::agent::hooks::Hooks;
 use crate::runtime::agent::lifecycle::{Failure, tool_prepare};
+use crate::runtime::middlewares::Middlewares;
 use halo::agent::middleware;
 use halo::agent::permission;
 use halo::agent::state::node::{Step, status::Status};

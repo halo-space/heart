@@ -36,9 +36,11 @@ async fn main() -> Result<(), Error> {
     builder.add_edge("answer", END).map_err(graph_error)?;
     let workflow = builder.compile().map_err(graph_error)?;
 
-    // InMemory is enough for this runnable example. Replace it with a
-    // persistent Checkpoint implementation to survive process restarts.
-    let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+    // File keeps the one current Runtime State per chat id across process
+    // restarts. Set HEART_CHECKPOINT_DIR to choose another local directory.
+    let checkpoint_root =
+        std::env::var("HEART_CHECKPOINT_DIR").unwrap_or_else(|_| "./heart-checkpoints".into());
+    let checkpoint = Arc::new(core::checkpoint::file::File::new(checkpoint_root)?);
     let runtime = Runtime::new(9001, workflow.clone())?.with_checkpoint(checkpoint.clone());
     let next_id = Arc::new(AtomicI64::new(1));
     let mut events = runtime

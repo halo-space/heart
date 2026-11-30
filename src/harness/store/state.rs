@@ -1,10 +1,10 @@
 //! Local persistence for the durable Harness state.
 //!
 //! The state model and validation remain in `harness::state`; this module
-//! owns only Workspace I/O, version locking and rollback persistence.
+//! owns only Workspace I/O, version locking and revision persistence.
 
-use super::state::{Change, Goal, Item, State};
 use crate::components::workspace::Workspace;
+use crate::harness::state::{Goal, State};
 use crate::{Cancellation, Error};
 
 const LOCK_TIMEOUT_SECONDS: u64 = 300;
@@ -77,7 +77,10 @@ impl Store {
 
     async fn save_unlocked(&self, state: &State, cancellation: &Cancellation) -> Result<(), Error> {
         state.validate()?;
-        if let Some(current) = self.load_unlocked(cancellation).await? {
+        let current = self.load_unlocked(cancellation).await?;
+        self.clean_orphan_history(current.as_ref(), cancellation)
+            .await;
+        if let Some(current) = current {
             if state.version < current.version {
                 return Err(Error::new(
                     "CONFLICT",
@@ -107,7 +110,7 @@ impl Store {
         {
             // The history file was created for this version only. Remove it
             // when the current-state commit fails, otherwise a later
-            // rollback could restore a version that was never committed.
+            // A later save must not retain a snapshot that was never committed.
             let _ = self
                 .workspace
                 .delete(&history_path, &Cancellation::new())
@@ -117,75 +120,48 @@ impl Store {
         Ok(())
     }
 
-    /// Apply one accepted Refinement against the latest local state and save
-    /// the resulting version. The read happens immediately before the write,
-    /// so callers do not update an old in-memory snapshot by accident.
-    pub async fn refine(
-        &self,
-        item: Item,
-        change: Change,
-        cancellation: &Cancellation,
-    ) -> Result<State, Error> {
-        let _lock = self.lock(cancellation).await?;
-        let mut state = self.load_unlocked(cancellation).await?.unwrap_or_default();
-        state.upsert(item, change)?;
-        self.save_unlocked(&state, cancellation).await?;
-        Ok(state)
-    }
-
-    /// Update the current Goal as one versioned Harness change.
+    /// Replace the current Goal for one chat and save the next state version.
     pub async fn update_goal(
         &self,
+        chat_id: i64,
         goal: Goal,
-        change: Change,
         cancellation: &Cancellation,
     ) -> Result<State, Error> {
         let _lock = self.lock(cancellation).await?;
         let mut state = self.load_unlocked(cancellation).await?.unwrap_or_default();
-        state.update_goal(goal, change)?;
+        state.update_goal(chat_id, goal)?;
         self.save_unlocked(&state, cancellation).await?;
         Ok(state)
     }
 
-    /// Restore a historical snapshot as a new current version. The old
-    /// snapshot remains untouched and the rollback itself is recorded as an
-    /// accepted Harness change.
-    pub async fn rollback(
-        &self,
-        version: u64,
-        cancellation: &Cancellation,
-    ) -> Result<State, Error> {
-        if version == 0 {
-            return Err(Error::new(
-                "INVALID_ARGUMENTS",
-                "Harness rollback version must be positive",
-            ));
+    /// Remove history files newer than the current state commit. A history
+    /// file is only valid when its version is at most the version recorded by
+    /// `state.json`; a process can leave a newer file after crashing between
+    /// the two atomic file writes. Cleanup is best effort and never changes
+    /// the current state or turns a successful save into a cleanup failure.
+    async fn clean_orphan_history(&self, current: Option<&State>, cancellation: &Cancellation) {
+        let committed = current.map_or(0, |state| state.version);
+        let paths = match self
+            .workspace
+            .list(".heart/harness/history", false, cancellation)
+            .await
+        {
+            Ok(paths) => paths,
+            Err(error) if error.code == "NOT_FOUND" => return,
+            Err(_) => return,
+        };
+        for path in paths {
+            let Some(version) = path
+                .strip_prefix(".heart/harness/history/")
+                .and_then(|name| name.strip_suffix(".json"))
+                .and_then(|value| value.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            if version > committed {
+                let _ = self.workspace.delete(&path, &Cancellation::new()).await;
+            }
         }
-        let _lock = self.lock(cancellation).await?;
-        let path = format!(".heart/harness/history/{version}.json");
-        let bytes = self.workspace.read(&path, cancellation).await?;
-        let mut restored: State = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::new("INVALID_ARGUMENTS", "invalid Harness history JSON"))?;
-        restored.validate()?;
-        let current = self.load_unlocked(cancellation).await?.unwrap_or_default();
-        let next_version = current.version.saturating_add(1);
-        restored.version = next_version;
-        let now = now();
-        for item in &mut restored.items {
-            item.version = next_version;
-            item.updated_time = now;
-        }
-        restored.changes.push(Change {
-            id: format!("rollback-{version}-{next_version}"),
-            trigger: "rollback".into(),
-            version: next_version,
-            changes: vec![format!("restored version {version}")],
-            evidence: vec![format!("history:{version}")],
-            outcome: "accepted".into(),
-            created_time: now,
-        });
-        self.save_unlocked(&restored, cancellation).await?;
-        Ok(restored)
     }
 
     async fn lock(&self, cancellation: &Cancellation) -> Result<Lock, Error> {
@@ -242,11 +218,4 @@ impl Store {
             }
         }
     }
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| i64::try_from(duration.as_secs()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
 }

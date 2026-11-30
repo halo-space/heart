@@ -1,4 +1,4 @@
-use super::{Hooks, Stage};
+use super::{Middlewares, Stage};
 use crate::{Cancellation, Error, middleware::Middleware};
 use serde_json::{Value, json};
 use std::sync::{
@@ -34,7 +34,7 @@ async fn only_acknowledged_hook_transformations_advance_the_cursor() {
     let first_calls = Arc::new(AtomicUsize::new(0));
     let second_calls = Arc::new(AtomicUsize::new(0));
     let fail_second = Arc::new(AtomicBool::new(true));
-    let mut hooks = Hooks::default();
+    let mut hooks = Middlewares::default();
     hooks.add(Transform {
         key: "first",
         calls: Arc::clone(&first_calls),

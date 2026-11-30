@@ -318,7 +318,11 @@ let request = model::chat::Request {
 Checkpoint 保存一次 Runtime 的完整 JSON 现场，包含状态、图、节点执行事实、等待队列和恢复所需数据。它不是 Chat 历史，也不是 Trace；后端只实现 `save/load/delete/validate_state`。
 
 ```rust
-let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::InMemory::new());
+let checkpoint_root = std::env::var("HEART_CHECKPOINT_DIR")
+    .unwrap_or_else(|_| "./heart-checkpoints".into());
+let checkpoint = std::sync::Arc::new(
+    halo::agent::core::checkpoint::file::File::new(checkpoint_root)?,
+);
 let runtime = halo::agent::workflow::Runtime::new(chat_id, workflow.clone())?
     .with_checkpoint(checkpoint.clone());
 // 运行并消费事件流后，保存完整 State。
@@ -329,7 +333,7 @@ let restored = halo::agent::workflow::Runtime::from_snapshot(chat_id, workflow, 
 
 恢复使用同一个 Workflow Definition 和 Version，再把保存的现场加载到新的 Runtime。Runtime 只从 Checkpoint 读取已保存事实，不从“某个节点是否有输出”猜测成功；错误 Attempt、等待节点和已完成节点都以 State 中的事实为准。
 
-Checkpoint 后端可以是内存、数据库或应用自己的服务。没有配置 Checkpoint，就没有跨进程恢复能力；没有配置 Memory，也不会自动保存会话历史。
+示例使用本地 File 后端，所以进程重启后仍可读取当前 Runtime 现场。Checkpoint 后端也可以由应用实现为数据库或其他服务；没有配置 Checkpoint，就没有跨进程恢复能力；没有配置 Memory，也不会自动保存会话历史。
 
 ---
 
@@ -693,26 +697,48 @@ Permission 复制成另一套 Harness 执行循环；完整代码见
 
 ### 持久化 Harness 状态
 
-Harness 状态是可选的，并且与 Runtime Checkpoint 分开。需要让提示词、记忆、Skill、
-SubAgent 描述或长任务目标跨请求保留时，给 Harness 配置
-`harness::state::Store`：
+Harness 状态是可选的，并且与 Runtime Checkpoint 分开。需要让长任务目标跨请求保留时，
+给 Harness 配置 `harness::store::Store`：
 
 ```rust,no_run
 let workspace = halo::agent::core::workspace::Local::new("./heart-workspace")?;
-let store = halo::harness::state::Store::new(workspace);
+let store = halo::harness::store::Store::new(workspace);
 let agent = halo::harness::builder()
     .model(chat)
     .state(store)
     .build()?;
 
-let item = halo::harness::state::Item { /* ... */ };
-let change = halo::harness::state::Change { /* ... */ };
-agent.refine(item, change, &halo::agent::Cancellation::new()).await?;
+agent
+    .update_goal(
+        1001,
+        halo::harness::state::Goal {
+            objective: "完成报告".into(),
+            status: halo::harness::state::GoalStatus::Active,
+            created_time: 1,
+            updated_time: 1,
+        },
+        &halo::agent::Cancellation::new(),
+    )
+    .await?;
 ```
 
-每次接受的 Refinement 都会生成一个新版本，旧 JSON 快照保留在 Workspace 中。模型适配器
-会在每次请求前读取最新状态，因此后续请求自然使用最新上下文，不会再创建第二套执行循环。
-当前 `harness::state::Store` 只持久化到配置的本地 Workspace；服务端或数据库状态后端属于后续能力。
+每次更新 Goal 都会生成一个新版本，旧 JSON 快照保留在 Workspace 中。状态按 `chat_id`
+保存每个聊天当前的一个 Goal。模型适配器会在每次请求前读取对应聊天的最新 Goal，因此后续
+请求自然使用最新上下文，不会再创建第二套执行循环。历史快照是 Harness 唯一的版本记录，
+`State` 不再重复保存 `changes` 数组。当前 `harness::store::Store` 只持久化到配置的本地
+Workspace；服务端或数据库状态后端属于后续能力。Harness 不提供 Goal 回滚操作，目标有问题
+时使用 `update_goal` 修正；从较早 Chat 消息重新开始属于独立的 Chat 历史分支能力。
+
+Runtime 现场恢复单独配置本地 File Checkpoint：
+
+```rust,no_run
+let checkpoint = halo::agent::core::checkpoint::file::File::new("./heart-checkpoints")?;
+let agent = halo::harness::builder()
+    .model(chat)
+    .state(store)
+    .checkpoint(checkpoint)
+    .build()?;
+```
 
 ---
 

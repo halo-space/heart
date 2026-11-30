@@ -1,14 +1,15 @@
 //! Workflow execution engine and nested graph invocation.
 //!
-//! This module coordinates mutable Workflow execution. Retry, history, and
+//! This module coordinates mutable Workflow execution. Retry, memory, and
 //! nested graph concerns live in focused child modules; the parent exposes only
 //! the Runtime facade and graph contracts.
 
 use super::*;
+use crate::runtime::memory::{Execute, Memory};
 
 mod facts;
-mod history;
 mod input;
+mod memory;
 mod retry;
 mod run;
 mod subgraph;
@@ -29,9 +30,9 @@ pub(super) struct Engine {
     pub(super) state: State,
     pub(super) max_concurrency: usize,
     pub(super) checkpoint: Option<CheckpointSave>,
-    pub(super) memory: Option<History>,
-    pub(super) history_execute: Option<Execute>,
-    pub(super) history_closed: bool,
+    pub(super) memory: Option<Memory>,
+    pub(super) memory_execute: Option<Execute>,
+    pub(super) memory_closed: bool,
     // Derived from the parent's earlier Attempt.graph, not separate truth.
     // It supplies inherited scenes when a failed nested Graph Node is retried.
     pub(super) retry_source: Option<Box<graph::State>>,
@@ -215,8 +216,8 @@ impl Engine {
             max_concurrency: 100,
             checkpoint: None,
             memory: None,
-            history_execute: None,
-            history_closed: false,
+            memory_execute: None,
+            memory_closed: false,
             retry_source: None,
             recovery_reply: None,
             accepts_saved_replies: false,
@@ -249,8 +250,8 @@ impl Engine {
             max_concurrency: 100,
             checkpoint: None,
             memory: None,
-            history_execute: None,
-            history_closed: false,
+            memory_execute: None,
+            memory_closed: false,
             retry_source: None,
             recovery_reply: None,
             accepts_saved_replies: true,
@@ -520,7 +521,7 @@ impl Engine {
             }
             return result;
         }
-        self.begin_history(&initial_messages, &cancellation).await?;
+        self.begin_memory(&initial_messages, &cancellation).await?;
         let result = Box::pin(self.run_inner(initial_messages, next_exec_id, cancellation)).await;
         if let Err(error) = &result
             && error.code != "WAITING"
@@ -559,7 +560,7 @@ impl Engine {
             let state = self.snapshot()?;
             checkpoint(self.state.chat_id, state, crate::Cancellation::new()).await?;
         }
-        self.close_history(&result).await?;
+        self.close_memory(&result).await?;
         result
     }
 

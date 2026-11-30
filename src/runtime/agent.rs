@@ -1,4 +1,4 @@
-//! Agent execution support: mutable run graphs, node state and history.
+//! Agent execution support: mutable run graphs, node state and execution history.
 //!
 //! Chat/ReAct definitions, builders and the public run contract live in
 //! [`crate::agent`]. This module owns the Agent execution loop, mutable
@@ -7,8 +7,6 @@
 
 pub(crate) mod access;
 pub mod chat;
-pub(crate) mod history;
-pub(crate) mod hooks;
 pub(crate) mod lifecycle;
 pub mod memory;
 pub mod react;
@@ -26,7 +24,6 @@ pub(crate) mod reply;
 pub(crate) mod scope;
 pub mod status;
 pub(crate) mod step;
-pub(crate) mod usage;
 pub mod wait;
 
 use std::collections::BTreeMap;

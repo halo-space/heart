@@ -5,8 +5,8 @@ use crate::Cancellation;
 use crate::Error;
 use crate::components::agent::Input;
 use crate::components::message::Messages;
-use crate::runtime::agent::history::{Execute, History};
-use crate::runtime::agent::hooks::{Hooks, Stage as Hook};
+use crate::runtime::memory::{Execute, Memory};
+use crate::runtime::middlewares::{Middlewares, Stage as MiddlewareStage};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -82,14 +82,14 @@ pub(crate) async fn advance(
     query: &Input,
     messages: &mut Messages,
     run: &mut Execute,
-    history: &History,
-    hooks: &Hooks,
+    memory: &Memory,
+    hooks: &Middlewares,
     cancellation: &Cancellation,
 ) -> Result<(), Error> {
     let starting = state.stage == Stage::Start;
     if !starting {
         *run = crate::cancellation::cancellable(
-            Box::pin(history.resume(query.clone(), cancellation)),
+            Box::pin(memory.resume(query.clone(), cancellation)),
             cancellation,
         )
         .await?;
@@ -98,12 +98,12 @@ pub(crate) async fn advance(
         let mut invalid_identity = false;
         let result = hooks
             .apply_from(
-                Hook::Execute,
+                MiddlewareStage::Execute,
                 true,
                 state.input.clone(),
                 state.idx,
                 |idx, input| {
-                    if let Err(error) = history.check_identity(query, &input) {
+                    if let Err(error) = memory.check_identity(query, &input) {
                         invalid_identity = true;
                         return Err(error);
                     }
@@ -128,7 +128,7 @@ pub(crate) async fn advance(
                 cancellation
             };
             *run = crate::cancellation::cancellable(
-                Box::pin(history.begin(query.clone(), record_cancellation)),
+                Box::pin(memory.begin(query.clone(), record_cancellation)),
                 record_cancellation,
             )
             .await?;
@@ -137,7 +137,7 @@ pub(crate) async fn advance(
         result?;
         state.next(Stage::BeforePrompt);
     }
-    history.check_identity(query, &state.input)?;
+    memory.check_identity(query, &state.input)?;
     for (stage, before, next) in [
         (Stage::BeforePrompt, true, Stage::AfterPrompt),
         (Stage::AfterPrompt, false, Stage::History),
@@ -145,7 +145,7 @@ pub(crate) async fn advance(
         if state.stage == stage {
             hooks
                 .apply_from(
-                    Hook::SystemPrompt,
+                    MiddlewareStage::SystemPrompt,
                     before,
                     state.prompt.clone(),
                     state.idx,
@@ -161,7 +161,7 @@ pub(crate) async fn advance(
         }
     }
     if state.stage == Stage::History {
-        let recalled = history
+        let recalled = memory
             .load(state.input.metadata.clone(), hooks.clone(), cancellation)
             .await?;
         *messages =

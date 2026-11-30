@@ -73,7 +73,7 @@ pub(crate) struct ToolExecution {
     interaction: Option<crate::runtime::agent::reply::Handle>,
     id_fn: Option<fn() -> i64>,
     dispatch: std::sync::Arc<Dispatch>,
-    hooks: Hooks,
+    hooks: Middlewares,
     access: Access,
     metadata: Map<String, Value>,
     cancellation: Cancellation,

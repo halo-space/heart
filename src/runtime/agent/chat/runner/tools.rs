@@ -379,7 +379,7 @@ pub(super) async fn execute_tool(
         .map_err(|failure| match failure {
             crate::runtime::agent::lifecycle::Failure::Policy(error, _)
             | crate::runtime::agent::lifecycle::Failure::Tool(error) => error,
-            crate::runtime::agent::lifecycle::Failure::Hook(error) => {
+            crate::runtime::agent::lifecycle::Failure::Middleware(error) => {
                 control_failed = true;
                 error
             }

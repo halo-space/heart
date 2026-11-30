@@ -13,7 +13,7 @@ pub mod context;
 pub mod observe;
 pub mod policy;
 pub mod state;
-mod state_store;
+pub mod store;
 
 use crate::Cancellation;
 use crate::components::agent::{Error, Input};
@@ -29,13 +29,11 @@ pub use context::DEFAULT_SYSTEM_PROMPT;
 /// Start building the long-task Harness preset.
 pub fn builder() -> Builder {
     let state = Arc::new(std::sync::Mutex::new(None));
-    let subagents = Arc::new(std::sync::Mutex::new(Vec::new()));
     Builder {
         inner: react::builder().system_prompt(context::system_prompt(None)),
         workspace: None,
         policy: policy::Policy::default(),
         state,
-        subagents,
     }
 }
 
@@ -45,22 +43,18 @@ pub struct Builder<M = ()> {
     inner: react::Builder<M>,
     workspace: Option<Dispatch>,
     policy: policy::Policy,
-    state: Arc<std::sync::Mutex<Option<Arc<state::Store>>>>,
-    subagents: Arc<std::sync::Mutex<Vec<String>>>,
+    state: Arc<std::sync::Mutex<Option<Arc<store::Store>>>>,
 }
 
 impl<M> Builder<M> {
     pub fn model<N>(self, model: N) -> Builder<context::ContextChat<N>> {
         Builder {
-            inner: self.inner.model(context::ContextChat::new(
-                model,
-                Arc::clone(&self.state),
-                Arc::clone(&self.subagents),
-            )),
+            inner: self
+                .inner
+                .model(context::ContextChat::new(model, Arc::clone(&self.state))),
             workspace: self.workspace,
             policy: self.policy,
             state: self.state,
-            subagents: self.subagents,
         }
     }
 
@@ -85,15 +79,19 @@ impl<M> Builder<M> {
         self
     }
 
+    /// Register application Tools on the wrapped Agent.
+    ///
+    /// Workspace-backed tools stay available through `workspace`; this method
+    /// is for ordinary application tools that are not owned by a Workspace.
+    pub fn tools<I>(mut self, tools: I) -> Self
+    where
+        I: crate::core::dispatch::ToolInputs,
+    {
+        self.inner = self.inner.tools(tools);
+        self
+    }
+
     pub fn subagents(mut self, subagents: impl IntoIterator<Item = SubAgent>) -> Self {
-        let subagents = subagents.into_iter().collect::<Vec<_>>();
-        *self
-            .subagents
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = subagents
-            .iter()
-            .map(|subagent| subagent.name().to_owned())
-            .collect();
         self.inner = self.inner.subagents(subagents);
         self
     }
@@ -118,7 +116,7 @@ impl<M> Builder<M> {
         self
     }
 
-    pub fn memory<S, L>(mut self, config: crate::runtime::agent::memory::Config<S, L>) -> Self
+    pub fn memory<S, L>(mut self, config: crate::runtime::memory::Config<S, L>) -> Self
     where
         S: crate::memory::short::Store + 'static,
         L: crate::memory::Memory + 'static,
@@ -146,7 +144,7 @@ impl<M> Builder<M> {
 
     /// Attach the durable Harness state backend. Runtime Checkpoints and
     /// Memory remain separate stores with their existing responsibilities.
-    pub fn state(self, store: state::Store) -> Self {
+    pub fn state(self, store: store::Store) -> Self {
         *self
             .state
             .lock()
@@ -170,7 +168,6 @@ where
         Ok(Agent {
             inner,
             state: self.state,
-            subagents: self.subagents,
         })
     }
 }
@@ -179,8 +176,7 @@ where
 /// wrapped Runtime ReAct Agent and its configured Core components.
 pub struct Agent<M> {
     inner: react::Agent<M>,
-    state: Arc<std::sync::Mutex<Option<Arc<state::Store>>>>,
-    subagents: Arc<std::sync::Mutex<Vec<String>>>,
+    state: Arc<std::sync::Mutex<Option<Arc<store::Store>>>>,
 }
 
 impl<M> Agent<M> {
@@ -213,27 +209,11 @@ impl<M> Agent<M> {
         store.save(value, cancellation).await
     }
 
-    /// Apply one accepted Refinement and persist the next Harness version.
-    pub async fn refine(
-        &self,
-        item: state::Item,
-        change: state::Change,
-        cancellation: &Cancellation,
-    ) -> Result<state::State, Error> {
-        let store = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-            .ok_or_else(|| Error::new("NOT_CONFIGURED", "Harness state is not configured"))?;
-        store.refine(item, change, cancellation).await
-    }
-
     /// Update the persistent long-task Goal.
     pub async fn update_goal(
         &self,
+        chat_id: i64,
         goal: state::Goal,
-        change: state::Change,
         cancellation: &Cancellation,
     ) -> Result<state::State, Error> {
         let store = self
@@ -242,7 +222,7 @@ impl<M> Agent<M> {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
             .ok_or_else(|| Error::new("NOT_CONFIGURED", "Harness state is not configured"))?;
-        store.update_goal(goal, change, cancellation).await
+        store.update_goal(chat_id, goal, cancellation).await
     }
 }
 
@@ -250,7 +230,7 @@ impl<M> crate::components::agent::Agent for Agent<M>
 where
     M: Chat + 'static,
 {
-    type Stream = <react::Agent<M> as crate::components::agent::Agent>::Stream;
+    type Stream = context::Stream<<react::Agent<M> as crate::components::agent::Agent>::Stream>;
 
     async fn run(
         &self,
@@ -258,38 +238,20 @@ where
         stream: bool,
         cancellation: Cancellation,
     ) -> Result<Self::Stream, Error> {
-        let store = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let selected = if let Some(store) = store {
-            let registered = self
-                .subagents
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-            let state = store.load(&cancellation).await?;
-            if let Some(state) = state {
-                let session_id = input
-                    .metadata
-                    .get("session_id")
-                    .and_then(|value| value.as_i64());
-                state.context_for(session_id, &registered)?;
-                let selected = state.subagents();
-                (!selected.is_empty()).then_some(selected)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        self.inner
-            .run_with_subagents(input, stream, cancellation, selected.as_deref())
-            .await
+        let chat_id = input
+            .metadata
+            .get("chat_id")
+            .and_then(|value| value.as_i64());
+        let events =
+            context::with_chat_id(chat_id, self.inner.run(input, stream, cancellation)).await?;
+        Ok(context::Stream::new(events, chat_id))
     }
 
     async fn reply(&self, input: Input, cancellation: Cancellation) -> Result<(), Error> {
-        self.inner.reply(input, cancellation).await
+        let chat_id = input
+            .metadata
+            .get("chat_id")
+            .and_then(|value| value.as_i64());
+        context::with_chat_id(chat_id, self.inner.reply(input, cancellation)).await
     }
 }

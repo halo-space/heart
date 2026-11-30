@@ -4,7 +4,10 @@ use std::{
     time::Duration,
 };
 
+use crate::message::{Message, Messages, Role};
+use crate::model::token::Usage;
 use serde_json::{Map, Value, json};
+use std::sync::Mutex;
 use tokio::sync::Semaphore;
 
 use super::*;
@@ -15,7 +18,7 @@ use crate::{
     core,
     middleware::Middleware,
     model::content::part::Part,
-    runtime::agent::hooks::Hooks,
+    runtime::middlewares::Middlewares,
 };
 
 type WithSession<S> = crate::runtime::agent::memory::Config<
@@ -354,7 +357,7 @@ async fn run_with_hooks<S, L>(
     config: crate::runtime::agent::memory::Config<S, L>,
     id: i64,
     session_id: i64,
-    hooks: Hooks,
+    hooks: Middlewares,
 ) -> Messages
 where
     S: memory::short::Store + 'static,
@@ -367,16 +370,16 @@ async fn run_with_hooks_and_cancellation<S, L>(
     config: crate::runtime::agent::memory::Config<S, L>,
     id: i64,
     session_id: i64,
-    hooks: Hooks,
+    hooks: Middlewares,
     cancellation: &Cancellation,
 ) -> Messages
 where
     S: memory::short::Store + 'static,
     L: memory::Memory + 'static,
 {
-    let mut history = super::super::History::default();
-    history.set(config);
-    let messages = history
+    let mut memory = super::super::Memory::default();
+    memory.set(config);
+    let messages = memory
         .load(input(id, session_id).metadata, hooks, cancellation)
         .await
         .unwrap();
@@ -392,7 +395,7 @@ where
     S: memory::short::Store + 'static,
     L: memory::Memory + 'static,
 {
-    run_with_hooks(config, id, session_id, Hooks::default()).await
+    run_with_hooks(config, id, session_id, Middlewares::default()).await
 }
 
 async fn idle<S>(config: &WithSession<S>, id: i64) {
@@ -887,9 +890,14 @@ async fn foreground_cancellation_does_not_cancel_background_compression() {
     let config = config().await.with_compression(compressor.clone());
     seed(&config, 201, 101, chat::Status::Completed, Some(usage(10))).await;
     let cancellation = Cancellation::new();
-    let _ =
-        run_with_hooks_and_cancellation(config.clone(), 301, 101, Hooks::default(), &cancellation)
-            .await;
+    let _ = run_with_hooks_and_cancellation(
+        config.clone(),
+        301,
+        101,
+        Middlewares::default(),
+        &cancellation,
+    )
+    .await;
     entered(&compressor, 1).await;
     cancellation.cancel();
     compressor.release();
@@ -941,7 +949,7 @@ async fn compression_hooks_run_in_order_without_corrupting_usage() {
     let config = config().await.with_compression(compressor);
     seed(&config, 201, 101, chat::Status::Completed, Some(usage(10))).await;
     let log = Arc::new(Mutex::new(Vec::new()));
-    let mut hooks = Hooks::default();
+    let mut hooks = Middlewares::default();
     hooks.add(Hook {
         name: "a",
         log: log.clone(),
@@ -971,7 +979,7 @@ async fn compression_hook_error_never_fails_foreground_or_commits_summary() {
     let config = config().await.with_compression(compressor.clone());
     seed(&config, 201, 101, chat::Status::Completed, Some(usage(10))).await;
     let original = stored(&config).await;
-    let mut hooks = Hooks::default();
+    let mut hooks = Middlewares::default();
     hooks.add(Hook {
         name: "fail",
         log: Arc::new(Mutex::new(Vec::new())),
@@ -1004,7 +1012,7 @@ async fn invalid_compression_output_leaves_session_unchanged() {
 }
 
 #[tokio::test]
-async fn history_load_uses_the_same_background_lifecycle_for_all_agents() {
+async fn memory_load_uses_the_same_background_lifecycle_for_all_agents() {
     let compressor = Compressor::new(Some(1));
     let config = config().await.with_compression(compressor.clone());
     seed(&config, 201, 101, chat::Status::Completed, Some(usage(10))).await;
@@ -1086,7 +1094,7 @@ async fn newer_snapshot_is_skipped_before_compressor_io() {
         vec![text(Role::User, "old input")],
         Some((201, 201)),
         10,
-        Hooks::default(),
+        Middlewares::default(),
         extraction::Work {
             agent_id: 11,
             input: Messages::default(),
@@ -1150,7 +1158,7 @@ async fn after_hook_failure_does_not_commit_partial_summary() {
     let config = config().await.with_compression(compressor.clone());
     seed(&config, 201, 101, chat::Status::Completed, Some(usage(10))).await;
     let original = stored(&config).await;
-    let mut hooks = Hooks::default();
+    let mut hooks = Middlewares::default();
     hooks.add(AfterError);
     let _ = run_with_hooks(config.clone(), 301, 101, hooks).await;
     idle(&config, 101).await;

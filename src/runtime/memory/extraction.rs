@@ -1,14 +1,70 @@
-//! Stage-preserving long Memory processing. Production progress is saved in
-//! Session metadata before external writes and after acknowledged completion.
+//! Runtime wrapper for a configured long-memory extractor.
+
+use crate::components::memory::Item;
+use crate::components::memory::extraction::Extractor;
+use crate::{Cancellation, Error, Messages};
+use serde::{Deserialize, Serialize};
+use std::{future::Future, pin::Pin, sync::Arc};
+type ExtractFuture = Pin<Box<dyn Future<Output = Result<Messages, Error>> + Send + 'static>>;
+type MergeFuture = Pin<Box<dyn Future<Output = Result<String, Error>> + Send + 'static>>;
+trait Extraction: Send + Sync {
+    fn extract(&self, input: Messages, cancellation: Cancellation) -> ExtractFuture;
+    fn merge(&self, current: Item, content: String, cancellation: Cancellation) -> MergeFuture;
+}
+mod adapter {
+    use std::sync::Arc;
+
+    pub(super) struct Extraction<E>(pub(super) Arc<E>);
+}
+
+impl<E: Extractor + 'static> Extraction for adapter::Extraction<E> {
+    fn extract(&self, input: Messages, cancellation: Cancellation) -> ExtractFuture {
+        let component = self.0.clone();
+        Box::pin(async move { component.extract(&input, &cancellation).await })
+    }
+    fn merge(&self, current: Item, content: String, cancellation: Cancellation) -> MergeFuture {
+        let component = self.0.clone();
+        Box::pin(async move { component.merge(&current, &content, &cancellation).await })
+    }
+}
+#[derive(Clone)]
+pub(crate) struct Configured {
+    component: Arc<dyn Extraction>,
+}
+impl Configured {
+    pub(crate) fn new<E>(component: E) -> Self
+    where
+        E: Extractor + 'static,
+    {
+        Self {
+            component: Arc::new(adapter::Extraction(Arc::new(component))),
+        }
+    }
+    pub(crate) async fn extract(
+        &self,
+        input: Messages,
+        cancellation: &Cancellation,
+    ) -> Result<Messages, Error> {
+        self.component.extract(input, cancellation.clone()).await
+    }
+    pub(crate) async fn merge(
+        &self,
+        current: Item,
+        content: String,
+        cancellation: &Cancellation,
+    ) -> Result<String, Error> {
+        self.component
+            .merge(current, content, cancellation.clone())
+            .await
+    }
+}
+
+// Durable extraction progress is private Runtime memory lifecycle state.
 use crate::cancellation::cancellable;
+use crate::components::memory::{self, Memory as LongMemory, Request};
+use crate::components::message::Role;
 use crate::runtime::observation::observe_usage;
 use crate::runtime::trace::fastrace::Root;
-use crate::{
-    Cancellation, Error, Messages,
-    memory::{self, Item, Memory, Request},
-    message::Role,
-};
-use serde::{Deserialize, Serialize};
 pub(super) struct Work {
     pub(super) agent_id: i64,
     pub(super) input: Messages,
@@ -151,12 +207,12 @@ pub(super) trait Progress {
     ) -> impl std::future::Future<Output = Result<(), Error>> + Send;
 }
 
-pub(super) async fn resume_job<L: Memory, P: Progress>(
+pub(super) async fn resume_job<L: LongMemory, P: Progress>(
     job: &mut Job,
     progress: &mut P,
-    component: &crate::runtime::agent::memory::extraction::Configured,
+    component: &crate::runtime::memory::extraction::Configured,
     store: &L,
-    vectorizer: Option<crate::runtime::agent::memory::Vectorizer>,
+    vectorizer: Option<crate::runtime::memory::Vectorizer>,
     next_id: fn() -> i64,
     cancellation: &Cancellation,
 ) -> Result<(), Error> {
@@ -260,14 +316,14 @@ pub(super) async fn resume_job<L: Memory, P: Progress>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn prepare<L: Memory>(
+async fn prepare<L: LongMemory>(
     task: &mut Task,
     user_id: i64,
     from: i64,
     to: i64,
-    component: &crate::runtime::agent::memory::extraction::Configured,
+    component: &crate::runtime::memory::extraction::Configured,
     store: &L,
-    vectorizer: Option<&crate::runtime::agent::memory::Vectorizer>,
+    vectorizer: Option<&crate::runtime::memory::Vectorizer>,
     trace: &Root,
     next_id: fn() -> i64,
     cancellation: &Cancellation,
@@ -410,7 +466,7 @@ fn parse_vector(message: &crate::Message) -> Result<Vec<f32>, Error> {
         .collect()
 }
 
-async fn write_prepared<L: Memory>(
+async fn write_prepared<L: LongMemory>(
     task: &Task,
     store: &L,
     cancellation: &Cancellation,
@@ -459,5 +515,5 @@ fn invalid() -> Error {
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/embedded/src_runtime_agent_history_extraction_tests.rs"]
+#[path = "../../../tests/unit/embedded/src_runtime_memory_extraction_tests.rs"]
 mod tests;

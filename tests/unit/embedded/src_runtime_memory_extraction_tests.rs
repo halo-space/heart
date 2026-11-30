@@ -1,4 +1,5 @@
 use super::*;
+use crate::memory::Memory;
 use crate::{Message, core::memory::InMemory, model::content::part::Part};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -45,7 +46,7 @@ impl Drop for Ticket {
 async fn resume<L: Memory>(
     jobs: Arc<Jobs>,
     session_id: i64,
-    component: &crate::runtime::agent::memory::extraction::Configured,
+    component: &crate::runtime::memory::extraction::Configured,
     store: &L,
     next_id: fn() -> i64,
     cancellation: &Cancellation,
@@ -89,7 +90,7 @@ async fn write<L: Memory>(
     user_id: i64,
     from: i64,
     to: i64,
-    component: &crate::runtime::agent::memory::extraction::Configured,
+    component: &crate::runtime::memory::extraction::Configured,
     store: &L,
     next_id: fn() -> i64,
     cancellation: &Cancellation,
@@ -268,12 +269,12 @@ fn setup(
     extractor: Extractor,
 ) -> (
     Arc<Jobs>,
-    crate::runtime::agent::memory::extraction::Configured,
+    crate::runtime::memory::extraction::Configured,
     Arc<AtomicUsize>,
 ) {
     let ids = Arc::new(AtomicUsize::new(1000));
     IDS.with(|counter| *counter.borrow_mut() = ids.clone());
-    let component = crate::runtime::agent::memory::extraction::Configured::new(extractor);
+    let component = crate::runtime::memory::extraction::Configured::new(extractor);
     let jobs = Arc::new(Jobs::default());
     let mut message = Message::new(Role::Assistant);
     message.content = vec![
@@ -559,7 +560,7 @@ async fn cancellation_preserves_work_without_allocating_ids() {
 #[tokio::test]
 async fn invalid_id_fails_without_store_writes() {
     let (jobs, _, _) = setup(Extractor::default());
-    let c = crate::runtime::agent::memory::extraction::Configured::new(Extractor::default());
+    let c = crate::runtime::memory::extraction::Configured::new(Extractor::default());
     let store = Store::default();
     assert_eq!(
         resume(jobs, 9, &c, &store, || 0, &Cancellation::new())

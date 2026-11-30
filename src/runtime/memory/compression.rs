@@ -1,42 +1,107 @@
-//! Agent memory compression over a fixed, request-triggered history snapshot.
-//! The configured compression component performs the transformation; this
-//! module checks the trigger, manages the job and conditionally writes Session.
-use std::sync::Arc;
+//! Private dispatch for a configured component, not another public contract.
+use std::{future::Future, pin::Pin, sync::Arc};
 
-#[cfg(test)]
-#[allow(unused_imports)]
-use serde_json::Value;
-#[cfg(test)]
-#[allow(unused_imports)]
-use std::collections::{BTreeSet, HashSet};
-#[cfg(test)]
-#[allow(unused_imports)]
-use std::sync::{Mutex, OnceLock};
+use crate::{Cancellation, Error, Message, Messages, compression::Compressor};
 
-#[cfg(test)]
-#[allow(unused_imports)]
-use crate::message::Role;
-#[cfg(test)]
-#[allow(unused_imports)]
-use crate::model::token::Usage;
-use crate::{
-    Cancellation, Error, Message, Messages,
-    memory::{
-        Memory,
-        short::{self, session},
-    },
-};
+type FutureResult = Pin<Box<dyn Future<Output = Result<Messages, Error>> + Send + 'static>>;
 
+trait Compression: Send + Sync {
+    fn size(&self) -> Option<u64>;
+    fn limit(&self) -> Option<u64>;
+    fn retain(&self) -> Option<u64>;
+    fn count(&self, input: &Messages) -> u64;
+    fn compress(&self, input: Messages, cancellation: Cancellation) -> FutureResult;
+}
+
+mod adapter {
+    use std::sync::Arc;
+
+    pub(super) struct Compression<P>(pub(super) Arc<P>);
+}
+
+impl<P: Compressor + 'static> Compression for adapter::Compression<P> {
+    fn size(&self) -> Option<u64> {
+        self.0.size()
+    }
+
+    fn limit(&self) -> Option<u64> {
+        self.0.limit()
+    }
+
+    fn retain(&self) -> Option<u64> {
+        self.0.retain()
+    }
+
+    fn count(&self, input: &Messages) -> u64 {
+        self.0.count(input)
+    }
+
+    fn compress(&self, input: Messages, cancellation: Cancellation) -> FutureResult {
+        let component = self.0.clone();
+        // The owned component and arguments form an owned background task.
+        Box::pin(async move { component.compress(input, &cancellation).await })
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Configured(Arc<dyn Compression>);
+
+impl Configured {
+    pub(crate) fn new<P: Compressor + 'static>(component: P) -> Self {
+        Self(Arc::new(adapter::Compression(Arc::new(component))))
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        self.size().map(|_| ())
+    }
+
+    pub(crate) fn size(&self) -> Result<u64, Error> {
+        self.0.size().filter(|size| *size > 0).ok_or_else(|| {
+            Error::new(
+                "INVALID_ARGUMENTS",
+                "automatic compression requires a positive size",
+            )
+        })
+    }
+
+    pub(crate) fn limit(&self) -> Option<u64> {
+        self.0.limit()
+    }
+
+    pub(crate) fn retain(&self) -> Option<u64> {
+        self.0.retain()
+    }
+
+    pub(crate) fn count(&self, input: &Messages) -> u64 {
+        self.0.count(input)
+    }
+
+    pub(crate) async fn compress(
+        &self,
+        input: Messages,
+        cancellation: &Cancellation,
+    ) -> Result<Messages, Error> {
+        self.0.compress(input, cancellation.clone()).await
+    }
+}
+
+// Background summary and extraction progress is part of the Runtime memory
+// lifecycle. It is intentionally private and is triggered by a request.
 use super::{extraction, progress};
 use crate::components::memory::short::session::Store as _;
-use crate::runtime::agent::hooks::Hooks;
+use crate::components::memory::{
+    Memory as LongMemory,
+    short::{self, session},
+};
+use crate::runtime::middlewares::Middlewares;
 use crate::runtime::observation::observe_usage;
 use crate::runtime::trace::fastrace::Root;
+#[path = "compression/claim.rs"]
 mod claim;
-mod messages;
-
 #[cfg(test)]
 pub(super) use claim::ACTIVE;
+#[path = "compression/messages.rs"]
+mod messages;
 pub(super) use claim::{Claim, tokens};
 #[cfg(test)]
 pub(super) use messages::MAX_TOOL_RESULT_CHARS;
@@ -44,16 +109,16 @@ pub(super) use messages::{safe_messages, summary, truncate_tool_results};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn start<S, L>(
-    config: Arc<crate::runtime::agent::memory::Config<S, L>>,
+    config: Arc<crate::runtime::memory::Config<S, L>>,
     snapshot: session::Session,
     input: Vec<Message>,
     endpoints: Option<(i64, i64)>,
     total: u64,
-    hooks: Hooks,
+    hooks: Middlewares,
     extraction: extraction::Work,
 ) where
     S: short::Store + 'static,
-    L: Memory + 'static,
+    L: LongMemory + 'static,
 {
     let Some(component) = config.compression.clone() else {
         return;
@@ -210,5 +275,5 @@ pub(super) fn start<S, L>(
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/unit/embedded/src_runtime_agent_history_compression_tests.rs"]
+#[path = "../../../tests/unit/embedded/src_runtime_memory_compression_tests.rs"]
 mod tests;

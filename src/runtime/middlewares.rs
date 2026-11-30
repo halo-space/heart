@@ -1,4 +1,4 @@
-//! Core Agent dispatch of configured component lifecycle hooks.
+//! Runtime dispatch of configured component middleware.
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -17,7 +17,7 @@ pub(crate) enum Stage {
     Compression,
 }
 
-trait Hook: Send + Sync {
+trait StageCall: Send + Sync {
     fn apply(
         &self,
         stage: Stage,
@@ -33,7 +33,7 @@ mod adapter {
     pub(super) struct Middleware<M>(pub(super) Arc<M>);
 }
 
-impl<M: Middleware + 'static> Hook for adapter::Middleware<M> {
+impl<M: Middleware + 'static> StageCall for adapter::Middleware<M> {
     fn apply(
         &self,
         stage: Stage,
@@ -90,9 +90,9 @@ impl<M: Middleware + 'static> Hook for adapter::Middleware<M> {
 
 #[derive(Clone, Default)]
 #[doc(hidden)]
-pub struct Hooks(Vec<Arc<dyn Hook>>);
+pub struct Middlewares(Vec<Arc<dyn StageCall>>);
 
-impl Hooks {
+impl Middlewares {
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
@@ -243,5 +243,5 @@ impl Hooks {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_hooks_tests.rs"]
+#[path = "../../tests/unit/embedded/src_runtime_middlewares_tests.rs"]
 mod tests;

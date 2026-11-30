@@ -89,7 +89,7 @@ fn policy(behavior: Behavior) -> (Access, Arc<Mutex<Vec<Request>>>) {
 async fn permission_checks_the_actual_call_between_ordered_hooks() {
     let (access, requests) = policy(Behavior::Allow);
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let mut hooks = crate::runtime::agent::hooks::Hooks::default();
+    let mut hooks = crate::runtime::middlewares::Middlewares::default();
     hooks.add(Hook {
         name: "before",
         calls: calls.clone(),
@@ -133,7 +133,7 @@ async fn deny_is_a_normal_decision_and_policy_failure_stays_technical() {
     let (access, _) = policy(Behavior::Deny);
     let decision = check_permission(
         &access,
-        &crate::runtime::agent::hooks::Hooks::default(),
+        &crate::runtime::middlewares::Middlewares::default(),
         Map::new(),
         &call(),
         None,
@@ -157,7 +157,7 @@ async fn deny_is_a_normal_decision_and_policy_failure_stays_technical() {
     access.set(Broken);
     let error = check_permission(
         &access,
-        &crate::runtime::agent::hooks::Hooks::default(),
+        &crate::runtime::middlewares::Middlewares::default(),
         Map::new(),
         &call(),
         None,
@@ -172,7 +172,7 @@ async fn deny_is_a_normal_decision_and_policy_failure_stays_technical() {
 #[tokio::test]
 async fn permission_hook_cannot_redirect_the_authorized_operation() {
     let (access, requests) = policy(Behavior::Allow);
-    let mut hooks = crate::runtime::agent::hooks::Hooks::default();
+    let mut hooks = crate::runtime::middlewares::Middlewares::default();
     hooks.add(Hook {
         name: "redirect",
         calls: Arc::default(),
@@ -191,7 +191,7 @@ async fn permission_hook_cannot_redirect_the_authorized_operation() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, Failure::Hook(error) if error.code == "INVALID_ARGUMENTS"));
+    assert!(matches!(error, Failure::Middleware(error) if error.code == "INVALID_ARGUMENTS"));
     assert!(requests.lock().unwrap().is_empty());
 }
 
@@ -207,7 +207,7 @@ async fn tool_gate_distinguishes_allow_deny_ask_and_matching_approval() {
         let (access, requests) = policy(behavior);
         let result = check_tool(
             &access,
-            &crate::runtime::agent::hooks::Hooks::default(),
+            &crate::runtime::middlewares::Middlewares::default(),
             Map::new(),
             &call,
             &Cancellation::new(),
@@ -235,7 +235,7 @@ async fn tool_gate_distinguishes_allow_deny_ask_and_matching_approval() {
 #[tokio::test]
 async fn after_hook_cannot_rewrite_a_decision_into_authorizing_another_operation() {
     let (access, requests) = policy(Behavior::Allow);
-    let mut hooks = crate::runtime::agent::hooks::Hooks::default();
+    let mut hooks = crate::runtime::middlewares::Middlewares::default();
     hooks.add(Hook {
         name: "redirect-after",
         calls: Arc::default(),
@@ -256,7 +256,7 @@ async fn after_hook_cannot_rewrite_a_decision_into_authorizing_another_operation
         |_| std::future::ready(Ok(())),
     )
     .await;
-    assert!(matches!(result, Err(Failure::Hook(error)) if error.code == "INVALID_ARGUMENTS"));
+    assert!(matches!(result, Err(Failure::Middleware(error)) if error.code == "INVALID_ARGUMENTS"));
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
 
@@ -264,7 +264,7 @@ async fn after_hook_cannot_rewrite_a_decision_into_authorizing_another_operation
 async fn permission_hook_failures_are_control_errors_at_their_actual_stage() {
     for stage in ["before", "after"] {
         let (access, requests) = policy(Behavior::Allow);
-        let mut hooks = crate::runtime::agent::hooks::Hooks::default();
+        let mut hooks = crate::runtime::middlewares::Middlewares::default();
         hooks.add(Hook {
             name: "failure",
             calls: Arc::default(),
@@ -283,7 +283,7 @@ async fn permission_hook_failures_are_control_errors_at_their_actual_stage() {
         )
         .await
         .unwrap_err();
-        assert!(matches!(error, Failure::Hook(error) if error.code == "HOOK_FAILED"));
+        assert!(matches!(error, Failure::Middleware(error) if error.code == "HOOK_FAILED"));
         assert_eq!(
             requests.lock().unwrap().len(),
             usize::from(stage == "after")
@@ -318,7 +318,7 @@ async fn pending_permission_check_is_cancellable_without_retrying_policy() {
     });
     let error = check_tool(
         &access,
-        &crate::runtime::agent::hooks::Hooks::default(),
+        &crate::runtime::middlewares::Middlewares::default(),
         Map::new(),
         &call(),
         &cancellation,
@@ -364,7 +364,7 @@ async fn permission_resume_reuses_acknowledged_hooks_and_rechecks_current_policy
         requests: requests.clone(),
     });
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let mut hooks = crate::runtime::agent::hooks::Hooks::default();
+    let mut hooks = crate::runtime::middlewares::Middlewares::default();
     hooks.add(Hook {
         name: "acknowledged",
         calls: calls.clone(),
@@ -423,7 +423,7 @@ async fn permission_is_rechecked_per_call_and_run_metadata_is_not_cached() {
         let metadata = Map::from_iter([("chat_id".into(), json!(chat_id))]);
         check_tool(
             &access,
-            &crate::runtime::agent::hooks::Hooks::default(),
+            &crate::runtime::middlewares::Middlewares::default(),
             metadata,
             &call,
             &Cancellation::new(),
