@@ -435,7 +435,7 @@ impl Node {
             )));
         }
         reject_sensitive_config(&Value::Object(self.config.clone()))?;
-        self.schema.validate(node_id, &self.node_type)?;
+        self.schema.validate(node_id)?;
         self.attrs.validate(node_id)?;
         self.retry.validate()?;
         validate_code_config(self)?;
@@ -451,17 +451,14 @@ pub struct Schema {
 }
 
 impl Schema {
-    fn validate(&self, node_id: &str, node_type: &str) -> Result<(), Error> {
-        let messages_node = matches!(node_type, "tool" | "graph");
-        let valid_root = |value: &Value| value.is_object() || (messages_node && value.is_array());
-        if !valid_root(&self.input) || !valid_root(&self.output) {
+    fn validate(&self, node_id: &str) -> Result<(), Error> {
+        // Every field is a JSON Schema document. Messages is represented by
+        // an object-shaped schema whose `type` is `array`, just like any
+        // other JSON Schema array. A bare JSON array is data, not a schema,
+        // and cannot be compiled by the schema validator.
+        if !self.input.is_object() || !self.output.is_object() {
             return Err(invalid(format!(
-                "node {node_id} schema input/output must be JSON objects; tool/graph nodes may use Messages arrays"
-            )));
-        }
-        if messages_node && (!self.input.is_array() || !self.output.is_array()) {
-            return Err(invalid(format!(
-                "node {node_id} tool/graph schema must use Messages array roots"
+                "node {node_id} schema input/output must be JSON Schema objects"
             )));
         }
         for (direction, schema) in [("input", &self.input), ("output", &self.output)] {

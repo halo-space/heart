@@ -1510,7 +1510,13 @@ impl Builder {
                     ));
                 }
             }
-            if !entry && !input_messages && !target.agent {
+            // With no explicit field mapping, a structured node receives the
+            // values produced by its active predecessor relation. This also
+            // covers a loop target whose first execution starts at START and
+            // later executions arrive through the back edge. Explicit
+            // mappings still need every required field to be declared.
+            let uses_default_source = target.attrs.input.is_empty() && !incoming.is_empty();
+            if !entry && !input_messages && !target.agent && !uses_default_source {
                 for field in target.schema.input["required"]
                     .as_array()
                     .into_iter()

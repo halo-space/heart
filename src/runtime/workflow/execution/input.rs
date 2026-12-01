@@ -168,7 +168,54 @@ impl Engine {
             return serde_json::to_value(messages)
                 .map_err(|error| Error::new("SERIALIZATION", error.to_string()));
         }
+        if self.definition().nodes[node_id].attrs.input.is_empty() {
+            return self.source_values(from).map(Value::Object);
+        }
         self.bound_values(node_id, from).map(Value::Object)
+    }
+
+    /// Pass structured values along the currently active graph relations.
+    ///
+    /// A looped node can be activated first from START and later from its
+    /// declared back edge. The execution sources already identify which case
+    /// is active, so an unconfigured object node does not need a second input
+    /// mapping for the loop round. Explicit `attrs.input` remains available
+    /// for field selection or renaming.
+    fn source_values(
+        &self,
+        from: &[ExecutionRef],
+    ) -> Result<serde_json::Map<String, Value>, Error> {
+        let mut values = serde_json::Map::new();
+        for source in from {
+            let execution = self
+                .state
+                .nodes
+                .get(&source.node_id)
+                .and_then(|state| state.executions.get(&source.exec_id))
+                .ok_or_else(|| Error::new("NOT_FOUND", "source execution missing"))?;
+            if execution.status != node::status::execution::Status::Succeeded {
+                return Err(Error::new(
+                    "INVALID_STATE",
+                    "input source execution has not succeeded",
+                ));
+            }
+            let mut source_values = serde_json::Map::new();
+            for message in execution.messages.as_slice() {
+                for (field, value) in &message.values {
+                    source_values.insert(field.clone(), value.clone());
+                }
+            }
+            for (field, value) in source_values {
+                if values.contains_key(&field) {
+                    return Err(Error::new(
+                        "INVALID_ARGUMENTS",
+                        format!("duplicate input field from active sources: {field}"),
+                    ));
+                }
+                values.insert(field, value);
+            }
+        }
+        Ok(values)
     }
 
     /// Snapshot only the current node's local execution facts for an
