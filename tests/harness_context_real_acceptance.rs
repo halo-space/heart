@@ -230,6 +230,118 @@ async fn real_harness_goal_is_refreshed_before_each_model_request() {
 
 #[tokio::test]
 #[ignore = "requires DEEPSEEK_API_KEY and sends live model requests"]
+async fn real_harness_runs_eight_goal_phases_with_a_rebuilt_agent() {
+    let directory = tempdir().expect("create local Harness Workspace");
+    let workspace = halo::agent::core::workspace::Local::new(directory.path()).unwrap();
+    let writer = harness::store::Store::new(workspace.clone());
+    let chat_id = 77_251;
+    let session_id = 77_252;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut agent = harness::builder()
+        .model(chat())
+        .state(harness::store::Store::new(workspace.clone()))
+        .tools(LiveTime {
+            calls: Arc::clone(&calls),
+        })
+        .system_prompt(
+            "这是一个长任务阶段。每次回答前必须调用 current_time 获取真实 Unix 时间戳。".to_owned(),
+        )
+        .with_max_iters(4)
+        .build()
+        .unwrap();
+
+    for phase in 1..=8 {
+        let objective =
+            format!("当前长任务阶段是 LONG-PHASE-{phase:02}。回答时必须保留这个阶段标记。");
+        if phase > 1 {
+            writer
+                .update_goal(
+                    chat_id,
+                    harness::state::Goal {
+                        objective: format!(
+                            "当前长任务阶段是 LONG-PHASE-{previous:02}。回答时必须保留这个阶段标记。",
+                            previous = phase - 1
+                        ),
+                        status: harness::state::GoalStatus::Completed,
+                        created_time: phase - 1,
+                        updated_time: phase - 1,
+                    },
+                    &Cancellation::new(),
+                )
+                .await
+                .unwrap();
+        }
+        writer
+            .update_goal(
+                chat_id,
+                harness::state::Goal {
+                    objective: objective.clone(),
+                    status: harness::state::GoalStatus::Active,
+                    created_time: phase,
+                    updated_time: phase,
+                },
+                &Cancellation::new(),
+            )
+            .await
+            .unwrap();
+
+        let answer = complete(
+            &agent,
+            input(
+                chat_id,
+                session_id,
+                &format!("继续执行长任务的第 {phase} 阶段。调用工具后只输出阶段标记和时间戳。"),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(
+            answer.contains(&format!("LONG-PHASE-{phase:02}")),
+            "phase {phase} answer did not retain the current Goal: {answer}"
+        );
+        assert!(
+            calls.load(Ordering::SeqCst) >= phase as usize,
+            "phase {phase} did not execute the live tool"
+        );
+
+        writer
+            .update_goal(
+                chat_id,
+                harness::state::Goal {
+                    objective,
+                    status: harness::state::GoalStatus::Completed,
+                    created_time: phase,
+                    updated_time: phase,
+                },
+                &Cancellation::new(),
+            )
+            .await
+            .unwrap();
+
+        if phase == 4 {
+            // Rebuild the Harness after half of the task. The next phases must
+            // use the same Local state and continue with the same chat id.
+            agent = harness::builder()
+                .model(chat())
+                .state(harness::store::Store::new(workspace.clone()))
+                .tools(LiveTime {
+                    calls: Arc::clone(&calls),
+                })
+                .system_prompt(
+                    "这是一个长任务阶段。每次回答前必须调用 current_time 获取真实 Unix 时间戳。"
+                        .to_owned(),
+                )
+                .with_max_iters(4)
+                .build()
+                .unwrap();
+        }
+    }
+
+    assert_eq!(calls.load(Ordering::SeqCst), 8);
+}
+
+#[tokio::test]
+#[ignore = "requires DEEPSEEK_API_KEY and sends live model requests"]
 async fn real_harness_file_checkpoint_restores_waiting_run() {
     let directory = tempdir().expect("create local checkpoint directory");
     let checkpoint_root = directory.path().join("checkpoints");
