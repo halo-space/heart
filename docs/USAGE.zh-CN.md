@@ -22,7 +22,7 @@ harness     -> 高阶组合，如历史、压缩、权限和生命周期
 server      -> HTTP、A2A、JSON-RPC、SSE 和 Webhook 外层绑定
 ```
 
-应用只需要从 `halo::agent` 进入：
+Agent 和 Workflow 从 `halo::agent` 进入，Harness 使用独立的 `halo::harness` 入口：
 
 ```rust
 use halo::agent::{self, Agent, Cancellation, Error, Input, Payload};

@@ -20,7 +20,7 @@ harness    -> higher-level composition
 server     -> HTTP/A2A/JSON-RPC/SSE bindings
 ```
 
-Use the stable entry point:
+Use `halo::agent` for Agent and Workflow APIs. Harness is exposed through the separate `halo::harness` entry point:
 
 ```rust
 use halo::agent::{self, Agent, Cancellation, Error, Input, Payload};

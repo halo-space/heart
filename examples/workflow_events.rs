@@ -9,7 +9,7 @@ use halo::agent::{Cancellation, Error, Messages};
 use halo::agent::{
     event::Event,
     workflow::{
-        Builder, GraphError, Runtime,
+        Builder, Runtime,
         graph::{END, START},
     },
 };
@@ -24,14 +24,12 @@ struct Answer {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
     let mut builder = Builder::new("example");
-    builder
-        .add_node("answer", |_: Messages, _: Cancellation| async {
-            Ok::<_, Error>(Answer { answer: 42 })
-        })
-        .map_err(graph_error)?;
-    builder.add_edge(START, "answer").map_err(graph_error)?;
-    builder.add_edge("answer", END).map_err(graph_error)?;
-    let mut runtime = Runtime::new(1, builder.compile().map_err(graph_error)?)?;
+    builder.add_node("answer", |_: Messages, _: Cancellation| async {
+        Ok::<_, Error>(Answer { answer: 42 })
+    })?;
+    builder.add_edge(START, "answer")?;
+    builder.add_edge("answer", END)?;
+    let mut runtime = Runtime::new(1, builder.compile()?)?;
     let ids = AtomicI64::new(100);
     {
         let mut events = runtime
@@ -53,12 +51,4 @@ async fn main() -> Result<(), Error> {
         runtime.state().nodes["answer"].executions[&100].messages.0[0].values
     );
     Ok(())
-}
-
-fn graph_error(error: GraphError) -> Error {
-    Error {
-        code: error.code,
-        message: error.message,
-        details: error.details,
-    }
 }
