@@ -1,9 +1,12 @@
-use super::{Goal, GoalStatus, State};
-use crate::{Cancellation, core::workspace::Local, harness::store::Local as StateStore};
+use super::{Goal, State, Status};
+use crate::{
+    Cancellation,
+    core::goal::{File, Memory},
+};
 use serde_json::json;
 use tempfile::tempdir;
 
-fn goal(objective: &str, status: GoalStatus) -> Goal {
+fn goal(objective: &str, status: Status) -> Goal {
     Goal {
         objective: objective.into(),
         status,
@@ -16,39 +19,39 @@ fn goal(objective: &str, status: GoalStatus) -> Goal {
 fn state_keeps_one_goal_per_chat() {
     let mut state = State::new();
     state
-        .update_goal(101, goal("finish the report", GoalStatus::Active))
+        .update(101, goal("finish the report", Status::Active))
         .unwrap();
     state
-        .update_goal(202, goal("review the report", GoalStatus::Active))
+        .update(202, goal("review the report", Status::Active))
         .unwrap();
     assert_eq!(state.version, 2);
     assert_eq!(state.goals.len(), 2);
     assert_eq!(state.goal(101).unwrap().objective, "finish the report");
 
     state
-        .update_goal(101, goal("finish the report", GoalStatus::Paused))
+        .update(101, goal("finish the report", Status::Paused))
         .unwrap();
     assert_eq!(state.version, 3);
     assert_eq!(state.goals.len(), 2);
-    assert_eq!(state.goal(101).unwrap().status, GoalStatus::Paused);
+    assert_eq!(state.goal(101).unwrap().status, Status::Paused);
 }
 
 #[test]
 fn active_goal_blocks_a_different_objective_until_completion() {
     let mut state = State::new();
     state
-        .update_goal(101, goal("finish the report", GoalStatus::Active))
+        .update(101, goal("finish the report", Status::Active))
         .unwrap();
     let error = state
-        .update_goal(101, goal("book the trip", GoalStatus::Active))
+        .update(101, goal("book the trip", Status::Active))
         .unwrap_err();
     assert_eq!(error.code, "CONFLICT");
 
     state
-        .update_goal(101, goal("finish the report", GoalStatus::Completed))
+        .update(101, goal("finish the report", Status::Completed))
         .unwrap();
     state
-        .update_goal(101, goal("book the trip", GoalStatus::Active))
+        .update(101, goal("book the trip", Status::Active))
         .unwrap();
     assert_eq!(state.goal(101).unwrap().objective, "book the trip");
 }
@@ -57,10 +60,10 @@ fn active_goal_blocks_a_different_objective_until_completion() {
 fn context_only_exposes_active_goal_for_the_requested_chat() {
     let mut state = State::new();
     state
-        .update_goal(101, goal("finish the report", GoalStatus::Active))
+        .update(101, goal("finish the report", Status::Active))
         .unwrap();
     state
-        .update_goal(202, goal("review the report", GoalStatus::Paused))
+        .update(202, goal("review the report", Status::Paused))
         .unwrap();
     assert_eq!(
         state.context(101).unwrap().as_deref(),
@@ -73,7 +76,7 @@ fn context_only_exposes_active_goal_for_the_requested_chat() {
 fn state_round_trips_as_json() {
     let mut state = State::new();
     state
-        .update_goal(101, goal("finish the report", GoalStatus::Active))
+        .update(101, goal("finish the report", Status::Active))
         .unwrap();
     let encoded = serde_json::to_value(&state).unwrap();
     assert_eq!(
@@ -87,59 +90,49 @@ fn state_round_trips_as_json() {
 #[test]
 fn invalid_chat_and_goal_are_rejected() {
     let mut state = State::new();
-    assert!(
-        state
-            .update_goal(0, goal("invalid", GoalStatus::Active))
-            .is_err()
-    );
-    assert!(
-        state
-            .update_goal(101, goal("  ", GoalStatus::Active))
-            .is_err()
-    );
+    assert!(state.update(0, goal("invalid", Status::Active)).is_err());
+    assert!(state.update(101, goal("  ", Status::Active)).is_err());
 }
 
 #[tokio::test]
 async fn local_store_persists_goals_and_history() {
     let directory = tempdir().unwrap();
-    let workspace = Local::new(directory.path()).unwrap();
-    let store = StateStore::new(workspace.clone());
+    let store = File::new(directory.path()).unwrap();
     let cancellation = Cancellation::new();
     assert!(store.load(&cancellation).await.unwrap().is_none());
 
     let state = store
-        .update_goal(
+        .update(
             101,
-            goal("finish the report", GoalStatus::Active),
+            goal("finish the report", Status::Active),
             &cancellation,
         )
         .await
         .unwrap();
     assert_eq!(state.version, 1);
     assert_eq!(store.load(&cancellation).await.unwrap().unwrap(), state);
-    assert_eq!(
-        workspace
-            .list(".heart/harness/history", false, &cancellation)
-            .await
-            .unwrap(),
-        vec![".heart/harness/history/1.json"]
+    assert!(
+        directory
+            .path()
+            .join("workspace/goal/history/1.json")
+            .is_file()
     );
 
     let updated = store
-        .update_goal(
+        .update(
             101,
-            goal("finish the report", GoalStatus::Completed),
+            goal("finish the report", Status::Completed),
             &cancellation,
         )
         .await
         .unwrap();
     assert_eq!(updated.version, 2);
-    assert_eq!(updated.goal(101).unwrap().status, GoalStatus::Completed);
+    assert_eq!(updated.goal(101).unwrap().status, Status::Completed);
 
     let updated = store
-        .update_goal(
+        .update(
             101,
-            goal("publish the report", GoalStatus::Active),
+            goal("publish the report", Status::Active),
             &cancellation,
         )
         .await
@@ -147,23 +140,22 @@ async fn local_store_persists_goals_and_history() {
     assert_eq!(updated.version, 3);
 
     assert!(
-        workspace
-            .read(".heart/harness/history/1.json", &cancellation)
-            .await
-            .is_ok()
+        directory
+            .path()
+            .join("workspace/goal/history/1.json")
+            .is_file()
     );
 }
 
 #[tokio::test]
 async fn saving_a_new_state_removes_uncommitted_future_history() {
     let directory = tempdir().unwrap();
-    let workspace = Local::new(directory.path()).unwrap();
-    let store = StateStore::new(workspace.clone());
+    let store = File::new(directory.path()).unwrap();
     let cancellation = Cancellation::new();
     let state = store
-        .update_goal(
+        .update(
             101,
-            goal("finish the report", GoalStatus::Active),
+            goal("finish the report", Status::Active),
             &cancellation,
         )
         .await
@@ -171,56 +163,64 @@ async fn saving_a_new_state_removes_uncommitted_future_history() {
 
     // Simulate a history snapshot left after a crash before state.json was
     // replaced. The next committed update must discard this uncommitted file.
-    workspace
-        .write(
-            ".heart/harness/history/9.json",
-            serde_json::to_vec(&state).unwrap(),
-            &cancellation,
-        )
-        .await
-        .unwrap();
+    let history = directory.path().join("workspace/goal/history");
+    std::fs::create_dir_all(&history).unwrap();
+    std::fs::write(history.join("9.json"), serde_json::to_vec(&state).unwrap()).unwrap();
 
     store
-        .update_goal(
+        .update(
             101,
-            goal("finish the report", GoalStatus::Paused),
+            goal("finish the report", Status::Paused),
             &cancellation,
         )
         .await
         .unwrap();
-    assert!(
-        workspace
-            .read(".heart/harness/history/9.json", &cancellation)
-            .await
-            .is_err()
-    );
+    assert!(!history.join("9.json").exists());
 }
 
 #[tokio::test]
 async fn concurrent_goal_updates_serialize_by_chat() {
     let directory = tempdir().unwrap();
-    let workspace = Local::new(directory.path()).unwrap();
-    let first = StateStore::new(workspace.clone());
-    let second = StateStore::new(workspace);
+    let first = File::new(directory.path()).unwrap();
+    let second = File::new(directory.path()).unwrap();
     let cancellation = Cancellation::new();
-    let first_result = first.update_goal(
-        101,
-        goal("first objective", GoalStatus::Active),
-        &cancellation,
-    );
-    let second_result = second.update_goal(
-        202,
-        goal("second objective", GoalStatus::Active),
-        &cancellation,
-    );
+    let first_result = first.update(101, goal("first objective", Status::Active), &cancellation);
+    let second_result = second.update(202, goal("second objective", Status::Active), &cancellation);
     let (first, second) = tokio::join!(first_result, second_result);
     assert!(first.is_ok());
     assert!(second.is_ok());
-    let final_state = StateStore::new(Local::new(directory.path()).unwrap())
+    let final_state = File::new(directory.path())
+        .unwrap()
         .load(&cancellation)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(final_state.version, 2);
     assert_eq!(final_state.goals.len(), 2);
+}
+
+#[tokio::test]
+async fn memory_store_uses_the_same_goal_contract() {
+    let store = Memory::new();
+    let cancellation = Cancellation::new();
+    let state = store
+        .update(
+            303,
+            goal("review the report", Status::Active),
+            &cancellation,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(state.version, 1);
+    assert_eq!(store.load(&cancellation).await.unwrap(), Some(state));
+    assert_eq!(
+        store
+            .goal(303, &cancellation)
+            .await
+            .unwrap()
+            .unwrap()
+            .objective,
+        "review the report"
+    );
 }

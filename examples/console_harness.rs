@@ -142,7 +142,7 @@ where
 async fn main() -> Result<(), Error> {
     let api_key = std::env::var("DEEPSEEK_API_KEY")
         .map_err(|_| Error::new("AUTHENTICATION", "DEEPSEEK_API_KEY is required"))?;
-    let root = std::env::var("HEART_WORKDIR").unwrap_or_else(|_| "./heart-workspace".into());
+    let root = std::env::var("HEART_WORKDIR").unwrap_or_else(|_| "./.heart".into());
     std::fs::create_dir_all(&root).map_err(|error| Error::new("IO", error.to_string()))?;
 
     let provider = DeepSeek::builder()
@@ -208,6 +208,7 @@ async fn main() -> Result<(), Error> {
     let agent = harness::builder()
         .model(model)
         .workspace(workspace)
+        .goal(agent::core::goal::File::new(&root)?)
         .permission(permission)
         .memory(memory)
         .with_id_fn(next_id)

@@ -6,6 +6,7 @@
 
 pub use crate::cancellation::Cancellation;
 pub use crate::components::agent::{Agent, Error, Input, Payload, Status, View};
+pub use crate::components::goal;
 pub use crate::components::message::{Message, Messages};
 /// Concrete model providers are part of the Agent-facing implementation
 /// namespace. The provider implementations themselves remain under `core`;

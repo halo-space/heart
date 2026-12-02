@@ -7,6 +7,7 @@ pub mod error;
 pub mod evaluation;
 pub mod event;
 pub mod function;
+pub mod goal;
 pub mod knowledge;
 pub mod mcp;
 pub mod memory;

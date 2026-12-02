@@ -1,11 +1,10 @@
 use super::{DEFAULT_SYSTEM_PROMPT, insert_context, system_prompt};
 use crate::components::event::Event;
+use crate::components::goal::{Goal, Status};
 use crate::components::message::{Message, Messages, Role};
 use crate::components::model::Error;
 use crate::components::model::chat::{Chat, Request};
-use crate::harness::state::{Goal, GoalStatus};
-use crate::harness::store::Local as StateStore;
-use crate::{Cancellation, core::workspace::Local};
+use crate::{Cancellation, core::goal::File};
 use futures_util::stream;
 use std::sync::{Arc, Mutex};
 use tempfile::tempdir;
@@ -47,14 +46,13 @@ impl Chat for Capture {
 #[tokio::test]
 async fn context_chat_uses_the_chat_id_while_polling_model_requests() {
     let directory = tempdir().unwrap();
-    let workspace = Local::new(directory.path()).unwrap();
-    let store = StateStore::new(workspace);
+    let store = File::new(directory.path()).unwrap();
     store
-        .update_goal(
+        .update(
             101,
             Goal {
                 objective: "finish the report".into(),
-                status: GoalStatus::Active,
+                status: Status::Active,
                 created_time: 1,
                 updated_time: 1,
             },

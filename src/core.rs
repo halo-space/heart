@@ -7,6 +7,7 @@ pub mod compression;
 pub mod dispatch;
 pub mod document;
 pub mod evaluation;
+pub mod goal;
 pub mod mcp;
 pub mod memory;
 mod message_transform;

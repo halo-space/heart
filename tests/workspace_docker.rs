@@ -456,7 +456,10 @@ async fn failures_do_not_recreate_environment() {
 
 async fn timeout_and_cancellation_close_owned_environment() {
     let mut short = config();
-    short.sandbox.timeout = Duration::from_secs(1);
+    // Keep enough room for the subprocess fixture when all integration tests
+    // run in parallel. The fixture hangs for 20 seconds, so this still proves
+    // the configured timeout path without making the regression test slow.
+    short.sandbox.timeout = Duration::from_secs(5);
     let workspace = Docker::new(short).unwrap();
     workspace
         .write("a", b"data".to_vec(), &Cancellation::new())

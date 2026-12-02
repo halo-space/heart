@@ -16,12 +16,13 @@ use halo::agent::{
     tool::{Call, Tool, ToolDefinition},
 };
 use reqwest::Client;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::sync::{
     Arc,
-    atomic::{AtomicI64, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicI64, Ordering},
 };
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 fn next_id() -> i64 {
     static NEXT: AtomicI64 = AtomicI64::new(9_410_001);
@@ -51,32 +52,26 @@ fn live_agent() -> Result<impl Agent, Error> {
         .build()
 }
 
-/// Hold the second real model response so two concurrent HTTP replies can
-/// observe the same waiting task. The model still makes both calls against
-/// DeepSeek; this only creates a deterministic cancellation/idempotency window
-/// around the real continuation.
+/// Make the first real model turn choose the approval tool. The tool holds
+/// after receiving the real reply, which gives concurrent HTTP requests a
+/// deterministic idempotency window without a timing guess.
 #[derive(Clone)]
-struct HoldSecondModel {
-    calls: Arc<AtomicUsize>,
+struct RequireApproval {
+    used: Arc<AtomicBool>,
 }
 
-impl Middleware for HoldSecondModel {
-    async fn after_model(
+impl Middleware for RequireApproval {
+    async fn before_model(
         &self,
-        _output: &mut Value,
-        cancellation: &Cancellation,
+        input: &mut Value,
+        _cancellation: &Cancellation,
     ) -> Result<(), Error> {
-        if self.calls.fetch_add(1, Ordering::SeqCst) == 1 {
-            loop {
-                if cancellation.is_cancelled() {
-                    return Err(Error::new(
-                        "CANCELLED",
-                        "A2A test model continuation cancelled",
-                    ));
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        }
+        let choice = if !self.used.swap(true, Ordering::SeqCst) {
+            json!({"Named": {"name": "ask_for_approval"}})
+        } else {
+            json!("None")
+        };
+        input["tool_choice"] = choice;
         Ok(())
     }
 }
@@ -99,7 +94,10 @@ impl Middleware for HoldModel {
     }
 }
 
-struct AskForApproval;
+#[derive(Clone)]
+struct AskForApproval {
+    resumed: Arc<Notify>,
+}
 
 impl Tool for AskForApproval {
     fn definition(&self) -> &ToolDefinition {
@@ -140,12 +138,21 @@ impl Tool for AskForApproval {
                 data: json!({"value": question}).as_object().unwrap().clone(),
                 mime_type: None,
             });
-        let feedback = halo::agent::wait::ask(prompt, count as usize, cancellation).await?;
-        Ok(Message::function(json!({"user_feedback": feedback.0})))
+        let _feedback = halo::agent::wait::ask(prompt, count as usize, cancellation).await?;
+        self.resumed.notify_one();
+        loop {
+            if cancellation.is_cancelled() {
+                return Err(Error::new(
+                    "CANCELLED",
+                    "A2A test approval continuation cancelled",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 
-fn waiting_live_agent() -> Result<impl Agent, Error> {
+fn waiting_live_agent() -> Result<(impl Agent, Arc<Notify>), Error> {
     let provider = DeepSeek::builder()
         .base_url(
             std::env::var("DEEPSEEK_BASE_URL")
@@ -158,20 +165,30 @@ fn waiting_live_agent() -> Result<impl Agent, Error> {
             )
         })?)
         .build()?;
-    let model = provider.chat(chat::Config::new(
-        std::env::var("DEEPSEEK_MODEL").unwrap_or_else(|_| "deepseek-flash".into()),
-    ))?;
-    agent::chat()
+    let model = provider.chat(
+        chat::Config::new(
+            std::env::var("DEEPSEEK_MODEL").unwrap_or_else(|_| "deepseek-flash".into()),
+        )
+        .options(Map::from_iter([(
+            "thinking".into(),
+            json!({"type": "disabled"}),
+        )])),
+    )?;
+    let resumed = Arc::new(Notify::new());
+    let agent = agent::chat()
         .model(model)
         .system_prompt(
             "必须先调用 ask_for_approval 工具询问用户是否批准，count 必须为 1；收到用户回复后只回复 A2A_REPLY_OK。",
         )
-        .tools([AskForApproval])
-        .middleware(HoldSecondModel {
-            calls: Arc::new(AtomicUsize::new(0)),
+        .tools([AskForApproval {
+            resumed: resumed.clone(),
+        }])
+        .middleware(RequireApproval {
+            used: Arc::new(AtomicBool::new(false)),
         })
         .with_id_fn(next_id)
-        .build()
+        .build()?;
+    Ok((agent, resumed))
 }
 
 fn cancellable_live_agent() -> Result<impl Agent, Error> {
@@ -215,9 +232,15 @@ async fn wait_for_server(client: &Client, endpoint: &str) -> Result<(), Error> {
             .send()
             .await
         {
-            Ok(_) => return Ok(()),
+            Ok(response) => match response.bytes().await {
+                Ok(_) => return Ok(()),
+                Err(error) => {
+                    last_error = Some(format!("readiness body: {error}"));
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            },
             Err(error) => {
-                last_error = Some(error.to_string());
+                last_error = Some(format!("readiness request: {error}"));
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         }
@@ -249,7 +272,16 @@ fn message(session_id: i64, chat_id: i64, message_id: &str) -> Value {
 }
 
 fn reply_message(session_id: i64, task_id: &str, message_id: &str) -> Value {
-    json!({
+    reply_message_with_id(session_id, task_id, message_id, None)
+}
+
+fn reply_message_with_id(
+    session_id: i64,
+    task_id: &str,
+    message_id: &str,
+    reply_id: Option<i64>,
+) -> Value {
+    let mut value = json!({
         "message": {
             "role": "ROLE_USER",
             "parts": [{"text": "批准，继续执行"}],
@@ -257,7 +289,22 @@ fn reply_message(session_id: i64, task_id: &str, message_id: &str) -> Value {
             "contextId": session_id.to_string(),
             "taskId": task_id
         }
-    })
+    });
+    if let Some(reply_id) = reply_id {
+        value["message"]["metadata"]["reply_id"] = reply_id.into();
+    }
+    value
+}
+
+fn waiting_reply_id(task: &Value) -> Result<i64, Error> {
+    task["result"]["artifacts"]
+        .as_array()
+        .and_then(|artifacts| {
+            artifacts
+                .iter()
+                .find_map(|artifact| artifact["metadata"]["reply_id"].as_i64())
+        })
+        .ok_or_else(|| Error::new("INVALID_RESPONSE", "A2A waiting task returned no reply_id"))
 }
 
 async fn start() -> Result<(String, tokio::task::JoinHandle<()>), Error> {
@@ -457,7 +504,10 @@ async fn real_http_cancel_and_resubscribe_preserve_terminal_task() -> Result<(),
             .expect("A2A cancellation test server");
     });
     let endpoint = format!("http://{address}/a2a");
-    let client = Client::new();
+    let client = Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .map_err(|error| Error::new("TRANSPORT", error.to_string()))?;
     wait_for_server(&client, &endpoint).await?;
     let response = client
         .post(&endpoint)
@@ -505,7 +555,8 @@ async fn real_http_cancel_and_resubscribe_preserve_terminal_task() -> Result<(),
 #[tokio::test]
 #[ignore = "requires DEEPSEEK_API_KEY and a live DeepSeek request"]
 async fn real_http_duplicate_reply_is_idempotent_while_waiting() -> Result<(), Error> {
-    let service = std::sync::Arc::new(Service::new(waiting_live_agent()?));
+    let (agent, approval_resumed) = waiting_live_agent()?;
+    let service = std::sync::Arc::new(Service::new(agent));
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .map_err(|error| Error::new("TRANSPORT", error.to_string()))?;
@@ -518,7 +569,10 @@ async fn real_http_duplicate_reply_is_idempotent_while_waiting() -> Result<(), E
             .expect("A2A idempotency test server");
     });
     let endpoint = format!("http://{address}/a2a");
-    let client = Client::new();
+    let client = Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .map_err(|error| Error::new("TRANSPORT", error.to_string()))?;
     wait_for_server(&client, &endpoint).await?;
     let response = client
         .post(&endpoint)
@@ -538,7 +592,8 @@ async fn real_http_duplicate_reply_is_idempotent_while_waiting() -> Result<(), E
         .as_str()
         .ok_or_else(|| Error::new("INVALID_RESPONSE", "message/send returned no task id"))?
         .to_owned();
-    wait_for_state(&client, &endpoint, &task_id, "TASK_STATE_INPUT_REQUIRED").await?;
+    let waiting = wait_for_state(&client, &endpoint, &task_id, "TASK_STATE_INPUT_REQUIRED").await?;
+    let reply_id = waiting_reply_id(&waiting)?;
 
     let first = client.clone();
     let first_endpoint = endpoint.clone();
@@ -549,18 +604,20 @@ async fn real_http_duplicate_reply_is_idempotent_while_waiting() -> Result<(), E
             .json(&request(
                 22,
                 "message/send",
-                reply_message(31_004, &first_task_id, "reply-1"),
+                reply_message_with_id(31_004, &first_task_id, "reply-1", Some(reply_id)),
             ))
             .send()
             .await
     });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::timeout(Duration::from_secs(90), approval_resumed.notified())
+        .await
+        .map_err(|_| Error::new("TIMEOUT", "real approval tool did not resume"))?;
     let duplicate = client
         .post(&endpoint)
         .json(&request(
             23,
             "message/send",
-            reply_message(31_004, &task_id, "reply-1"),
+            reply_message_with_id(31_004, &task_id, "reply-1", Some(reply_id)),
         ))
         .send()
         .await
@@ -572,7 +629,7 @@ async fn real_http_duplicate_reply_is_idempotent_while_waiting() -> Result<(), E
     assert_eq!(duplicate_body["result"]["id"], task_id);
     assert!(duplicate_body["error"].is_null());
 
-    let mut conflict = reply_message(31_004, &task_id, "reply-1");
+    let mut conflict = reply_message_with_id(31_004, &task_id, "reply-1", Some(reply_id));
     conflict["message"]["parts"][0]["text"] = json!("不同的批准内容");
     let conflict = client
         .post(&endpoint)

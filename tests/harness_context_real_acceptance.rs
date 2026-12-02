@@ -4,7 +4,7 @@
 //! application supplies `DEEPSEEK_API_KEY`.
 
 use futures_util::StreamExt;
-use halo::agent::{Agent, Cancellation, Error, Input, Message, Payload, event::Event};
+use halo::agent::{Agent, Cancellation, Error, Input, Message, Payload, event::Event, goal};
 use halo::agent::{message::Role, model::chat, provider::deepseek::DeepSeek};
 use halo::agent::{
     permission::{Behavior, Decision, Request as PermissionRequest},
@@ -104,15 +104,14 @@ async fn complete(agent: &impl Agent, input: Input) -> Result<String, Error> {
 #[ignore = "requires DEEPSEEK_API_KEY and sends live model requests"]
 async fn real_harness_refreshes_context_after_goal_update() {
     let directory = tempdir().expect("create local Harness Workspace");
-    let workspace = halo::agent::core::workspace::Local::new(directory.path()).unwrap();
-    let writer = harness::store::Local::new(workspace.clone());
+    let store = halo::agent::core::goal::File::new(directory.path()).unwrap();
     let session_id = 77_001;
-    writer
-        .update_goal(
+    store
+        .update(
             77_001,
-            harness::state::Goal {
+            goal::Goal {
                 objective: "当前标记是 ORBIT-ALPHA。回答时只输出当前标记。".into(),
-                status: harness::state::GoalStatus::Active,
+                status: goal::Status::Active,
                 created_time: 1,
                 updated_time: 1,
             },
@@ -123,7 +122,7 @@ async fn real_harness_refreshes_context_after_goal_update() {
 
     let agent = harness::builder()
         .model(chat())
-        .state(harness::store::Local::new(workspace.clone()))
+        .goal(store.clone())
         .system_prompt("只根据当前 Harness Context 回答，不要猜测或保留旧版本。")
         .build()
         .unwrap();
@@ -135,12 +134,12 @@ async fn real_harness_refreshes_context_after_goal_update() {
     .unwrap();
     assert!(first.contains("ORBIT-ALPHA"), "first live answer: {first}");
 
-    writer
-        .update_goal(
+    store
+        .update(
             77_002,
-            harness::state::Goal {
+            goal::Goal {
                 objective: "当前标记是 ORBIT-BETA。回答时只输出当前标记。".into(),
-                status: harness::state::GoalStatus::Active,
+                status: goal::Status::Active,
                 created_time: 1,
                 updated_time: 2,
             },
@@ -168,15 +167,14 @@ async fn real_harness_refreshes_context_after_goal_update() {
 #[ignore = "requires DEEPSEEK_API_KEY and sends live model requests"]
 async fn real_harness_goal_is_refreshed_before_each_model_request() {
     let directory = tempdir().expect("create local Harness Workspace");
-    let workspace = halo::agent::core::workspace::Local::new(directory.path()).unwrap();
-    let writer = harness::store::Local::new(workspace.clone());
+    let store = halo::agent::core::goal::File::new(directory.path()).unwrap();
     let session_id = 77_201;
-    writer
-        .update_goal(
+    store
+        .update(
             77_201,
-            harness::state::Goal {
+            goal::Goal {
                 objective: "GOAL-OMEGA：完成这项任务".into(),
-                status: harness::state::GoalStatus::Active,
+                status: goal::Status::Active,
                 created_time: 1,
                 updated_time: 1,
             },
@@ -187,7 +185,7 @@ async fn real_harness_goal_is_refreshed_before_each_model_request() {
 
     let agent = harness::builder()
         .model(chat())
-        .state(harness::store::Local::new(workspace.clone()))
+        .goal(store.clone())
         .system_prompt("只根据当前 Context 回答。")
         .build()
         .unwrap();
@@ -206,12 +204,12 @@ async fn real_harness_goal_is_refreshed_before_each_model_request() {
         "active goal answer: {active}"
     );
 
-    writer
-        .update_goal(
+    store
+        .update(
             77_202,
-            harness::state::Goal {
+            goal::Goal {
                 objective: "GOAL-OMEGA：完成这项任务".into(),
-                status: harness::state::GoalStatus::Paused,
+                status: goal::Status::Paused,
                 created_time: 1,
                 updated_time: 2,
             },
@@ -232,14 +230,13 @@ async fn real_harness_goal_is_refreshed_before_each_model_request() {
 #[ignore = "requires DEEPSEEK_API_KEY and sends live model requests"]
 async fn real_harness_runs_eight_goal_phases_with_a_rebuilt_agent() {
     let directory = tempdir().expect("create local Harness Workspace");
-    let workspace = halo::agent::core::workspace::Local::new(directory.path()).unwrap();
-    let writer = harness::store::Local::new(workspace.clone());
+    let store = halo::agent::core::goal::File::new(directory.path()).unwrap();
     let chat_id = 77_251;
     let session_id = 77_252;
     let calls = Arc::new(AtomicUsize::new(0));
     let mut agent = harness::builder()
         .model(chat())
-        .state(harness::store::Local::new(workspace.clone()))
+        .goal(store.clone())
         .tools(LiveTime {
             calls: Arc::clone(&calls),
         })
@@ -254,15 +251,15 @@ async fn real_harness_runs_eight_goal_phases_with_a_rebuilt_agent() {
         let objective =
             format!("当前长任务阶段是 LONG-PHASE-{phase:02}。回答时必须保留这个阶段标记。");
         if phase > 1 {
-            writer
-                .update_goal(
+            store
+                .update(
                     chat_id,
-                    harness::state::Goal {
+                    goal::Goal {
                         objective: format!(
                             "当前长任务阶段是 LONG-PHASE-{previous:02}。回答时必须保留这个阶段标记。",
                             previous = phase - 1
                         ),
-                        status: harness::state::GoalStatus::Completed,
+                        status: goal::Status::Completed,
                         created_time: phase - 1,
                         updated_time: phase - 1,
                     },
@@ -271,12 +268,12 @@ async fn real_harness_runs_eight_goal_phases_with_a_rebuilt_agent() {
                 .await
                 .unwrap();
         }
-        writer
-            .update_goal(
+        store
+            .update(
                 chat_id,
-                harness::state::Goal {
+                goal::Goal {
                     objective: objective.clone(),
-                    status: harness::state::GoalStatus::Active,
+                    status: goal::Status::Active,
                     created_time: phase,
                     updated_time: phase,
                 },
@@ -304,12 +301,12 @@ async fn real_harness_runs_eight_goal_phases_with_a_rebuilt_agent() {
             "phase {phase} did not execute the live tool"
         );
 
-        writer
-            .update_goal(
+        store
+            .update(
                 chat_id,
-                harness::state::Goal {
+                goal::Goal {
                     objective,
-                    status: harness::state::GoalStatus::Completed,
+                    status: goal::Status::Completed,
                     created_time: phase,
                     updated_time: phase,
                 },
@@ -323,7 +320,7 @@ async fn real_harness_runs_eight_goal_phases_with_a_rebuilt_agent() {
             // use the same Local state and continue with the same chat id.
             agent = harness::builder()
                 .model(chat())
-                .state(harness::store::Local::new(workspace.clone()))
+                .goal(store.clone())
                 .tools(LiveTime {
                     calls: Arc::clone(&calls),
                 })

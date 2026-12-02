@@ -12,12 +12,11 @@
 pub mod context;
 pub mod observe;
 pub mod policy;
-pub mod state;
-pub mod store;
 
 use crate::Cancellation;
 use crate::components::agent::{Error, Input};
 use crate::components::evaluation::Evaluator;
+use crate::components::goal;
 use crate::components::model::chat::Chat;
 use crate::components::workspace::Workspace;
 use crate::core::dispatch::Dispatch;
@@ -28,12 +27,12 @@ pub use context::DEFAULT_SYSTEM_PROMPT;
 
 /// Start building the long-task Harness preset.
 pub fn builder() -> Builder {
-    let state = Arc::new(std::sync::Mutex::new(None));
+    let goal = Arc::new(std::sync::Mutex::new(None));
     Builder {
         inner: react::builder().system_prompt(context::system_prompt(None)),
         workspace: None,
         policy: policy::Policy::default(),
-        state,
+        goal,
     }
 }
 
@@ -43,7 +42,7 @@ pub struct Builder<M = ()> {
     inner: react::Builder<M>,
     workspace: Option<Dispatch>,
     policy: policy::Policy,
-    state: Arc<std::sync::Mutex<Option<Arc<dyn store::Store>>>>,
+    goal: Arc<std::sync::Mutex<Option<Arc<dyn goal::Store>>>>,
 }
 
 impl<M> Builder<M> {
@@ -51,10 +50,10 @@ impl<M> Builder<M> {
         Builder {
             inner: self
                 .inner
-                .model(context::ContextChat::new(model, Arc::clone(&self.state))),
+                .model(context::ContextChat::new(model, Arc::clone(&self.goal))),
             workspace: self.workspace,
             policy: self.policy,
-            state: self.state,
+            goal: self.goal,
         }
     }
 
@@ -142,14 +141,14 @@ impl<M> Builder<M> {
         self
     }
 
-    /// Attach the durable Harness state backend. Runtime Checkpoints and
-    /// Memory remain separate stores with their existing responsibilities.
-    pub fn state<S>(self, store: S) -> Self
+    /// Attach the durable Goal backend. Runtime Checkpoints and Memory remain
+    /// separate stores with their existing responsibilities.
+    pub fn goal<S>(self, store: S) -> Self
     where
-        S: store::Store + 'static,
+        S: goal::Store + 'static,
     {
         *self
-            .state
+            .goal
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(store));
         self
@@ -168,10 +167,7 @@ where
         self.policy.validate()?;
         let dispatch = Dispatch::new().merge(self.workspace.unwrap_or_default())?;
         let inner = self.inner.with_dispatch(dispatch).build()?;
-        Ok(Agent {
-            inner,
-            state: self.state,
-        })
+        Ok(Agent { inner })
     }
 }
 
@@ -179,54 +175,6 @@ where
 /// wrapped Runtime ReAct Agent and its configured Core components.
 pub struct Agent<M> {
     inner: react::Agent<M>,
-    state: Arc<std::sync::Mutex<Option<Arc<dyn store::Store>>>>,
-}
-
-impl<M> Agent<M> {
-    /// Load the durable Harness state attached to this Agent.
-    pub async fn load_state(
-        &self,
-        cancellation: &Cancellation,
-    ) -> Result<Option<state::State>, Error> {
-        let store = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-            .ok_or_else(|| Error::new("NOT_CONFIGURED", "Harness state is not configured"))?;
-        store.load(cancellation).await
-    }
-
-    /// Persist a new Harness state version through the configured backend.
-    pub async fn save_state(
-        &self,
-        value: &state::State,
-        cancellation: &Cancellation,
-    ) -> Result<(), Error> {
-        let store = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-            .ok_or_else(|| Error::new("NOT_CONFIGURED", "Harness state is not configured"))?;
-        store.save(value, cancellation).await
-    }
-
-    /// Update the persistent long-task Goal.
-    pub async fn update_goal(
-        &self,
-        chat_id: i64,
-        goal: state::Goal,
-        cancellation: &Cancellation,
-    ) -> Result<state::State, Error> {
-        let store = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-            .ok_or_else(|| Error::new("NOT_CONFIGURED", "Harness state is not configured"))?;
-        store.update_goal(chat_id, goal, cancellation).await
-    }
 }
 
 impl<M> crate::components::agent::Agent for Agent<M>

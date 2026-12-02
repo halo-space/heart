@@ -677,7 +677,7 @@ Permission `Ask`，终端输入 `y` 或 `n` 后通过 `agent.reply(...)` 继续�
 ```bash
 DEEPSEEK_API_KEY=... \\
 DEEPSEEK_MODEL=deepseek-flash \\
-HEART_WORKDIR=./heart-workspace \\
+HEART_WORKDIR=./.heart \\
 cargo run --example console_harness
 ```
 
@@ -685,40 +685,40 @@ cargo run --example console_harness
 Permission 复制成另一套 Harness 执行循环；完整代码见
 [`console_harness.rs`](../examples/console_harness.rs)。
 
-### 持久化 Harness 状态
+### 持久化 Harness Goal
 
-Harness 状态是可选的，并且与 Runtime Checkpoint 分开。需要让长任务目标跨请求保留时，
-给 Harness 配置 `harness::store::Local`：
+Goal 契约是可选的，并且与 Runtime Checkpoint 和 Memory 分开。给本地 Workspace 和 Goal
+后端传入同一个 `.heart` 根目录，Goal 后端会在这个根目录下自行创建固定的
+`workspace/goal` 子目录：
 
 ```rust,no_run
-let workspace = halo::agent::core::workspace::Local::new("./heart-workspace")?;
-let store = halo::harness::store::Local::new(workspace);
+let root = "./.heart";
+std::fs::create_dir_all(root)?;
+let workspace = halo::agent::core::workspace::Local::new(root)?;
+let store = halo::agent::core::goal::File::new(root)?;
+let goal = halo::agent::goal::Goal {
+    objective: "完成报告".into(),
+    status: halo::agent::goal::Status::Active,
+    created_time: 1,
+    updated_time: 1,
+};
+store
+    .update(1001, goal, &halo::agent::Cancellation::new())
+    .await?;
 let agent = halo::harness::builder()
     .model(chat)
-    .state(store)
+    .workspace(workspace)
+    .goal(store)
     .build()?;
-
-agent
-    .update_goal(
-        1001,
-        halo::harness::state::Goal {
-            objective: "完成报告".into(),
-            status: halo::harness::state::GoalStatus::Active,
-            created_time: 1,
-            updated_time: 1,
-        },
-        &halo::agent::Cancellation::new(),
-    )
-    .await?;
 ```
 
-每次更新 Goal 都会生成一个新版本，旧 JSON 快照保留在 Workspace 中。状态按 `chat_id`
-保存每个聊天当前的一个 Goal。模型适配器会在每次请求前读取对应聊天的最新 Goal，因此后续
-请求自然使用最新上下文，不会再创建第二套执行循环。历史快照是 Harness 唯一的版本记录，
-`State` 不再重复保存 `changes` 数组。`harness::store::Store` 是独立的持久化契约，`Local`
-是默认的本地文件实现，后续可以由 Redis 或数据库实现同一契约，不需要修改 Harness 或 Runtime。
-Harness 不提供 Goal 回滚操作，目标有问题
-时使用 `update_goal` 修正；从较早 Chat 消息重新开始属于独立的 Chat 历史分支能力。
+每次更新 Goal 都会生成一个新版本，旧 JSON 快照保留在 `.heart/workspace/goal` 中。状态按
+`chat_id` 保存每个聊天当前的一个 Goal。模型适配器会在每次请求前读取对应聊天的最新 Goal，
+因此后续请求自然使用最新上下文，不会再创建第二套执行循环。历史快照是 Goal 唯一的版本记录。
+`halo::agent::goal::Store` 是持久化契约，`core::goal::File` 是默认的本地文件实现，
+`core::goal::Memory` 用于单进程场景和测试。后续可以由 Redis 或数据库实现同一契约，
+不需要修改 Harness 或 Runtime。Harness 不提供 Goal 回滚操作，目标有问题时通过已配置的
+Store 更新；从较早 Chat 消息重新开始属于独立的 Chat 历史分支能力。
 
 Runtime 现场恢复单独配置本地 File Checkpoint：
 
@@ -726,7 +726,7 @@ Runtime 现场恢复单独配置本地 File Checkpoint：
 let checkpoint = halo::agent::core::checkpoint::file::File::new("./heart-checkpoints")?;
 let agent = halo::harness::builder()
     .model(chat)
-    .state(store)
+    .goal(halo::agent::core::goal::File::new("./.heart")?)
     .checkpoint(checkpoint)
     .build()?;
 ```

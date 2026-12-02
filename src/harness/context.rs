@@ -16,11 +16,11 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 
+use crate::components::goal::Store;
 use crate::components::message::{Message, Messages, Role};
 use crate::components::model::Error;
 use crate::components::model::chat::{Chat, Request};
 use crate::components::model::content::part::{Part, object};
-use crate::harness::store::Store;
 use futures_core::Stream as EventStream;
 
 tokio::task_local! {
@@ -78,12 +78,12 @@ where
 #[doc(hidden)]
 pub struct ContextChat<M> {
     model: M,
-    store: Arc<Mutex<Option<Arc<dyn Store>>>>,
+    goal: Arc<Mutex<Option<Arc<dyn Store>>>>,
 }
 
 impl<M> ContextChat<M> {
-    pub(crate) fn new(model: M, store: Arc<Mutex<Option<Arc<dyn Store>>>>) -> Self {
-        Self { model, store }
+    pub(crate) fn new(model: M, goal: Arc<Mutex<Option<Arc<dyn Store>>>>) -> Self {
+        Self { model, goal }
     }
 }
 
@@ -98,14 +98,14 @@ where
     }
 
     async fn stream(&self, mut request: Request) -> Result<Self::Stream, Error> {
-        let store = self
-            .store
+        let goal = self
+            .goal
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let cancellation = crate::cancellation::current().unwrap_or_default();
-        if let Some(store) = store
-            && let Some(state) = store.load(&cancellation).await?
+        if let Some(goal) = goal
+            && let Some(state) = goal.load(&cancellation).await?
         {
             let chat_id = CHAT_ID.try_with(|value| *value).ok().flatten();
             if let Some(chat_id) = chat_id

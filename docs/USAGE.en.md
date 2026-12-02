@@ -428,52 +428,52 @@ continues the same run.
 ```bash
 DEEPSEEK_API_KEY=... \\
 DEEPSEEK_MODEL=deepseek-flash \\
-HEART_WORKDIR=./heart-workspace \\
+HEART_WORKDIR=./.heart \\
 cargo run --example console_harness
 ```
 
 Enter `exit` or `quit` to leave. The example does not fake tool results or create a
 second Harness execution loop. See [`console_harness.rs`](../examples/console_harness.rs).
 
-### Durable Harness state
+### Durable Harness Goal
 
-Harness state is optional and separate from Runtime Checkpoint. Attach a
-`harness::store::Local` when a long-task Goal must survive the next Agent
-request:
+The Goal contract is optional and separate from Runtime Checkpoint and Memory.
+Pass the same `.heart` root to the local Workspace and the Goal backend. The
+Goal backend creates its own `workspace/goal` directory below that root:
 
 ```rust,no_run
-let workspace = halo::agent::core::workspace::Local::new("./heart-workspace")?;
-let store = halo::harness::store::Local::new(workspace);
+let root = "./.heart";
+std::fs::create_dir_all(root)?;
+let workspace = halo::agent::core::workspace::Local::new(root)?;
+let store = halo::agent::core::goal::File::new(root)?;
+let goal = halo::agent::goal::Goal {
+    objective: "finish the report".into(),
+    status: halo::agent::goal::Status::Active,
+    created_time: 1,
+    updated_time: 1,
+};
+store
+    .update(1001, goal, &halo::agent::Cancellation::new())
+    .await?;
 let agent = halo::harness::builder()
     .model(chat)
-    .state(store)
+    .workspace(workspace)
+    .goal(store)
     .build()?;
-
-agent
-    .update_goal(
-        1001,
-        halo::harness::state::Goal {
-            objective: "finish the report".into(),
-            status: halo::harness::state::GoalStatus::Active,
-            created_time: 1,
-            updated_time: 1,
-        },
-        &halo::agent::Cancellation::new(),
-    )
-    .await?;
 ```
 
 Each Goal update creates one new version and keeps the previous JSON snapshot
-under the Workspace. The state map has one current Goal per `chat_id`. The
-model adapter reloads the latest Goal before each request, so a later request
-sees the newest context without a second execution loop. The history snapshots
-are the only Harness revision record; `State` does not duplicate a `changes`
-array. `harness::store::Store` is the independent persistence contract. `Local`
-is the default file-backed implementation, and a Redis or database backend can
-implement the same contract without changing Harness or Runtime code.
-Harness does not expose a Goal rollback operation. Correct a Goal with
-`update_goal`; starting a conversation from an earlier Chat message is a
-separate Chat-history operation.
+under `.heart/workspace/goal`. The state map has one current Goal per
+`chat_id`. The model adapter reloads the latest Goal before each request, so a
+later request sees the newest context without a second execution loop. The
+history snapshots are the only Goal revision record. `halo::agent::goal::Store`
+is the persistence contract. `core::goal::File` is the default file-backed
+implementation, while `core::goal::Memory` is available for single-process
+use and tests. A Redis or database backend can implement the same contract
+without changing Harness or Runtime code. Harness does not expose a Goal
+rollback operation. Correct a Goal through the configured Store; starting a
+conversation from an earlier Chat message is a separate Chat-history
+operation.
 
 Runtime recovery is configured separately with the local File Checkpoint:
 
@@ -481,7 +481,7 @@ Runtime recovery is configured separately with the local File Checkpoint:
 let checkpoint = halo::agent::core::checkpoint::file::File::new("./heart-checkpoints")?;
 let agent = halo::harness::builder()
     .model(chat)
-    .state(store)
+    .goal(halo::agent::core::goal::File::new("./.heart")?)
     .checkpoint(checkpoint)
     .build()?;
 ```
