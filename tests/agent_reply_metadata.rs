@@ -88,7 +88,7 @@ fn deepseek() -> impl Chat {
 
 async fn run(react: bool, with_tool: bool) -> (Vec<Request>, Vec<Event>, Value) {
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(core::checkpoint::Memory::new());
     let input: Input = serde_json::from_value(json!({
         "metadata": {
             "chat_id":1001, "session_id":2001, "reply_id":5001,

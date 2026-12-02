@@ -431,7 +431,7 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
 #[ignore = "requires HEART_VLLM_BASE_URL, HEART_VLLM_API_KEY and HEART_VLLM_MODEL"]
 async fn real_team_checkpoint_restores_waiting_member_without_replaying_completed_work() {
     let provider = provider().expect("construct real VLLM provider");
-    let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::Memory::new());
     let calls = Arc::new(AtomicUsize::new(0));
     let build_team = || {
         let child = agent::react()
@@ -720,7 +720,7 @@ async fn real_team_handoff_waits_for_reply_then_finishes() {
 async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_completed_tool_effect()
  {
     let provider = provider().expect("construct real VLLM provider");
-    let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::Memory::new());
     let calls = Arc::new(AtomicUsize::new(0));
     let build_team = || {
         let reviewer = agent::react()
@@ -812,7 +812,7 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
 #[ignore = "requires HEART_VLLM_BASE_URL, HEART_VLLM_API_KEY and HEART_VLLM_MODEL"]
 async fn real_team_handoff_failure_returns_direct_error_and_saves_member_state() {
     let provider = provider().expect("construct real VLLM provider");
-    let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::Memory::new());
     let reviewer = agent::react()
         .model(chat(&provider).expect("reviewer model"))
         .system_prompt("你是 reviewer。收到任务后只回复 REVIEW_OK，不调用工具。")
@@ -878,7 +878,7 @@ async fn real_team_handoff_failure_returns_direct_error_and_saves_member_state()
 #[ignore = "requires HEART_VLLM_BASE_URL, HEART_VLLM_API_KEY and HEART_VLLM_MODEL"]
 async fn real_team_handoff_cancellation_closes_run_and_preserves_member_state() {
     let provider = provider().expect("construct real VLLM provider");
-    let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::Memory::new());
     let reviewer = agent::react()
         .model(chat(&provider).expect("reviewer model"))
         .system_prompt("你是 reviewer。收到任务后只回复 REVIEW_OK，不调用工具。")

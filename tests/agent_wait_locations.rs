@@ -114,7 +114,7 @@ fn positioned(mut base: Value, nodes: Vec<Value>) -> Value {
 
 async fn reject<A: Agent>(
     agent: &A,
-    checkpoint: &core::checkpoint::InMemory,
+    checkpoint: &core::checkpoint::Memory,
     calls: &AtomicUsize,
     state: Value,
     code: &str,
@@ -143,7 +143,7 @@ async fn reject<A: Agent>(
 
 async fn cases<A: Agent>(
     agent: A,
-    checkpoint: Arc<core::checkpoint::InMemory>,
+    checkpoint: Arc<core::checkpoint::Memory>,
     calls: Arc<AtomicUsize>,
 ) {
     let base = serde_json::to_value(State {
@@ -439,7 +439,7 @@ async fn cases<A: Agent>(
 #[tokio::test]
 async fn restored_locations_follow_current_containment_without_dispatch_or_rewriting() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(core::checkpoint::Memory::new());
     cases(
         agent::chat()
             .model(model(calls.clone()))
@@ -451,7 +451,7 @@ async fn restored_locations_follow_current_containment_without_dispatch_or_rewri
     )
     .await;
     let calls = Arc::new(AtomicUsize::new(0));
-    let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(core::checkpoint::Memory::new());
     cases(
         agent::react()
             .model(model(calls.clone()))

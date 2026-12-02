@@ -22,8 +22,8 @@ async fn main() -> Result<(), Error> {
     dotenvy::dotenv().ok();
     // Each backend initializes its own internal storage. The composition step
     // only combines the already-created short and long capabilities.
-    let short = core::memory::short::InMemory::new();
-    let long = core::memory::InMemory::new();
+    let short = core::memory::short::Memory::new();
+    let long = core::memory::Memory::new();
     let memory = memory::Config::new(short, long).with_scopes(["user", "agent"]);
     let cancellation = Cancellation::new();
     memory

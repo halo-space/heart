@@ -15,7 +15,7 @@ use halo::{
         event::Event,
         message::Message,
         model::chat,
-        provider::vllm::{Config, Vllm, chat::Chat as VllmChat},
+        provider::vllm::{Vllm, chat::Chat as VllmChat},
         tool::{Call, Tool, ToolDefinition},
         trace::fastrace::{Config as TraceConfig, ConsoleReporter, flush, set_reporter},
     },
@@ -51,13 +51,16 @@ impl Tool for CurrentTime {
 }
 
 fn live_model() -> Result<(Vllm, VllmChat), Error> {
-    let provider = Vllm::new(Config {
-        base_url: std::env::var("HEART_VLLM_BASE_URL")
-            .map_err(|_| Error::new("INVALID_ARGUMENTS", "HEART_VLLM_BASE_URL is required"))?,
-        api_key: std::env::var("HEART_VLLM_API_KEY")
-            .map_err(|_| Error::new("AUTHENTICATION", "HEART_VLLM_API_KEY is required"))?,
-        ..Config::default()
-    })?;
+    let provider = Vllm::builder()
+        .base_url(
+            std::env::var("HEART_VLLM_BASE_URL")
+                .map_err(|_| Error::new("INVALID_ARGUMENTS", "HEART_VLLM_BASE_URL is required"))?,
+        )
+        .api_key(
+            std::env::var("HEART_VLLM_API_KEY")
+                .map_err(|_| Error::new("AUTHENTICATION", "HEART_VLLM_API_KEY is required"))?,
+        )
+        .build()?;
     let model_name = std::env::var("HEART_VLLM_MODEL")
         .map_err(|_| Error::new("INVALID_ARGUMENTS", "HEART_VLLM_MODEL is required"))?;
     let model = provider.chat(chat::Config::new(model_name).options(

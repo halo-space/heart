@@ -1,0 +1,34 @@
+//! Harness identity validation before a configured Goal can reach a model.
+
+use halo::agent::{Agent, Cancellation, Input, Payload, model::chat, provider::vllm::Vllm};
+use halo::harness;
+use serde_json::Map;
+
+fn configured_chat() -> impl chat::Chat {
+    Vllm::builder()
+        .api_key("compile-only")
+        .build()
+        .expect("construct VLLM provider")
+        .chat(chat::Config::new("compile-only"))
+        .expect("construct Chat")
+}
+
+#[tokio::test]
+async fn goal_requires_chat_id_before_model_dispatch() {
+    let agent = harness::builder()
+        .model(configured_chat())
+        .goal(halo::agent::core::goal::Memory::new())
+        .build()
+        .expect("build Harness");
+    let input = Input {
+        metadata: Map::new(),
+        payload: vec![Payload::text("hello")],
+    };
+
+    let error = match agent.run(input, true, Cancellation::new()).await {
+        Err(error) => error,
+        Ok(_) => panic!("Goal-backed Harness must require chat_id"),
+    };
+    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.message, "Harness Goal requires chat_id");
+}

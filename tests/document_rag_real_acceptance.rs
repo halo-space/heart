@@ -91,7 +91,7 @@ async fn real_document_pipeline_retrieves_source_evidence() -> Result<(), halo::
 
     let embed = embed()?;
     let probe = vector(&embed, "Heart LiteParse integration").await?;
-    let store = core::memory::InMemory::with_vector_dimension(probe.len())?;
+    let store = core::memory::Memory::with_vector_dimension(probe.len())?;
     for chunk in &chunks {
         let vector = vector(&embed, &chunk.content).await?;
         store

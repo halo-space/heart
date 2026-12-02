@@ -26,7 +26,7 @@ fn options() -> serde_json::Map<String, Value> {
 
 #[test]
 fn writes_updates_and_deletes_with_version_checks() {
-    let memory = InMemory::new();
+    let memory = Memory::new();
     let cancellation = Cancellation::new();
     let item = block_on(memory.write(memory_request(1, "北京天气"), &cancellation)).unwrap();
     assert_eq!(item.version, 1);
@@ -60,7 +60,7 @@ fn writes_updates_and_deletes_with_version_checks() {
 
 #[test]
 fn keyword_requires_exact_scope_and_supports_pagination() {
-    let memory = InMemory::new();
+    let memory = Memory::new();
     let cancellation = Cancellation::new();
     block_on(memory.write(memory_request(1, "北京天气晴"), &cancellation)).unwrap();
     let mut different = memory_request(2, "上海天气");
@@ -81,7 +81,7 @@ fn keyword_requires_exact_scope_and_supports_pagination() {
 #[test]
 fn vector_capability_is_explicit_and_dimension_is_fixed() {
     let cancellation = Cancellation::new();
-    let memory = InMemory::new();
+    let memory = Memory::new();
     let request = VectorRequest {
         vector: vec![1.0],
         options: options(),
@@ -93,7 +93,7 @@ fn vector_capability_is_explicit_and_dimension_is_fixed() {
         "UNSUPPORTED"
     );
 
-    let memory = InMemory::with_vector_dimension(2).unwrap();
+    let memory = Memory::with_vector_dimension(2).unwrap();
     let mut item = memory_request(3, "北京天气");
     item.vector = Some(vec![1.0, 0.0]);
     block_on(memory.write(item, &cancellation)).unwrap();
@@ -111,7 +111,7 @@ fn vector_capability_is_explicit_and_dimension_is_fixed() {
 
 #[test]
 fn search_requires_every_scope_field_including_explicit_nulls() {
-    let memory = InMemory::with_vector_dimension(2).unwrap();
+    let memory = Memory::with_vector_dimension(2).unwrap();
     let cancellation = Cancellation::new();
     for field in ["user_id", "agent_id", "session_id", "type"] {
         let mut options = options();
@@ -171,7 +171,7 @@ fn search_requires_every_scope_field_including_explicit_nulls() {
 
 #[test]
 fn cancellation_does_not_mutate_memory() {
-    let memory = InMemory::new();
+    let memory = Memory::new();
     let cancellation = Cancellation::new();
     cancellation.cancel();
     assert_eq!(
@@ -202,7 +202,7 @@ fn malformed_paginations() -> Vec<Value> {
 
 #[test]
 fn keyword_rejects_malformed_pagination_instead_of_defaulting() {
-    let memory = InMemory::new();
+    let memory = Memory::new();
     let cancellation = Cancellation::new();
     for pagination in malformed_paginations() {
         let mut options = options();
@@ -221,7 +221,7 @@ fn keyword_rejects_malformed_pagination_instead_of_defaulting() {
 
 #[test]
 fn vector_rejects_malformed_pagination_instead_of_defaulting() {
-    let memory = InMemory::with_vector_dimension(2).unwrap();
+    let memory = Memory::with_vector_dimension(2).unwrap();
     let cancellation = Cancellation::new();
     for pagination in malformed_paginations() {
         let mut options = options();
@@ -240,7 +240,7 @@ fn vector_rejects_malformed_pagination_instead_of_defaulting() {
 
 #[test]
 fn hybrid_rejects_malformed_pagination_instead_of_defaulting() {
-    let memory = InMemory::with_vector_dimension(2).unwrap();
+    let memory = Memory::with_vector_dimension(2).unwrap();
     let cancellation = Cancellation::new();
     for pagination in malformed_paginations() {
         let mut options = options();
@@ -275,7 +275,7 @@ fn pagination_defaults_only_apply_to_absent_fields() {
 
 #[test]
 fn keyword_rejects_wrong_sort_types() {
-    let memory = InMemory::new();
+    let memory = Memory::new();
     let cancellation = Cancellation::new();
     for sort in [
         json!({"field": null}),
@@ -299,7 +299,7 @@ fn keyword_rejects_wrong_sort_types() {
 
 #[test]
 fn exhausted_version_leaves_entire_record_and_vector_unchanged() {
-    let memory = InMemory::with_vector_dimension(2).unwrap();
+    let memory = Memory::with_vector_dimension(2).unwrap();
     let cancellation = Cancellation::new();
     let mut original = memory_request(1, "original");
     original.vector = Some(vec![1.0, 0.0]);

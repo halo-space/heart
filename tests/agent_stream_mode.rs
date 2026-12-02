@@ -71,7 +71,7 @@ fn valid_waiting_state() -> Value {
     .expect("serialize canonical Agent State")
 }
 
-async fn rejects_corrupt_wait<A: Agent>(agent: A, checkpoint: &core::checkpoint::InMemory) {
+async fn rejects_corrupt_wait<A: Agent>(agent: A, checkpoint: &core::checkpoint::Memory) {
     let cancellation = Cancellation::new();
     let mut scene = valid_waiting_state();
     scene["steps"][0]["waits"]["5001"]["status"] = json!("received");
@@ -98,7 +98,7 @@ async fn rejects_corrupt_wait<A: Agent>(agent: A, checkpoint: &core::checkpoint:
 
 #[tokio::test]
 async fn chat_and_react_reject_corrupt_wait_from_canonical_checkpoint_state() {
-    let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(core::checkpoint::Memory::new());
     rejects_corrupt_wait(
         agent::chat()
             .model(configured_chat())
@@ -109,7 +109,7 @@ async fn chat_and_react_reject_corrupt_wait_from_canonical_checkpoint_state() {
     )
     .await;
 
-    let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(core::checkpoint::Memory::new());
     rejects_corrupt_wait(
         agent::react()
             .model(configured_chat())

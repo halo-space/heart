@@ -11,14 +11,14 @@ use crate::{Cancellation, cancellation::check};
 /// `updated_time` for optimistic concurrency; read latest after `CONFLICT` and
 /// recompute changes. Summary, coverage metadata and current Usage replace as
 /// one record. This backend does not schedule compression or create a Runtime.
-pub struct InMemory {
+pub struct Memory {
     records: RwLock<BTreeMap<i64, session::Session>>,
     // Private clock marker only, not a public version or memory scope index.
     // Retained across deletes so recreating an id cannot revive a stale read.
     last_time: AtomicI64,
 }
 
-impl InMemory {
+impl Memory {
     pub fn new() -> Self {
         Self {
             records: RwLock::new(BTreeMap::new()),
@@ -47,13 +47,13 @@ impl InMemory {
     }
 }
 
-impl Default for InMemory {
+impl Default for Memory {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl session::Store for InMemory {
+impl session::Store for Memory {
     async fn create(
         &self,
         mut value: session::Session,

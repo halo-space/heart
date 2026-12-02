@@ -12,17 +12,17 @@ pub mod file;
 /// Zero-configuration checkpoint implementation. Each `id` has one
 /// current state and a later save atomically replaces that state.
 #[derive(Default)]
-pub struct InMemory {
+pub struct Memory {
     states: RwLock<BTreeMap<i64, Value>>,
 }
 
-impl InMemory {
+impl Memory {
     pub fn new() -> Self {
         Self::default()
     }
 }
 
-impl Checkpoint for InMemory {
+impl Checkpoint for Memory {
     async fn save(&self, id: i64, state: Value, cancellation: &Cancellation) -> Result<(), Error> {
         check(cancellation)?;
         self.validate_state(&state)?;

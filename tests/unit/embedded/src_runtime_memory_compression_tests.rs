@@ -22,10 +22,10 @@ use crate::{
 };
 
 type WithSession<S> = crate::runtime::agent::memory::Config<
-    core::memory::short::Pair<S, core::memory::short::chat::InMemory>,
-    core::memory::InMemory,
+    core::memory::short::Pair<S, core::memory::short::chat::Memory>,
+    core::memory::Memory,
 >;
-type Config = WithSession<core::memory::short::session::InMemory>;
+type Config = WithSession<core::memory::short::session::Memory>;
 
 fn usage(total: u64) -> Usage {
     Usage {
@@ -229,10 +229,10 @@ impl crate::compression::Compressor for Compressor {
 async fn config() -> Config {
     let config = Config::new(
         core::memory::short::Pair::new(
-            core::memory::short::session::InMemory::new(),
-            core::memory::short::chat::InMemory::new(),
+            core::memory::short::session::Memory::new(),
+            core::memory::short::chat::Memory::new(),
         ),
-        core::memory::InMemory::new(),
+        core::memory::Memory::new(),
     );
     add_session(&config, 101).await;
     config
@@ -525,7 +525,7 @@ async fn successful_summary_without_extractor_does_not_generate_long_memory() {
 }
 
 struct LostAckSession {
-    inner: core::memory::short::session::InMemory,
+    inner: core::memory::short::session::Memory,
     fail: std::sync::atomic::AtomicBool,
     malformed: bool,
 }
@@ -569,13 +569,13 @@ async fn committed_summary_with_lost_ack_retains_extraction_without_recompressio
         let config = crate::runtime::agent::memory::Config::new(
             core::memory::short::Pair::new(
                 LostAckSession {
-                    inner: core::memory::short::session::InMemory::new(),
+                    inner: core::memory::short::session::Memory::new(),
                     fail: std::sync::atomic::AtomicBool::new(true),
                     malformed,
                 },
-                core::memory::short::chat::InMemory::new(),
+                core::memory::short::chat::Memory::new(),
             ),
-            core::memory::InMemory::new(),
+            core::memory::Memory::new(),
         )
         .with_compression(compressor.clone())
         .with_extractor(extractor.clone())

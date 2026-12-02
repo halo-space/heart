@@ -74,7 +74,7 @@ fn summary(value: &mut session::Session, label: &str, from: i64, to: i64) {
 
 #[test]
 fn session_replaces_summary_coverage_and_usage_atomically() {
-    let store = core::memory::short::session::InMemory::new();
+    let store = core::memory::short::session::Memory::new();
     let cancellation = Cancellation::new();
     let mut snapshot = block_on(store.create(session(101), &cancellation)).unwrap();
     let created_time = snapshot.created_time;
@@ -102,7 +102,7 @@ fn session_replaces_summary_coverage_and_usage_atomically() {
 
 #[test]
 fn stale_session_summary_cannot_overwrite_a_newer_snapshot() {
-    let store = core::memory::short::session::InMemory::new();
+    let store = core::memory::short::session::Memory::new();
     let cancellation = Cancellation::new();
     let original = block_on(store.create(session(101), &cancellation)).unwrap();
     let mut current = original.clone();
@@ -121,7 +121,7 @@ fn stale_session_summary_cannot_overwrite_a_newer_snapshot() {
 
 #[test]
 fn concurrent_session_updates_from_one_snapshot_have_one_winner() {
-    let store = Arc::new(core::memory::short::session::InMemory::new());
+    let store = Arc::new(core::memory::short::session::Memory::new());
     let original = block_on(store.create(session(101), &Cancellation::new())).unwrap();
     let barrier = Arc::new(Barrier::new(3));
     let handles: Vec<_> = (0..2)
@@ -155,7 +155,7 @@ fn concurrent_session_updates_from_one_snapshot_have_one_winner() {
 
 #[test]
 fn chat_state_contains_complete_workflow_snapshot_at_closeout() {
-    let store = core::memory::short::chat::InMemory::new();
+    let store = core::memory::short::chat::Memory::new();
     let cancellation = Cancellation::new();
     let mut value = block_on(store.create(chat(), &cancellation)).unwrap();
     value.status = chat::Status::Completed;
@@ -185,7 +185,7 @@ fn chat_state_contains_complete_workflow_snapshot_at_closeout() {
 
 #[test]
 fn chat_updates_and_deletes_are_physical_and_cancellation_safe() {
-    let store = core::memory::short::chat::InMemory::new();
+    let store = core::memory::short::chat::Memory::new();
     let active = Cancellation::new();
     let value = block_on(store.create(chat(), &active)).unwrap();
     let cancelled = Cancellation::new();

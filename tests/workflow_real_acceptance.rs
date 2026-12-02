@@ -288,7 +288,7 @@ async fn workflow_forwards_a_real_partial_complete_after_cancellation() {
         .add_edge("agent", END)
         .expect("connect Agent to END");
     let workflow = builder.compile().expect("compile the Workflow");
-    let checkpoint = Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
     let runtime = Runtime::new(8_272_001, workflow)
         .expect("create Workflow Runtime")
         .with_checkpoint(checkpoint.clone());
@@ -391,7 +391,7 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
     builder.add_edge(START, "agent").expect("connect START");
     builder.add_edge("agent", END).expect("connect END");
     let workflow = builder.compile().expect("compile Workflow");
-    let checkpoint = Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
     let runtime = Runtime::new(8_273_001, workflow)
         .expect("create Workflow Runtime")
         .with_checkpoint(checkpoint.clone());

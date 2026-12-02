@@ -156,8 +156,8 @@ fn system(value: &str) -> Message {
 async fn real_harness_composes_core_capabilities() {
     let files = WorkspaceFiles::new();
     let workspace = core::workspace::Local::new(files.path()).expect("open Workspace");
-    let short = core::memory::short::InMemory::new();
-    let long = core::memory::InMemory::new();
+    let short = core::memory::short::Memory::new();
+    let long = core::memory::Memory::new();
     let session = memory::short::session::Session {
         id: 81_003,
         user_id: 81_001,

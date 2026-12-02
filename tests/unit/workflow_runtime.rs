@@ -361,20 +361,20 @@ fn workflow_input() -> Messages {
 
 type WorkflowMemoryConfig = halo::agent::memory::Config<
     halo::agent::core::memory::short::Pair<
-        halo::agent::core::memory::short::session::InMemory,
-        halo::agent::core::memory::short::chat::InMemory,
+        halo::agent::core::memory::short::session::Memory,
+        halo::agent::core::memory::short::chat::Memory,
     >,
-    halo::agent::core::memory::InMemory,
+    halo::agent::core::memory::Memory,
 >;
 
 fn workflow_memory() -> WorkflowMemoryConfig {
     use halo::agent::memory::short::session::Store as _;
     let config = WorkflowMemoryConfig::new(
         halo::agent::core::memory::short::Pair::new(
-            halo::agent::core::memory::short::session::InMemory::new(),
-            halo::agent::core::memory::short::chat::InMemory::new(),
+            halo::agent::core::memory::short::session::Memory::new(),
+            halo::agent::core::memory::short::chat::Memory::new(),
         ),
-        halo::agent::core::memory::InMemory::new(),
+        halo::agent::core::memory::Memory::new(),
     );
     block_on(config.session().create(
         halo::agent::memory::short::session::Session {
@@ -821,7 +821,7 @@ fn runtime_can_save_and_restore_its_single_checkpoint() {
     let mut runtime = Runtime::new(16, workflow.clone()).unwrap();
     let ids = Arc::new(|| 600);
     block_on(runtime.execute(Messages::default(), ids, Cancellation::new())).unwrap();
-    let checkpoint = halo::agent::core::checkpoint::InMemory::new();
+    let checkpoint = halo::agent::core::checkpoint::Memory::new();
     block_on(runtime.save_checkpoint(&checkpoint, &Cancellation::new())).unwrap();
     let snapshot = block_on(checkpoint.load(16, &Cancellation::new())).unwrap();
     let mut restored = Runtime::from_snapshot(16, workflow, snapshot).unwrap();
@@ -835,7 +835,7 @@ fn configured_checkpoint_saves_one_closeout_snapshot_after_success() {
     builder.add_edge(START, "answer").unwrap();
     builder.add_edge("answer", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let checkpoint = Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
     let mut runtime = Runtime::new(160, workflow.clone())
         .unwrap()
         .with_checkpoint(checkpoint.clone());
@@ -855,7 +855,7 @@ fn configured_checkpoint_preserves_cancelled_state_even_when_run_is_cancelled() 
     builder.add_edge(START, "answer").unwrap();
     builder.add_edge("answer", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let checkpoint = Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
     let mut runtime = Runtime::new(161, workflow)
         .unwrap()
         .with_checkpoint(checkpoint.clone());
@@ -1190,7 +1190,7 @@ fn nested_graph_checkpoint_restores_child_wait_before_parent_resume() {
     parent_builder.add_edge(START, "child").unwrap();
     parent_builder.add_edge("child", END).unwrap();
     let parent = parent_builder.compile().unwrap();
-    let checkpoint = Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
     let mut runtime = Runtime::new(19, parent.clone())
         .unwrap()
         .with_checkpoint(checkpoint.clone());
@@ -1968,7 +1968,7 @@ fn tool_checkpoint_recovers_in_a_fresh_process_without_replaying_successes() {
         let prior_attempt = std::env::var_os(RETRY).is_some();
         let snapshot: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         let workflow = recovery_workflow(recovery_tools(&calls, parallel, !prior_attempt));
-        let checkpoint = Arc::new(halo::agent::core::checkpoint::InMemory::new());
+        let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
         let mut runtime = Runtime::from_snapshot(19, workflow, snapshot)
             .unwrap()
             .with_checkpoint(checkpoint.clone());
@@ -2086,7 +2086,7 @@ fn tool_checkpoint_recovers_in_a_fresh_process_without_replaying_successes() {
                 .0
                 .is_empty()
         );
-        let checkpoint = halo::agent::core::checkpoint::InMemory::new();
+        let checkpoint = halo::agent::core::checkpoint::Memory::new();
         block_on(runtime.save_checkpoint(&checkpoint, &Cancellation::new())).unwrap();
         let saved = block_on(checkpoint.load(19, &Cancellation::new())).unwrap();
         let path = std::env::temp_dir().join(format!(

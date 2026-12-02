@@ -8,24 +8,24 @@ use serde_json::{Map, Value};
 use crate::components::memory::short::{Error, chat};
 use crate::{Cancellation, cancellation::check};
 
-pub struct InMemory {
+pub struct Memory {
     records: RwLock<BTreeMap<i64, chat::Chat>>,
 }
 
-impl InMemory {
+impl Memory {
     pub fn new() -> Self {
         Self {
             records: RwLock::new(BTreeMap::new()),
         }
     }
 }
-impl Default for InMemory {
+impl Default for Memory {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl chat::Store for InMemory {
+impl chat::Store for Memory {
     async fn create(
         &self,
         mut value: chat::Chat,

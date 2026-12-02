@@ -94,6 +94,44 @@ let agent = halo::agent::chat()
     .build()?;
 ```
 
+### Waiting and reply
+
+When a run asks for external feedback, `reply_id` comes from the waiting `Complete` message.
+Return the original `chat_id` and that `reply_id` in the next `Input.metadata`, then keep
+consuming the same run's Event Stream. Do not start a parallel run for the reply. After a
+process restart, call `run` with the same Agent, Checkpoint, and original input first so the
+Runtime restores the saved scene, then submit the reply.
+
+```rust,no_run
+use futures_util::StreamExt;
+use halo::agent::{Agent, Cancellation, Input, Payload, event::Event};
+use serde_json::{Map, Value, json};
+
+let mut events = agent.run(input, true, Cancellation::new()).await?;
+while let Some(event) = events.next().await {
+    let Event::Complete { message, .. } = event? else {
+        continue;
+    };
+    let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64) else {
+        continue;
+    };
+    agent.reply(
+        Input {
+            metadata: Map::from_iter([
+                ("chat_id".into(), 1001.into()),
+                ("reply_id".into(), reply_id.into()),
+            ]),
+            payload: vec![Payload {
+                r#type: "json".into(),
+                data: json!({"value": {"approved": true}}),
+                mime_type: None,
+            }],
+        },
+        Cancellation::new(),
+    ).await?;
+}
+```
+
 ReAct has the same entry style and additionally runs the model/tool loop and built-in Planner:
 
 ```rust
@@ -149,6 +187,11 @@ pub enum Event {
 ```
 
 `Delta` is observation only. `Complete` is the complete delivery for one model or runtime call. Do not reconstruct a fake complete message from an interrupted delta stream.
+
+A single Agent run may emit multiple `Complete` events. Each one closes one model call or
+tool stage. The run is finished only when the event stream closes or the final terminal event
+is delivered. Do not close the stream after the first `Complete`, or later model calls, tool
+results, or waiting feedback can be lost.
 
 ---
 
@@ -330,9 +373,17 @@ The current Alpha does not promise a complete OCR/layout parser suite, provider 
 Provider initialization and model binding are separate:
 
 ```rust
-let provider = halo::agent::provider::vllm::Vllm::new(config)?;
+let provider = halo::agent::provider::vllm::Vllm::builder()
+    .base_url(std::env::var("HEART_VLLM_BASE_URL")?)
+    .api_key(std::env::var("HEART_VLLM_API_KEY")?)
+    .build()?;
 let chat = provider.chat(halo::agent::model::chat::Config::new("model"))?;
 ```
+
+The Builder is the application-facing Provider setup. It keeps the endpoint,
+API key, and timeout together while Provider and model binding stay separate.
+The lower-level `Config` and `new` constructor remain available for adapters
+that deserialize configuration themselves.
 
 Before dispatch, a Chat request must contain a leading `system` message and at least one non-empty `user` message. Later `assistant`, `tool`, and `function` messages may follow. Agents use a default system instruction when no custom prompt is configured. Direct Provider calls must supply both roles themselves.
 

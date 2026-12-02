@@ -162,7 +162,7 @@ impl Chat for Model {
     }
 }
 struct Sessions {
-    inner: core::memory::short::session::InMemory,
+    inner: core::memory::short::session::Memory,
     gate: Gate,
 }
 impl session::Store for Sessions {
@@ -189,8 +189,8 @@ impl session::Store for Sessions {
     }
 }
 type Memory = memory::Config<
-    core::memory::short::Pair<Sessions, core::memory::short::chat::InMemory>,
-    core::memory::InMemory,
+    core::memory::short::Pair<Sessions, core::memory::short::chat::Memory>,
+    core::memory::Memory,
 >;
 async fn memory(gate: Gate) -> Memory {
     let memory = Memory::new(
@@ -242,7 +242,7 @@ async fn run(
     gate: Gate,
     model: Model,
     memory: Memory,
-    checkpoint: Arc<core::checkpoint::InMemory>,
+    checkpoint: Arc<core::checkpoint::Memory>,
     input: Input,
 ) -> Result<Vec<Result<Event, Error>>, Error> {
     // Rebuild the Agent each time: continuation must come from its snapshot.
@@ -289,7 +289,7 @@ async fn waiting_preparation_resumes_only_unfinished_methods_without_consuming_f
         ] {
             let gate = Gate::new(stage, Stop::Waiting);
             let memory = memory(gate.clone()).await;
-            let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+            let checkpoint = Arc::new(core::checkpoint::Memory::new());
             let model = Model::live();
             let first = run(
                 react,
@@ -385,7 +385,7 @@ async fn preparation_failures_and_cancellation_close_the_original_chat_and_check
             for stop in [Stop::Failure, Stop::Cancel] {
                 let gate = Gate::new(stage, stop);
                 let memory = memory(gate.clone()).await;
-                let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+                let checkpoint = Arc::new(core::checkpoint::Memory::new());
                 let model = Model::never_called();
                 let result = run(
                     react,
@@ -465,7 +465,7 @@ async fn invalid_preparation_is_rejected_before_hooks_or_memory_writeback() {
     for react in [false, true] {
         let gate = Gate::new(Stage::BeforePrompt, Stop::Waiting);
         let memory = memory(gate.clone()).await;
-        let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+        let checkpoint = Arc::new(core::checkpoint::Memory::new());
         let model = Model::never_called();
         run(
             react,
@@ -532,7 +532,7 @@ async fn repeated_prompt_waits_keep_the_previous_successful_transformations() {
     for react in [false, true] {
         let first = Gate::new(Stage::BeforePrompt, Stop::Waiting);
         let memory = memory(first.clone()).await;
-        let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+        let checkpoint = Arc::new(core::checkpoint::Memory::new());
         let model = Model::live();
         run(
             react,

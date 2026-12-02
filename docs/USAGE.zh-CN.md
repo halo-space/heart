@@ -149,6 +149,40 @@ agent.reply(reply_input, Cancellation::new()).await?;
 workflow.reply(response_messages, Cancellation::new()).await?;
 ```
 
+`reply_id` 不是应用自行生成的业务 ID。它来自事件流中需要外部反馈的
+`Complete.message.metadata`，应用必须把收到的 `chat_id` 和 `reply_id` 原样放回下一条
+`Input.metadata`。提交回复后继续消费同一个 `run` 返回的事件流，不要重新创建一个并行
+运行。进程已经退出时，先用相同的 Agent、相同的 Checkpoint 和原始输入重新调用 `run`，
+让 Runtime 加载现场，再提交同一条回复。
+
+```rust,no_run
+use futures_util::StreamExt;
+use halo::agent::{Agent, Cancellation, Input, Payload, event::Event};
+use serde_json::{Map, Value, json};
+
+let mut events = agent.run(input, true, Cancellation::new()).await?;
+while let Some(event) = events.next().await {
+    let Event::Complete { message, .. } = event? else {
+        continue;
+    };
+    let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64) else {
+        continue;
+    };
+    let reply = Input {
+        metadata: Map::from_iter([
+            ("chat_id".into(), 1001.into()),
+            ("reply_id".into(), reply_id.into()),
+        ]),
+        payload: vec![Payload {
+            r#type: "json".into(),
+            data: json!({"value": {"approved": true}}),
+            mime_type: None,
+        }],
+    };
+    agent.reply(reply, Cancellation::new()).await?;
+}
+```
+
 运行已正常收口后，Checkpoint 可以标记完成；进程仍在运行但等待用户输入时，继续使用当前 Runtime 的等待状态，不要另建一套状态。
 
 ---
@@ -279,6 +313,8 @@ pub enum Event {
 ```
 
 事件是所有可流式组件、Agent 和 Workflow 的共同观察契约。Provider 的供应商字段在 Core Adapter 中转换为统一 `think`、`text`、`tool_call` 等 Part；上层不需要知道 DeepSeek、VLLM 或其他供应商的原始字段。
+
+一个 Agent run 可能产生多个 `Complete`。每个 `Complete` 表示一次模型调用或工具阶段的完整交付，只有事件流结束、或者收到最终收口事件时，整个 run 才结束。收到第一个 `Complete` 后不能直接关闭事件流，否则会丢失后续模型调用、工具结果或等待反馈。
 
 ### 4.4 Chat Request
 
@@ -525,9 +561,16 @@ A2A、AG-UI、JSON-RPC、SSE 和 Webhook 是协议/传输层适配，不改变 R
 Provider 初始化客户端，`.chat(chat::Config)` 绑定模型；每次调用使用 `chat::Request`。
 
 ```rust
-let provider = halo::agent::provider::vllm::Vllm::new(config)?;
+let provider = halo::agent::provider::vllm::Vllm::builder()
+    .base_url(std::env::var("HEART_VLLM_BASE_URL")?)
+    .api_key(std::env::var("HEART_VLLM_API_KEY")?)
+    .build()?;
 let chat = provider.chat(halo::agent::model::chat::Config::new("model-name"))?;
 ```
+
+应用侧推荐使用 Builder 配置 Provider，把地址、密钥和超时集中在连接初始化中，
+再单独绑定 Chat 模型。底层 `Config` 和 `new` 仍保留给需要自行反序列化配置的适配器，
+不作为普通应用示例的首选入口。
 
 当前实现包含 DeepSeek、VLLM/OpenAI-compatible、OpenAI、Gemini 和 Zhipu。真实调用示例：[`provider_deepseek.rs`](../examples/provider_deepseek.rs)、[`provider_vllm.rs`](../examples/provider_vllm.rs)。
 

@@ -8,20 +8,21 @@ use halo::{
     agent::event::Event,
     agent::message::{Message, Messages, Role},
     agent::model::{chat, chat::Chat as _, content::part::Part},
-    agent::provider::vllm::{Config, Vllm},
+    agent::provider::vllm::Vllm,
 };
 use serde_json::json;
 
 #[tokio::main]
 async fn main() -> Result<(), halo::agent::model::Error> {
-    let provider = Vllm::new(Config {
-        base_url: std::env::var("HEART_VLLM_BASE_URL")
-            .unwrap_or_else(|_| "http://127.0.0.1:8000/v1".into()),
-        api_key: std::env::var("HEART_VLLM_API_KEY").map_err(|_| {
+    let provider = Vllm::builder()
+        .base_url(
+            std::env::var("HEART_VLLM_BASE_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:8000/v1".into()),
+        )
+        .api_key(std::env::var("HEART_VLLM_API_KEY").map_err(|_| {
             halo::agent::model::Error::new("AUTHENTICATION", "HEART_VLLM_API_KEY is required")
-        })?,
-        ..Config::default()
-    })?;
+        })?)
+        .build()?;
     let chat = provider.chat(chat::Config {
         model_name: std::env::var("HEART_VLLM_MODEL").map_err(|_| {
             halo::agent::model::Error::new("INVALID_ARGUMENTS", "HEART_VLLM_MODEL is required")

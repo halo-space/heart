@@ -10,7 +10,7 @@ use session::Store as _;
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let sessions = core::memory::short::session::InMemory::new();
+    let sessions = core::memory::short::session::Memory::new();
     let cancellation = Cancellation::new();
     let original = sessions
         .create(

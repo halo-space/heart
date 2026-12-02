@@ -165,9 +165,17 @@ where
     /// direct `agent::react()` builder.
     pub fn build(self) -> Result<Agent<M>, Error> {
         self.policy.validate()?;
+        let requires_chat_id = self
+            .goal
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some();
         let dispatch = Dispatch::new().merge(self.workspace.unwrap_or_default())?;
         let inner = self.inner.with_dispatch(dispatch).build()?;
-        Ok(Agent { inner })
+        Ok(Agent {
+            inner,
+            requires_chat_id,
+        })
     }
 }
 
@@ -175,6 +183,7 @@ where
 /// wrapped Runtime ReAct Agent and its configured Core components.
 pub struct Agent<M> {
     inner: react::Agent<M>,
+    requires_chat_id: bool,
 }
 
 impl<M> crate::components::agent::Agent for Agent<M>
@@ -189,20 +198,14 @@ where
         stream: bool,
         cancellation: Cancellation,
     ) -> Result<Self::Stream, Error> {
-        let chat_id = input
-            .metadata
-            .get("chat_id")
-            .and_then(|value| value.as_i64());
+        let chat_id = context::chat_id(&input.metadata, self.requires_chat_id)?;
         let events =
             context::with_chat_id(chat_id, self.inner.run(input, stream, cancellation)).await?;
         Ok(context::Stream::new(events, chat_id))
     }
 
     async fn reply(&self, input: Input, cancellation: Cancellation) -> Result<(), Error> {
-        let chat_id = input
-            .metadata
-            .get("chat_id")
-            .and_then(|value| value.as_i64());
+        let chat_id = context::chat_id(&input.metadata, true)?;
         context::with_chat_id(chat_id, self.inner.reply(input, cancellation)).await
     }
 }

@@ -7,7 +7,7 @@ use halo::{
         chat::{self, Chat as _},
         content::part::Part,
     },
-    agent::provider::openai::{Config, OpenAI},
+    agent::provider::openai::OpenAI,
 };
 use serde_json::{Map, json};
 
@@ -15,14 +15,14 @@ use serde_json::{Map, json};
 async fn main() -> Result<(), halo::agent::model::Error> {
     // This example makes a paid API request ONLY when explicitly run by a user.
     // Compilation/tests never execute main or read actual credentials.
-    let provider = OpenAI::new(Config {
-        api_key: std::env::var("OPENAI_API_KEY").map_err(|_| {
+    let provider = OpenAI::builder()
+        .api_key(std::env::var("OPENAI_API_KEY").map_err(|_| {
             halo::agent::model::Error::new("AUTHENTICATION", "OPENAI_API_KEY is required")
-        })?,
-        base_url: std::env::var("OPENAI_BASE_URL")
-            .unwrap_or_else(|_| "https://api.openai.com/v1".into()),
-        ..Config::default()
-    })?;
+        })?)
+        .base_url(
+            std::env::var("OPENAI_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".into()),
+        )
+        .build()?;
     let chat = provider.chat(chat::Config {
         model_name: std::env::var("OPENAI_MODEL").map_err(|_| {
             halo::agent::model::Error::new("INVALID_ARGUMENTS", "OPENAI_MODEL is required")

@@ -67,7 +67,7 @@ fn one_feedback_resolves_the_wait_but_not_the_step_or_its_business_result() {
 
 #[tokio::test]
 async fn three_feedback_parts_preserve_required_count_and_progress_through_checkpoint() {
-    let checkpoint = core::checkpoint::InMemory::new();
+    let checkpoint = core::checkpoint::Memory::new();
     let cancellation = Cancellation::new();
     let original_question = question();
     let mut record = Wait::new("input", original_question.clone(), 3).unwrap();

@@ -1036,7 +1036,7 @@ async fn native_dsl_persists_and_restores_the_completed_state() {
         .bind_code("add", Local::new(Config::default()).expect("local sandbox"))
         .expect("bind page code");
     let workflow = builder.compile().expect("compile DSL");
-    let checkpoint = Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
     let runtime = Runtime::new(67, workflow.clone())
         .expect("create runtime")
         .with_checkpoint(checkpoint.clone());
@@ -1105,7 +1105,7 @@ async fn native_dsl_records_a_waiting_node_without_activating_downstream() {
         .bind_node("after", halo::agent::node::Echo)
         .expect("bind downstream node");
     let workflow = builder.compile().expect("compile wait DSL");
-    let checkpoint = Arc::new(halo::agent::core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
     let mut runtime = Runtime::new(73, workflow)
         .expect("create wait runtime")
         .with_checkpoint(checkpoint.clone());

@@ -53,27 +53,27 @@ where
 
 /// Zero-configuration short-memory store. It owns the Session and Chat
 /// records internally and is passed to `memory::Config` as one backend.
-pub struct InMemory {
-    inner: Pair<session::InMemory, chat::InMemory>,
+pub struct Memory {
+    inner: Pair<session::Memory, chat::Memory>,
 }
 
-impl InMemory {
+impl Memory {
     pub fn new() -> Self {
         Self {
-            inner: Pair::new(session::InMemory::new(), chat::InMemory::new()),
+            inner: Pair::new(session::Memory::new(), chat::Memory::new()),
         }
     }
 }
 
-impl Default for InMemory {
+impl Default for Memory {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl crate::components::memory::short::Store for InMemory {
-    type Session = session::InMemory;
-    type Chat = chat::InMemory;
+impl crate::components::memory::short::Store for Memory {
+    type Session = session::Memory;
+    type Chat = chat::Memory;
 
     fn session(&self) -> &Self::Session {
         self.inner.session()

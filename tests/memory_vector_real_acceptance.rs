@@ -146,8 +146,8 @@ async fn real_long_memory_writeback_prepares_and_stores_vector() -> Result<(), E
                 .ok_or_else(|| Error::new("INVALID_RESPONSE", "probe vector is not numeric"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let long = core::memory::InMemory::with_vector_dimension(probe_vector.len())?;
-    let short = core::memory::short::InMemory::new();
+    let long = core::memory::Memory::with_vector_dimension(probe_vector.len())?;
+    let short = core::memory::short::Memory::new();
     let memory = memory::Config::new(short, long)
         .with_compression(InputCompressor)
         .with_extractor(InputExtractor)

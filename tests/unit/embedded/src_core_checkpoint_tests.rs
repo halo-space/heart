@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn save_replaces_one_current_state_and_load_clones_it() {
-    let checkpoint = InMemory::new();
+    let checkpoint = Memory::new();
     let cancellation = Cancellation::new();
     block_on(checkpoint.save(7, serde_json::json!({"step": 1}), &cancellation)).unwrap();
     block_on(checkpoint.save(7, serde_json::json!({"step": 2}), &cancellation)).unwrap();
@@ -23,7 +23,7 @@ fn save_replaces_one_current_state_and_load_clones_it() {
 
 #[test]
 fn cancellation_does_not_mutate_checkpoint() {
-    let checkpoint = InMemory::new();
+    let checkpoint = Memory::new();
     let cancellation = Cancellation::new();
     block_on(checkpoint.save(7, serde_json::json!({"step": 1}), &cancellation)).unwrap();
     cancellation.cancel();

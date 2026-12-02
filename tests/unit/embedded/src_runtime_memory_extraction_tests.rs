@@ -1,6 +1,6 @@
 use super::*;
-use crate::memory::Memory;
-use crate::{Message, core::memory::InMemory, model::content::part::Part};
+use crate::memory::Memory as MemoryStore;
+use crate::{Message, core::memory::Memory, model::content::part::Part};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -43,7 +43,7 @@ impl Drop for Ticket {
 }
 
 #[cfg(test)]
-async fn resume<L: Memory>(
+async fn resume<L: MemoryStore>(
     jobs: Arc<Jobs>,
     session_id: i64,
     component: &crate::runtime::memory::extraction::Configured,
@@ -85,7 +85,7 @@ async fn resume<L: Memory>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn write<L: Memory>(
+async fn write<L: MemoryStore>(
     task: &mut Task,
     user_id: i64,
     from: i64,
@@ -168,14 +168,14 @@ impl memory::extraction::Extractor for Extractor {
 
 #[derive(Default)]
 struct Store {
-    inner: InMemory,
+    inner: Memory,
     fail_write: AtomicBool,
     fail_get: AtomicBool,
     lost_ack: AtomicBool,
     conflict: AtomicBool,
     writes: AtomicUsize,
 }
-impl Memory for Store {
+impl MemoryStore for Store {
     async fn write(&self, request: Request, c: &Cancellation) -> Result<Item, Error> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         if self.fail_write.swap(false, Ordering::SeqCst) {
@@ -574,7 +574,7 @@ async fn invalid_id_fails_without_store_writes() {
 #[tokio::test]
 async fn no_implicit_embed_or_vector_downgrade() {
     let (jobs, c, _) = setup(Extractor::default());
-    let store = InMemory::with_vector_dimension(3).unwrap();
+    let store = Memory::with_vector_dimension(3).unwrap();
     assert_eq!(
         resume(jobs.clone(), 9, &c, &store, next_id, &Cancellation::new())
             .await

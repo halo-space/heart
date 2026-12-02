@@ -484,7 +484,7 @@ fn options() -> Map<String, Value> {
 
 #[test]
 fn history_requires_explicit_ownership_and_validates_options() {
-    let store = core::memory::short::chat::InMemory::new();
+    let store = core::memory::short::chat::Memory::new();
     let cancel = Cancellation::new();
     for field in ["user_id", "agent_id", "session_id", "type"] {
         let mut option = options();
@@ -516,7 +516,7 @@ fn history_requires_explicit_ownership_and_validates_options() {
 
 #[test]
 fn history_is_filtered_ordered_paginated_and_time_bounded() {
-    let store = core::memory::short::chat::InMemory::new();
+    let store = core::memory::short::chat::Memory::new();
     let cancel = Cancellation::new();
     for id in [4, 1, 3, 2] {
         block_on(store.create(chat(id, 10), &cancel)).unwrap();

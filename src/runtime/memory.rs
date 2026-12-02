@@ -195,14 +195,14 @@ where
     /// A fixed value is not a valid configuration:
     /// ```compile_fail
     /// use halo::agent::{core::memory, memory::Config};
-    /// let config = Config::new(memory::short::InMemory::new(), memory::InMemory::new());
+    /// let config = Config::new(memory::short::Memory::new(), memory::Memory::new());
     /// config.with_id_fn(123_i64);
     /// ```
     /// Capturing closures are not function pointers:
     /// ```compile_fail
     /// use halo::agent::{core::memory, memory::Config};
     /// use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
-    /// let config = Config::new(memory::short::InMemory::new(), memory::InMemory::new());
+    /// let config = Config::new(memory::short::Memory::new(), memory::Memory::new());
     /// let counter = Arc::new(AtomicI64::new(1));
     /// config.with_id_fn(move || counter.fetch_add(1, Ordering::SeqCst));
     /// ```

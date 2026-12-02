@@ -5,7 +5,8 @@ use tokio::sync::RwLock;
 use serde_json::Value;
 
 use crate::components::memory::{
-    Error, Filter, HybridRequest, Item, KeywordRequest, Memory, Request, Type, VectorRequest,
+    Error, Filter, HybridRequest, Item, KeywordRequest, Memory as MemoryStore, Request, Type,
+    VectorRequest,
 };
 use crate::{Cancellation, cancellation::check};
 
@@ -53,18 +54,18 @@ struct Stored {
 
 /// Zero-configuration in-memory implementation. It has no vector capability
 /// unless a fixed dimension is explicitly selected at construction time.
-pub struct InMemory {
+pub struct Memory {
     records: RwLock<BTreeMap<i64, Stored>>,
     vector_dimension: Option<usize>,
 }
 
-impl Default for InMemory {
+impl Default for Memory {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl InMemory {
+impl Memory {
     pub fn new() -> Self {
         Self {
             records: RwLock::new(BTreeMap::new()),
@@ -232,7 +233,7 @@ impl InMemory {
     }
 }
 
-impl Memory for InMemory {
+impl MemoryStore for Memory {
     async fn write(&self, request: Request, cancellation: &Cancellation) -> Result<Item, Error> {
         check(cancellation)?;
         self.validate_request(&request)?;
@@ -415,7 +416,7 @@ impl Memory for InMemory {
     }
 }
 
-impl InMemory {
+impl Memory {
     async fn search_vector(
         &self,
         query: &[f32],

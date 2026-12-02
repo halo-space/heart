@@ -79,7 +79,7 @@ async fn one_external_reply_must_not_be_broadcast_to_multiple_waiting_nodes() {
     snapshot["plan_execution"] = json!(true);
     snapshot["plan_finalizing"] = json!(false);
     snapshot["tool_results"] = json!({});
-    let checkpoint = Arc::new(core::checkpoint::InMemory::new());
+    let checkpoint = Arc::new(core::checkpoint::Memory::new());
     checkpoint
         .save(501, snapshot.clone(), &Cancellation::new())
         .await

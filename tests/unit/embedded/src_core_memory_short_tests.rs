@@ -10,7 +10,7 @@ use futures_executor::block_on;
 fn short_memory_stores_keep_their_own_crud_boundaries() {
     let cancellation = Cancellation::new();
 
-    let sessions = super::session::InMemory::new();
+    let sessions = super::session::Memory::new();
     let session = block_on(
         sessions.create(
             session::Session {
@@ -56,7 +56,7 @@ fn short_memory_stores_keep_their_own_crud_boundaries() {
         "INVALID_ARGUMENTS"
     );
 
-    let chats = super::chat::InMemory::new();
+    let chats = super::chat::Memory::new();
     let chat = block_on(chats.create(
         chat::Chat {
             id: 201,

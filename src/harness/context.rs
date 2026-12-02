@@ -22,6 +22,7 @@ use crate::components::model::Error;
 use crate::components::model::chat::{Chat, Request};
 use crate::components::model::content::part::{Part, object};
 use futures_core::Stream as EventStream;
+use serde_json::{Map, Value};
 
 tokio::task_local! {
     static CHAT_ID: Option<i64>;
@@ -35,6 +36,30 @@ where
     F: std::future::Future<Output = T>,
 {
     CHAT_ID.scope(chat_id, future).await
+}
+
+/// Read the Harness routing identity without silently discarding malformed
+/// metadata. A missing identity remains valid for an ordinary Harness run,
+/// while a configured Goal requires a chat id because it is the lookup key for
+/// the per-chat durable context.
+pub(crate) fn chat_id(metadata: &Map<String, Value>, required: bool) -> Result<Option<i64>, Error> {
+    match metadata.get("chat_id") {
+        None if required => Err(Error::new(
+            "INVALID_ARGUMENTS",
+            "Harness Goal requires chat_id",
+        )),
+        None => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .filter(|id| *id > 0)
+            .map(Some)
+            .ok_or_else(|| {
+                Error::new(
+                    "INVALID_ARGUMENTS",
+                    "Harness chat_id must be a positive i64",
+                )
+            }),
+    }
 }
 
 /// Keeps the Harness chat identity available while the returned Agent stream

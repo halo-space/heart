@@ -163,8 +163,8 @@ async fn main() -> Result<(), Error> {
     )?;
     let workspace = Local::new(&root).map_err(|error| Error::new("IO", error.to_string()))?;
     let memory = agent::memory::Config::new(
-        agent::core::memory::short::InMemory::new(),
-        agent::core::memory::InMemory::new(),
+        agent::core::memory::short::Memory::new(),
+        agent::core::memory::Memory::new(),
     )
     .with_scopes(["user", "agent"]);
     memory

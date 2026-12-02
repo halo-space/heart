@@ -11,7 +11,7 @@ use halo::agent::{self, Agent, Cancellation, Error, Input, Payload, SubAgent};
 use halo::agent::{
     event::Event,
     model::chat,
-    provider::vllm::{Config, Vllm, chat::Chat as VllmChat},
+    provider::vllm::{Vllm, chat::Chat as VllmChat},
 };
 use serde_json::json;
 
@@ -34,13 +34,16 @@ fn model(provider: &Vllm) -> Result<VllmChat, Error> {
 
 #[tokio::main]
 async fn main() -> Result<(), Error> {
-    let provider = Vllm::new(Config {
-        base_url: std::env::var("HEART_VLLM_BASE_URL")
-            .map_err(|_| Error::new("INVALID_ARGUMENTS", "HEART_VLLM_BASE_URL is required"))?,
-        api_key: std::env::var("HEART_VLLM_API_KEY")
-            .map_err(|_| Error::new("AUTHENTICATION", "HEART_VLLM_API_KEY is required"))?,
-        ..Config::default()
-    })?;
+    let provider = Vllm::builder()
+        .base_url(
+            std::env::var("HEART_VLLM_BASE_URL")
+                .map_err(|_| Error::new("INVALID_ARGUMENTS", "HEART_VLLM_BASE_URL is required"))?,
+        )
+        .api_key(
+            std::env::var("HEART_VLLM_API_KEY")
+                .map_err(|_| Error::new("AUTHENTICATION", "HEART_VLLM_API_KEY is required"))?,
+        )
+        .build()?;
 
     let reviewer = agent::chat()
         .model(model(&provider)?)

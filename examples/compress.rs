@@ -11,7 +11,7 @@ use halo::{
     agent::message::Role,
     agent::model::{chat, content::part::Part},
     agent::prompt,
-    agent::provider::openai::{Config, OpenAI},
+    agent::provider::openai::OpenAI,
 };
 use serde_json::{Map, json};
 
@@ -39,12 +39,12 @@ async fn main() -> Result<(), Error> {
             "set HALO_MODEL to explicitly run this example",
         )
     })?;
-    let provider = OpenAI::new(Config {
-        base_url: std::env::var("HALO_BASE_URL")
-            .unwrap_or_else(|_| "https://api.openai.com/v1".into()),
-        api_key,
-        ..Config::default()
-    })?;
+    let provider = OpenAI::builder()
+        .base_url(
+            std::env::var("HALO_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".into()),
+        )
+        .api_key(api_key)
+        .build()?;
     let chat = provider.chat(chat::Config {
         model_name,
         context_limit: None,
