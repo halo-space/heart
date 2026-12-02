@@ -106,13 +106,14 @@ impl Local {
     }
 
     /// Register in-process Skills on this Workspace. Local directory discovery
-    /// remains owned by the Workspace backend and is cached there.
-    pub fn skills<S>(mut self, skills: impl IntoIterator<Item = S>) -> Result<Self, Error>
+    /// remains owned by the Workspace backend and is cached there. Names are
+    /// checked when the Workspace is prepared for a run.
+    pub fn skills<S>(mut self, skills: impl IntoIterator<Item = S>) -> Self
     where
         S: Skill + 'static,
     {
-        self.dispatch = self.dispatch.skills(skills)?;
-        Ok(self)
+        self.dispatch = self.dispatch.skills(skills);
+        self
     }
 
     /// Explicitly select host command execution, automatically binding its

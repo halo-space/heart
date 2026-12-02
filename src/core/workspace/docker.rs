@@ -131,13 +131,14 @@ impl Docker {
         self
     }
 
-    /// Register in-process Skills on this Workspace.
-    pub fn skills<S>(mut self, skills: impl IntoIterator<Item = S>) -> Result<Self, Error>
+    /// Register in-process Skills on this Workspace. Names are checked when
+    /// the Workspace is prepared for a run.
+    pub fn skills<S>(mut self, skills: impl IntoIterator<Item = S>) -> Self
     where
         S: Skill + 'static,
     {
-        self.dispatch = self.dispatch.skills(skills)?;
-        Ok(self)
+        self.dispatch = self.dispatch.skills(skills);
+        self
     }
 
     pub async fn list(

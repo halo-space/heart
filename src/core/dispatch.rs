@@ -148,27 +148,21 @@ impl Dispatch {
     }
 
     /// Add Skills without executing them. Repeated calls may add different
-    /// concrete types. Skill names are unique within the Skill list and do
-    /// not share the Tool namespace; `skill` is reserved for the shared reader.
-    pub fn skills<S>(mut self, skills: impl IntoIterator<Item = S>) -> Result<Self, Error>
+    /// concrete types. Names are checked when the dispatch is prepared for a
+    /// run, so this registration method stays chainable like `.tools(...)`
+    /// and `.mcps(...)`.
+    pub fn skills<S>(mut self, skills: impl IntoIterator<Item = S>) -> Self
     where
         S: Skill + 'static,
     {
         for skill in skills {
             let definition = skill.definition().clone();
-            if definition.name.trim().is_empty() {
-                return Err(Error::new(
-                    "INVALID_ARGUMENTS",
-                    "skill name must not be empty",
-                ));
-            }
             self.skills.push(Arc::new(load::Direct {
                 skill: Arc::new(skill),
                 definition,
             }));
         }
-        self.validate_skill_names()?;
-        Ok(self)
+        self
     }
 
     /// Bind a Workspace-owned Skill loader. Discovery and reading happen

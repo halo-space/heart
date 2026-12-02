@@ -124,8 +124,7 @@ async fn workspace_preserves_ready_tools_mcps_and_skills() {
         .skills([Research(SkillDefinition {
             name: "research".into(),
             ..Default::default()
-        })])
-        .unwrap();
+        })]);
 
     assert_eq!(workspace.definition().mode, Mode::Local);
     assert!(workspace.definition().path.is_some());

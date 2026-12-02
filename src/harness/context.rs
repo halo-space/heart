@@ -78,11 +78,11 @@ where
 #[doc(hidden)]
 pub struct ContextChat<M> {
     model: M,
-    store: Arc<Mutex<Option<Arc<Store>>>>,
+    store: Arc<Mutex<Option<Arc<dyn Store>>>>,
 }
 
 impl<M> ContextChat<M> {
-    pub(crate) fn new(model: M, store: Arc<Mutex<Option<Arc<Store>>>>) -> Self {
+    pub(crate) fn new(model: M, store: Arc<Mutex<Option<Arc<dyn Store>>>>) -> Self {
         Self { model, store }
     }
 }

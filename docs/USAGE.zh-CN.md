@@ -75,8 +75,6 @@ use halo::agent::{self, Agent, Cancellation, Error, Input, Payload};
 use halo::agent::event::Event;
 use halo::agent::model::chat;
 use halo::agent::provider::deepseek::DeepSeek;
-use serde_json::json;
-
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     let provider = DeepSeek::builder()
@@ -89,11 +87,7 @@ async fn main() -> Result<(), Error> {
     let agent = agent::chat().model(chat).build()?;
     let input = Input {
         metadata: Default::default(),
-        payload: vec![Payload {
-            r#type: "text".into(),
-            data: json!({"value": "用一句话介绍 Heart"}),
-            mime_type: None,
-        }],
+        payload: vec![Payload::text("用一句话介绍 Heart")],
     };
     let mut events = agent.run(input, true, Cancellation::new()).await?;
     while let Some(event) = events.next().await {
@@ -171,7 +165,7 @@ let agent = agent::chat()
     .system_prompt("你是一个简洁、准确的助手")
     .tools(vec![weather_tool])
     .mcps(vec![connected_mcp])
-    .skills(vec![research_skill])?
+    .skills(vec![research_skill])
     .permission(permission)
     .middleware(retry)
     .checkpoint(checkpoint)
@@ -193,7 +187,7 @@ let agent = agent::react()
     .system_prompt("先查资料，再给出可核验的结论")
     .tools(vec![search_tool, calculator_tool])
     .mcps(mcp_servers)
-    .skills(skills)?
+    .skills(skills)
     .permission(permission)
     .evaluator(evaluator)
     .with_max_iters(20)
@@ -214,11 +208,7 @@ let input = Input {
         ("chat_id".into(), 1001.into()),
         ("session_id".into(), 2001.into()),
     ]),
-    payload: vec![Payload {
-        r#type: "text".into(),
-        data: serde_json::json!({"value": "北京天气怎么样？"}),
-        mime_type: None,
-    }],
+    payload: vec![Payload::text("北京天气怎么样？")],
 };
 ```
 
@@ -626,7 +616,7 @@ let agent = agent::react()
     .model(chat)
     .tools(local_tools)
     .mcps(connected_servers)
-    .skills(discovered_skills)?
+    .skills(discovered_skills)
     .build()?;
 ```
 
@@ -698,11 +688,11 @@ Permission 复制成另一套 Harness 执行循环；完整代码见
 ### 持久化 Harness 状态
 
 Harness 状态是可选的，并且与 Runtime Checkpoint 分开。需要让长任务目标跨请求保留时，
-给 Harness 配置 `harness::store::Store`：
+给 Harness 配置 `harness::store::Local`：
 
 ```rust,no_run
 let workspace = halo::agent::core::workspace::Local::new("./heart-workspace")?;
-let store = halo::harness::store::Store::new(workspace);
+let store = halo::harness::store::Local::new(workspace);
 let agent = halo::harness::builder()
     .model(chat)
     .state(store)
@@ -725,8 +715,9 @@ agent
 每次更新 Goal 都会生成一个新版本，旧 JSON 快照保留在 Workspace 中。状态按 `chat_id`
 保存每个聊天当前的一个 Goal。模型适配器会在每次请求前读取对应聊天的最新 Goal，因此后续
 请求自然使用最新上下文，不会再创建第二套执行循环。历史快照是 Harness 唯一的版本记录，
-`State` 不再重复保存 `changes` 数组。当前 `harness::store::Store` 只持久化到配置的本地
-Workspace；服务端或数据库状态后端属于后续能力。Harness 不提供 Goal 回滚操作，目标有问题
+`State` 不再重复保存 `changes` 数组。`harness::store::Store` 是独立的持久化契约，`Local`
+是默认的本地文件实现，后续可以由 Redis 或数据库实现同一契约，不需要修改 Harness 或 Runtime。
+Harness 不提供 Goal 回滚操作，目标有问题
 时使用 `update_goal` 修正；从较早 Chat 消息重新开始属于独立的 Chat 历史分支能力。
 
 Runtime 现场恢复单独配置本地 File Checkpoint：

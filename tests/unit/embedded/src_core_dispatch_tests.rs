@@ -96,8 +96,7 @@ fn prepared_view_exposes_tools_and_skills_together() {
     .unwrap();
     let dispatch = Dispatch::new()
         .tools(weather(Arc::new(AtomicBool::new(false))))
-        .skills(vec![skill])
-        .unwrap();
+        .skills(vec![skill]);
     let cancellation = Cancellation::new();
     let prepared = block_on(dispatch.prepared(&cancellation)).unwrap();
     let definitions = prepared.tool_list();

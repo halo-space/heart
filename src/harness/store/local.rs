@@ -16,7 +16,7 @@ static LOCK_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// This is intentionally a small adapter around the existing local Workspace
 /// file contract. It does not expose Runtime state, create a second checkpoint
 /// store, or make the Harness depend on a particular database.
-pub struct Store {
+pub struct Local {
     workspace: crate::core::workspace::Local,
 }
 
@@ -38,7 +38,7 @@ impl Drop for Lock {
     }
 }
 
-impl Store {
+impl Local {
     pub fn new(workspace: crate::core::workspace::Local) -> Self {
         Self { workspace }
     }
@@ -217,5 +217,28 @@ impl Store {
                 }
             }
         }
+    }
+}
+
+impl super::Store for Local {
+    fn load<'a>(&'a self, cancellation: &'a Cancellation) -> super::LoadFuture<'a> {
+        Box::pin(Local::load(self, cancellation))
+    }
+
+    fn save<'a>(
+        &'a self,
+        state: &'a State,
+        cancellation: &'a Cancellation,
+    ) -> super::SaveFuture<'a> {
+        Box::pin(Local::save(self, state, cancellation))
+    }
+
+    fn update_goal<'a>(
+        &'a self,
+        chat_id: i64,
+        goal: Goal,
+        cancellation: &'a Cancellation,
+    ) -> super::UpdateGoalFuture<'a> {
+        Box::pin(Local::update_goal(self, chat_id, goal, cancellation))
     }
 }

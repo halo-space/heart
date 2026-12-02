@@ -160,13 +160,14 @@ impl<M> Builder<M> {
         self
     }
 
-    /// Register in-process Skills on this Agent.
-    pub fn skills<S>(mut self, skills: impl IntoIterator<Item = S>) -> Result<Self, Error>
+    /// Register in-process Skills on this Agent. Names are checked when the
+    /// dispatch is prepared for the first run.
+    pub fn skills<S>(mut self, skills: impl IntoIterator<Item = S>) -> Self
     where
         S: Skill + 'static,
     {
-        self.dispatch = self.dispatch.skills(skills)?;
-        Ok(self)
+        self.dispatch = self.dispatch.skills(skills);
+        self
     }
 
     /// Register the heterogeneous Agent set available to the built-in

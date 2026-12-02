@@ -27,4 +27,16 @@ pub mod part {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub mime_type: Option<String>,
     }
+
+    impl Part {
+        /// Build a text part using the canonical `{ "value": ... }` data
+        /// shape used by every provider adapter.
+        pub fn text(value: impl Into<String>) -> Self {
+            Self {
+                r#type: "text".into(),
+                data: Map::from_iter([("value".into(), Value::String(value.into()))]),
+                mime_type: None,
+            }
+        }
+    }
 }

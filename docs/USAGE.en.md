@@ -46,11 +46,7 @@ let chat = provider.chat(halo::agent::model::chat::Config::new("deepseek-flash")
 let agent = halo::agent::chat().model(chat).build()?;
 let input = Input {
     metadata: Default::default(),
-    payload: vec![Payload {
-        r#type: "text".into(),
-        data: serde_json::json!({"value": "Introduce Heart in one sentence"}),
-        mime_type: None,
-    }],
+    payload: vec![Payload::text("Introduce Heart in one sentence")],
 };
 let mut events = agent.run(input, true, Cancellation::new()).await?;
 while let Some(event) = futures_util::StreamExt::next(&mut events).await {
@@ -89,7 +85,7 @@ let agent = halo::agent::chat()
     .system_prompt("You are a precise assistant")
     .tools(tools)
     .mcps(servers)
-    .skills(skills)?
+    .skills(skills)
     .permission(permission)
     .middleware(retry)
     .checkpoint(checkpoint)
@@ -105,7 +101,7 @@ let agent = halo::agent::react()
     .model(chat)
     .tools(tools)
     .mcps(servers)
-    .skills(skills)?
+    .skills(skills)
     .permission(permission)
     .evaluator(evaluator)
     .with_max_iters(20)
@@ -129,11 +125,7 @@ let input = halo::agent::Input {
         ("chat_id".into(), 1001.into()),
         ("session_id".into(), 2001.into()),
     ]),
-    payload: vec![halo::agent::Payload {
-        r#type: "text".into(),
-        data: serde_json::json!({"value": "What is the weather?"}),
-        mime_type: None,
-    }],
+    payload: vec![halo::agent::Payload::text("What is the weather?")],
 };
 ```
 
@@ -446,12 +438,12 @@ second Harness execution loop. See [`console_harness.rs`](../examples/console_ha
 ### Durable Harness state
 
 Harness state is optional and separate from Runtime Checkpoint. Attach a
-`harness::store::Store` when a long-task Goal must survive the next Agent
+`harness::store::Local` when a long-task Goal must survive the next Agent
 request:
 
 ```rust,no_run
 let workspace = halo::agent::core::workspace::Local::new("./heart-workspace")?;
-let store = halo::harness::store::Store::new(workspace);
+let store = halo::harness::store::Local::new(workspace);
 let agent = halo::harness::builder()
     .model(chat)
     .state(store)
@@ -476,8 +468,9 @@ under the Workspace. The state map has one current Goal per `chat_id`. The
 model adapter reloads the latest Goal before each request, so a later request
 sees the newest context without a second execution loop. The history snapshots
 are the only Harness revision record; `State` does not duplicate a `changes`
-array. `harness::store::Store` currently persists to the configured local
-Workspace; a server or database-backed state contract is future work.
+array. `harness::store::Store` is the independent persistence contract. `Local`
+is the default file-backed implementation, and a Redis or database backend can
+implement the same contract without changing Harness or Runtime code.
 Harness does not expose a Goal rollback operation. Correct a Goal with
 `update_goal`; starting a conversation from an earlier Chat message is a
 separate Chat-history operation.

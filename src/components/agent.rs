@@ -36,6 +36,21 @@ pub struct Payload {
     pub mime_type: Option<String>,
 }
 
+impl Payload {
+    /// Build a text input payload using the canonical `{ "value": ... }`
+    /// data shape shared by Agent and model inputs.
+    pub fn text(value: impl Into<String>) -> Self {
+        Self {
+            r#type: "text".into(),
+            data: Value::Object(Map::from_iter([(
+                "value".into(),
+                Value::String(value.into()),
+            )])),
+            mime_type: None,
+        }
+    }
+}
+
 /// Read-only facts visible to one Agent invocation.
 ///
 /// The view belongs to the Agent contract. Runtime owns the source State and

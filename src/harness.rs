@@ -43,7 +43,7 @@ pub struct Builder<M = ()> {
     inner: react::Builder<M>,
     workspace: Option<Dispatch>,
     policy: policy::Policy,
-    state: Arc<std::sync::Mutex<Option<Arc<store::Store>>>>,
+    state: Arc<std::sync::Mutex<Option<Arc<dyn store::Store>>>>,
 }
 
 impl<M> Builder<M> {
@@ -144,7 +144,10 @@ impl<M> Builder<M> {
 
     /// Attach the durable Harness state backend. Runtime Checkpoints and
     /// Memory remain separate stores with their existing responsibilities.
-    pub fn state(self, store: store::Store) -> Self {
+    pub fn state<S>(self, store: S) -> Self
+    where
+        S: store::Store + 'static,
+    {
         *self
             .state
             .lock()
@@ -176,7 +179,7 @@ where
 /// wrapped Runtime ReAct Agent and its configured Core components.
 pub struct Agent<M> {
     inner: react::Agent<M>,
-    state: Arc<std::sync::Mutex<Option<Arc<store::Store>>>>,
+    state: Arc<std::sync::Mutex<Option<Arc<dyn store::Store>>>>,
 }
 
 impl<M> Agent<M> {

@@ -1,5 +1,5 @@
 use super::{Goal, GoalStatus, State};
-use crate::{Cancellation, core::workspace::Local, harness::store::Store};
+use crate::{Cancellation, core::workspace::Local, harness::store::Local as StateStore};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -103,7 +103,7 @@ fn invalid_chat_and_goal_are_rejected() {
 async fn local_store_persists_goals_and_history() {
     let directory = tempdir().unwrap();
     let workspace = Local::new(directory.path()).unwrap();
-    let store = Store::new(workspace.clone());
+    let store = StateStore::new(workspace.clone());
     let cancellation = Cancellation::new();
     assert!(store.load(&cancellation).await.unwrap().is_none());
 
@@ -158,7 +158,7 @@ async fn local_store_persists_goals_and_history() {
 async fn saving_a_new_state_removes_uncommitted_future_history() {
     let directory = tempdir().unwrap();
     let workspace = Local::new(directory.path()).unwrap();
-    let store = Store::new(workspace.clone());
+    let store = StateStore::new(workspace.clone());
     let cancellation = Cancellation::new();
     let state = store
         .update_goal(
@@ -200,8 +200,8 @@ async fn saving_a_new_state_removes_uncommitted_future_history() {
 async fn concurrent_goal_updates_serialize_by_chat() {
     let directory = tempdir().unwrap();
     let workspace = Local::new(directory.path()).unwrap();
-    let first = Store::new(workspace.clone());
-    let second = Store::new(workspace);
+    let first = StateStore::new(workspace.clone());
+    let second = StateStore::new(workspace);
     let cancellation = Cancellation::new();
     let first_result = first.update_goal(
         101,
@@ -216,7 +216,7 @@ async fn concurrent_goal_updates_serialize_by_chat() {
     let (first, second) = tokio::join!(first_result, second_result);
     assert!(first.is_ok());
     assert!(second.is_ok());
-    let final_state = Store::new(Local::new(directory.path()).unwrap())
+    let final_state = StateStore::new(Local::new(directory.path()).unwrap())
         .load(&cancellation)
         .await
         .unwrap()

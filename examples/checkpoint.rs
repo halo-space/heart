@@ -10,7 +10,7 @@ use halo::agent::{
     checkpoint::Checkpoint as _,
     core,
     workflow::{
-        Builder, GraphError, Runtime,
+        GraphError, Runtime, builder,
         graph::{END, START},
     },
 };
@@ -24,7 +24,7 @@ struct Answer {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Error> {
-    let mut builder = Builder::new("checkpoint-example");
+    let mut builder = builder::new("checkpoint-example");
     builder
         .add_node("answer", |_: Messages, _: Cancellation| async {
             Ok::<_, Error>(Answer {

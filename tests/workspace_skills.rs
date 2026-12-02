@@ -103,8 +103,7 @@ async fn skill_names_do_not_replace_tool_names() {
     let workspace = halo::agent::core::workspace::Local::new(&directory.0)
         .unwrap()
         .tools(LocalTool(definition("research", "A normal business tool.")))
-        .skills([research()])
-        .unwrap();
+        .skills([research()]);
     assert!(
         halo::agent::workspace::Workspace::tool(&workspace)
             .iter()
@@ -236,8 +235,7 @@ async fn skill_read_error_is_returned_directly_by_workspace_execution() {
         .skills([FailingSkill {
             definition: research().definition,
             reads: Arc::clone(&reads),
-        }])
-        .unwrap();
+        }]);
     let error = halo::agent::workspace::Workspace::execute(
         &workspace,
         skill_call(None),
@@ -267,8 +265,7 @@ async fn cancellation_during_skill_read_is_observed_by_workspace_execution() {
     let directory = Directory::new();
     let workspace = halo::agent::core::workspace::Local::new(&directory.0)
         .unwrap()
-        .skills([CancellingSkill(research().definition)])
-        .unwrap();
+        .skills([CancellingSkill(research().definition)]);
     let cancellation = Cancellation::new();
     let result =
         halo::agent::workspace::Workspace::execute(&workspace, skill_call(None), &cancellation)

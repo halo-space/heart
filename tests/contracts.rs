@@ -118,6 +118,19 @@ fn content_uses_the_canonical_nested_part_path() {
 }
 
 #[test]
+fn text_constructors_keep_the_shared_content_shape() {
+    let part = Part::text("hello");
+    assert_eq!(part.r#type, "text");
+    assert_eq!(part.data["value"], "hello");
+    assert!(part.mime_type.is_none());
+
+    let payload = halo::agent::Payload::text("hello");
+    assert_eq!(payload.r#type, "text");
+    assert_eq!(payload.data["value"], "hello");
+    assert!(payload.mime_type.is_none());
+}
+
+#[test]
 fn part_object_preserves_objects_and_wraps_scalar_values() {
     let object = halo::agent::model::content::part::object(json!({"value": "ok"}));
     assert_eq!(object["value"], "ok");

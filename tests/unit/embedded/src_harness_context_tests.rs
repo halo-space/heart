@@ -4,7 +4,7 @@ use crate::components::message::{Message, Messages, Role};
 use crate::components::model::Error;
 use crate::components::model::chat::{Chat, Request};
 use crate::harness::state::{Goal, GoalStatus};
-use crate::harness::store::Store;
+use crate::harness::store::Local as StateStore;
 use crate::{Cancellation, core::workspace::Local};
 use futures_util::stream;
 use std::sync::{Arc, Mutex};
@@ -48,7 +48,7 @@ impl Chat for Capture {
 async fn context_chat_uses_the_chat_id_while_polling_model_requests() {
     let directory = tempdir().unwrap();
     let workspace = Local::new(directory.path()).unwrap();
-    let store = Store::new(workspace);
+    let store = StateStore::new(workspace);
     store
         .update_goal(
             101,

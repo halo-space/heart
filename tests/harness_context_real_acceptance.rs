@@ -105,7 +105,7 @@ async fn complete(agent: &impl Agent, input: Input) -> Result<String, Error> {
 async fn real_harness_refreshes_context_after_goal_update() {
     let directory = tempdir().expect("create local Harness Workspace");
     let workspace = halo::agent::core::workspace::Local::new(directory.path()).unwrap();
-    let writer = harness::store::Store::new(workspace.clone());
+    let writer = harness::store::Local::new(workspace.clone());
     let session_id = 77_001;
     writer
         .update_goal(
@@ -123,7 +123,7 @@ async fn real_harness_refreshes_context_after_goal_update() {
 
     let agent = harness::builder()
         .model(chat())
-        .state(harness::store::Store::new(workspace.clone()))
+        .state(harness::store::Local::new(workspace.clone()))
         .system_prompt("只根据当前 Harness Context 回答，不要猜测或保留旧版本。")
         .build()
         .unwrap();
@@ -169,7 +169,7 @@ async fn real_harness_refreshes_context_after_goal_update() {
 async fn real_harness_goal_is_refreshed_before_each_model_request() {
     let directory = tempdir().expect("create local Harness Workspace");
     let workspace = halo::agent::core::workspace::Local::new(directory.path()).unwrap();
-    let writer = harness::store::Store::new(workspace.clone());
+    let writer = harness::store::Local::new(workspace.clone());
     let session_id = 77_201;
     writer
         .update_goal(
@@ -187,7 +187,7 @@ async fn real_harness_goal_is_refreshed_before_each_model_request() {
 
     let agent = harness::builder()
         .model(chat())
-        .state(harness::store::Store::new(workspace.clone()))
+        .state(harness::store::Local::new(workspace.clone()))
         .system_prompt("只根据当前 Context 回答。")
         .build()
         .unwrap();
@@ -233,13 +233,13 @@ async fn real_harness_goal_is_refreshed_before_each_model_request() {
 async fn real_harness_runs_eight_goal_phases_with_a_rebuilt_agent() {
     let directory = tempdir().expect("create local Harness Workspace");
     let workspace = halo::agent::core::workspace::Local::new(directory.path()).unwrap();
-    let writer = harness::store::Store::new(workspace.clone());
+    let writer = harness::store::Local::new(workspace.clone());
     let chat_id = 77_251;
     let session_id = 77_252;
     let calls = Arc::new(AtomicUsize::new(0));
     let mut agent = harness::builder()
         .model(chat())
-        .state(harness::store::Store::new(workspace.clone()))
+        .state(harness::store::Local::new(workspace.clone()))
         .tools(LiveTime {
             calls: Arc::clone(&calls),
         })
@@ -323,7 +323,7 @@ async fn real_harness_runs_eight_goal_phases_with_a_rebuilt_agent() {
             // use the same Local state and continue with the same chat id.
             agent = harness::builder()
                 .model(chat())
-                .state(harness::store::Store::new(workspace.clone()))
+                .state(harness::store::Local::new(workspace.clone()))
                 .tools(LiveTime {
                     calls: Arc::clone(&calls),
                 })
