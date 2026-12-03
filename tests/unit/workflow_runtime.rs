@@ -16,7 +16,7 @@ impl Node<Messages, Messages, halo::agent::Error> for WaitOnce {
     async fn call(
         &self,
         input: Messages,
-        _cancellation: &Cancellation,
+        _cancellation: Cancellation,
     ) -> Result<Signal<Messages>, halo::agent::Error> {
         if !self.0.swap(true, Ordering::AcqRel) {
             Ok(Signal::Wait(NodeWait {
@@ -34,7 +34,7 @@ impl Node<Messages, Messages, halo::agent::Error> for Flaky {
     async fn call(
         &self,
         input: Messages,
-        _cancellation: &Cancellation,
+        _cancellation: Cancellation,
     ) -> Result<Signal<Messages>, halo::agent::Error> {
         if !self.0.swap(true, Ordering::AcqRel) {
             Err(halo::agent::Error::new("TIMEOUT", "temporary"))
@@ -50,7 +50,7 @@ impl Node<Messages, Messages, halo::agent::Error> for InspectNode {
     async fn call(
         &self,
         input: Messages,
-        _cancellation: &Cancellation,
+        _cancellation: Cancellation,
     ) -> Result<Signal<Messages>, halo::agent::Error> {
         Ok(Signal::Complete(input))
     }
@@ -59,7 +59,7 @@ impl Node<Messages, Messages, halo::agent::Error> for InspectNode {
         &self,
         _input: Messages,
         view: &View,
-        _cancellation: &Cancellation,
+        _cancellation: Cancellation,
     ) -> impl Future<Output = Result<Signal<Messages>, halo::agent::Error>> + Send {
         let observed = serde_json::json!({
             "node_id": view.node_id,

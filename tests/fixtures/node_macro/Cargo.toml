@@ -49,8 +49,8 @@ path = "cases/missing_method.rs"
 name = "mutable_receiver"
 path = "cases/mutable_receiver.rs"
 [[bin]]
-name = "method_owned_cancellation"
-path = "cases/method_owned_cancellation.rs"
+name = "method_borrowed_cancellation"
+path = "cases/method_borrowed_cancellation.rs"
 [[bin]]
 name = "call_returns_signal"
 path = "cases/call_returns_signal.rs"

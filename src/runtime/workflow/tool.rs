@@ -257,7 +257,7 @@ impl ToolNode {
         &self,
         call: Call,
         facts: Facts,
-        cancellation: &Cancellation,
+        cancellation: Cancellation,
     ) -> Result<Message, Error> {
         if cancellation.is_cancelled() {
             return Err(Error::new("CANCELLED", "tool node cancelled"));
@@ -362,7 +362,7 @@ impl ToolNode {
                 let mut output = committed_by_id;
                 for call in pending {
                     match self
-                        .execute_call(call.clone(), facts.clone(), &cancellation)
+                        .execute_call(call.clone(), facts.clone(), cancellation.clone())
                         .await
                     {
                         Ok(message) => {
@@ -398,7 +398,7 @@ impl ToolNode {
                     pending
                         .iter()
                         .cloned()
-                        .map(|call| self.execute_call(call, facts.clone(), &cancellation)),
+                        .map(|call| self.execute_call(call, facts.clone(), cancellation.clone())),
                 )
                 .await;
                 let mut output = committed_by_id;
@@ -518,9 +518,9 @@ impl Node<Messages, Messages, Error> for ToolNode {
     async fn call(
         &self,
         input: Messages,
-        cancellation: &Cancellation,
+        cancellation: Cancellation,
     ) -> Result<Signal<Messages>, Error> {
-        self.call_with_recovery(input, cancellation.clone(), Attempt::default())
+        self.call_with_recovery(input, cancellation, Attempt::default())
             .await
             .map(|(signal, _)| signal)
             .map_err(|failure| failure.error)

@@ -312,7 +312,7 @@ async fn absent_hooks_pass_through_direct_tool_mounted_capabilities_and_workflow
         mime_type: None,
     });
     let Signal::Complete(messages) = ToolNode::new(tool)
-        .call(Messages::new([selection]), &c)
+        .call(Messages::new([selection]), c.clone())
         .await
         .unwrap()
     else {

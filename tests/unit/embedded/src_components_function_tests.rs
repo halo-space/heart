@@ -11,7 +11,7 @@ fn closure_can_implement_function_without_runtime_state() {
         Ok(input + 1)
     };
     assert_eq!(
-        block_on(Function::call(&function, 41, &Cancellation::new())).unwrap(),
+        block_on(Function::call(&function, 41, Cancellation::new())).unwrap(),
         42
     );
 }
@@ -22,7 +22,7 @@ fn function_can_observe_cancellation() {
     let cancellation = Cancellation::new();
     cancellation.cancel();
     assert_eq!(
-        block_on(Function::call(&function, 41, &cancellation)).unwrap(),
+        block_on(Function::call(&function, 41, cancellation.clone())).unwrap(),
         41
     );
 }

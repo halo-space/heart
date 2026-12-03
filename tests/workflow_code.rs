@@ -71,7 +71,7 @@ impl Node<Object, Object, halo::agent::Error> for FlakyValue {
     async fn call(
         &self,
         input: Object,
-        _: &Cancellation,
+        _: Cancellation,
     ) -> Result<Signal<Object>, halo::agent::Error> {
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
             Err(halo::agent::Error::new(
@@ -90,7 +90,7 @@ impl Node<Object, Object, halo::agent::Error> for SlowValue {
     async fn call(
         &self,
         input: Object,
-        cancellation: &Cancellation,
+        cancellation: Cancellation,
     ) -> Result<Signal<Object>, halo::agent::Error> {
         for _ in 0..100 {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -108,7 +108,7 @@ impl Node<Messages, Messages, halo::agent::Error> for WaitMessages {
     async fn call(
         &self,
         _: Messages,
-        _: &Cancellation,
+        _: Cancellation,
     ) -> Result<Signal<Messages>, halo::agent::Error> {
         Ok(Signal::Wait(halo::agent::node::Wait {
             wait_id: "review".into(),
@@ -162,7 +162,7 @@ async fn executes_page_function_with_real_python_and_local_sandbox() {
     ]));
 
     let result = executor
-        .call(input, &Cancellation::new())
+        .call(input, Cancellation::new())
         .await
         .expect("python function should execute");
     let Signal::Complete(output) = result else {
@@ -180,7 +180,7 @@ async fn input_schema_rejects_before_starting_page_code() {
     let input = Object(BTreeMap::from([("left".into(), Value::from(2))]));
 
     let error = executor
-        .call(input, &Cancellation::new())
+        .call(input, Cancellation::new())
         .await
         .expect_err("missing required input must fail");
     assert_eq!(error.code, "INVALID_ARGUMENTS");
@@ -200,7 +200,7 @@ async fn output_schema_rejects_real_page_code_results() {
     ]));
 
     let error = executor
-        .call(input, &Cancellation::new())
+        .call(input, Cancellation::new())
         .await
         .expect_err("schema mismatch must fail");
     assert_eq!(error.code, "INVALID_RESPONSE");

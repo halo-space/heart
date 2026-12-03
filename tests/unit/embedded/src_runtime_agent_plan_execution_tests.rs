@@ -171,7 +171,9 @@ fn concurrent_same_capability_nodes_feed_a_typed_function_without_merging_messag
             Ok::<_, Error>(json!({"beijing":input.beijing,"shanghai":input.shanghai}))
         };
         graph.start("advice", 103).unwrap();
-        let output = Function::call(&advice, input, &cancellation).await.unwrap();
+        let output = Function::call(&advice, input, cancellation.clone())
+            .await
+            .unwrap();
         graph
             .succeed("advice", Messages::new([Message::function(output)]), None)
             .unwrap();

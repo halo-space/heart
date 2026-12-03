@@ -22,7 +22,10 @@ fn node_declarations_compile_or_fail_at_the_definition_site() {
         ("loose_method", Some("one owned business input")),
         ("missing_method", Some("defined in this inherent impl")),
         ("mutable_receiver", Some("immutable &self")),
-        ("method_owned_cancellation", Some("must take &Cancellation")),
+        (
+            "method_borrowed_cancellation",
+            Some("Cancellation by value"),
+        ),
         ("call_returns_signal", Some("Signal results require")),
         (
             "signal_returns_plain",

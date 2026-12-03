@@ -25,7 +25,7 @@ struct Output {
 struct Compute;
 #[node(call = calculate)]
 impl Compute {
-    async fn calculate(&self, input: Input, _: &Cancellation) -> Result<Output, Error> {
+    async fn calculate(&self, input: Input, _: Cancellation) -> Result<Output, Error> {
         Ok(Output {
             answer: input.value + 1,
         })

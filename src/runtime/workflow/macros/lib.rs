@@ -413,7 +413,7 @@ fn check_signature(signature: &Signature, method: bool, signal: bool) -> syn::Re
         return Err(syn::Error::new(
             signature.inputs.span(),
             if method {
-                "selected method must take &self, one owned business input, and &Cancellation"
+                "selected method must take &self, one owned business input, and Cancellation"
             } else {
                 "node function must take one owned business input and Cancellation"
             },
@@ -450,20 +450,11 @@ fn check_signature(signature: &Signature, method: bool, signal: bool) -> syn::Re
             "missing Cancellation parameter",
         ));
     };
-    let correct_cancellation = if method {
-        matches!(&*cancellation.ty, Type::Reference(reference)
-            if reference.mutability.is_none() && named(&reference.elem, "Cancellation"))
-    } else {
-        named(&cancellation.ty, "Cancellation")
-    };
+    let correct_cancellation = named(&cancellation.ty, "Cancellation");
     if !correct_cancellation {
         return Err(syn::Error::new(
             cancellation.ty.span(),
-            if method {
-                "selected component method must take &Cancellation"
-            } else {
-                "free node function must take Cancellation by value"
-            },
+            "node callbacks must take Cancellation by value",
         ));
     }
     let ReturnType::Type(_, result) = &signature.output else {
@@ -660,15 +651,15 @@ fn expand_impl(
     } = &io;
     let ty = &implementation.self_ty;
     let result = if signal {
-        quote!(<#ty>::#method(self, input, &cancellation).await)
+        quote!(<#ty>::#method(self, input, cancellation).await)
     } else {
-        quote!(<#ty>::#method(self, input, &cancellation).await.map(#root::agent::node::Signal::Complete))
+        quote!(<#ty>::#method(self, input, cancellation).await.map(#root::agent::node::Signal::Complete))
     };
     let assertion = check(&io, None, Some(ty), root);
     Ok(quote!(
         #implementation
         impl #root::agent::node::Node<#input, #output, #error> for #ty {
-            async fn call(&self, input: #input, cancellation: &#root::agent::Cancellation)
+            async fn call(&self, input: #input, cancellation: #root::agent::Cancellation)
                 -> ::std::result::Result<#root::agent::node::Signal<#output>, #error>
             { #result }
         }

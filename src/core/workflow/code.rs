@@ -97,7 +97,7 @@ where
     async fn call(
         &self,
         input: Object,
-        cancellation: &Cancellation,
+        cancellation: Cancellation,
     ) -> Result<Signal<Object>, Error> {
         let input_value = input.into_value();
         schema::validate(
@@ -121,7 +121,7 @@ where
             }),
             metadata: Map::new(),
         };
-        let response = self.sandbox.execute(request, cancellation).await?;
+        let response = self.sandbox.execute(request, &cancellation).await?;
         let stdout = response
             .data
             .get("stdout")

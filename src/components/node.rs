@@ -26,7 +26,7 @@ pub trait Node<I, O, E>: Send + Sync + 'static {
     fn call(
         &self,
         input: I,
-        cancellation: &Cancellation,
+        cancellation: Cancellation,
     ) -> impl Future<Output = Result<Signal<O>, E>> + Send;
 
     /// Execute with a read-only local runtime view.
@@ -38,7 +38,7 @@ pub trait Node<I, O, E>: Send + Sync + 'static {
         &self,
         input: I,
         _view: &View,
-        cancellation: &Cancellation,
+        cancellation: Cancellation,
     ) -> impl Future<Output = Result<Signal<O>, E>> + Send {
         self.call(input, cancellation)
     }
@@ -48,19 +48,16 @@ pub trait Node<I, O, E>: Send + Sync + 'static {
 /// Its successful value is promoted to `Signal::Complete` by the blanket
 /// implementation; functions that need `Wait` can implement `Node` directly.
 ///
-/// The explicit Node method receives `&Cancellation`; the ordinary free
-/// function/closure form accepts an owned `Cancellation` so its returned
-/// future can be moved into Runtime execution. Inherent methods marked with
-/// `#[node(call = ...)]` use the borrowed form.
+/// Node callbacks receive an owned `Cancellation` handle. The handle is cheap
+/// to clone because it shares one cancellation state, and owning it lets the
+/// returned Future move into Runtime tasks without borrowing a caller frame.
 impl<I, O, E, F, Fut> Node<I, O, E> for F
 where
     I: Send + 'static,
     F: Fn(I, Cancellation) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<O, E>> + Send + 'static,
 {
-    async fn call(&self, input: I, cancellation: &Cancellation) -> Result<Signal<O>, E> {
-        (self)(input, cancellation.clone())
-            .await
-            .map(Signal::Complete)
+    async fn call(&self, input: I, cancellation: Cancellation) -> Result<Signal<O>, E> {
+        (self)(input, cancellation).await.map(Signal::Complete)
     }
 }

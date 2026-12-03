@@ -148,7 +148,7 @@ fn tool_node_returns_direct_success_message() {
         reject: false,
     });
     let result =
-        block_on(node.call(request(json!({"city": "Beijing"})), &Cancellation::new())).unwrap();
+        block_on(node.call(request(json!({"city": "Beijing"})), Cancellation::new())).unwrap();
     let Signal::Complete(messages) = result else {
         panic!("ToolNode unexpectedly returned Wait");
     };
@@ -162,7 +162,7 @@ fn tool_node_returns_direct_success_message() {
 fn workflow_tool_node_does_not_run_eval_hook() {
     let evaluated = Arc::new(AtomicBool::new(false));
     let node = ToolNode::new(eval_search(evaluated.clone()));
-    let result = block_on(node.call(request(json!({})), &Cancellation::new())).unwrap();
+    let result = block_on(node.call(request(json!({})), Cancellation::new())).unwrap();
     assert!(matches!(result, Signal::Complete(_)));
     assert!(!evaluated.load(Ordering::SeqCst));
 }
@@ -176,7 +176,7 @@ fn malformed_arguments_skip_tool_and_keep_raw_details() {
     });
     let error = block_on(node.call(
         request(Value::String("not-json".into())),
-        &Cancellation::new(),
+        Cancellation::new(),
     ))
     .unwrap_err();
     assert!(!called.load(Ordering::SeqCst));
@@ -192,7 +192,7 @@ fn tool_hook_error_is_frozen_without_invoking_call() {
         reject: true,
     });
     let error =
-        block_on(node.call(request(json!({"city": "Beijing"})), &Cancellation::new())).unwrap_err();
+        block_on(node.call(request(json!({"city": "Beijing"})), Cancellation::new())).unwrap_err();
     assert_eq!(error.code, "INVALID_ARGUMENTS");
     assert!(!called.load(Ordering::SeqCst));
 }
@@ -212,7 +212,7 @@ fn multi_tool_node_supports_heterogeneous_parallel_calls_in_source_order() {
             ("call_weather", "weather", json!({"city": "Beijing"})),
             ("call_search", "search", json!({"query": "rust"})),
         ]),
-        &Cancellation::new(),
+        Cancellation::new(),
     ))
     .unwrap();
     let Signal::Complete(messages) = result else {
@@ -314,7 +314,7 @@ fn unknown_call_is_rejected_before_any_tool_side_effect() {
             ("call_weather", "weather", json!({"city": "Beijing"})),
             ("call_missing", "missing", json!({})),
         ]),
-        &Cancellation::new(),
+        Cancellation::new(),
     ))
     .unwrap_err();
     assert_eq!(error.code, "NOT_FOUND");
@@ -333,7 +333,7 @@ fn duplicate_tool_names_are_rejected_before_execution() {
         reject: false,
     });
     let error =
-        block_on(node.call(request(json!({"city": "Beijing"})), &Cancellation::new())).unwrap_err();
+        block_on(node.call(request(json!({"city": "Beijing"})), Cancellation::new())).unwrap_err();
     assert_eq!(error.code, "INVALID_ARGUMENTS");
     assert!(!called.load(Ordering::SeqCst));
 }

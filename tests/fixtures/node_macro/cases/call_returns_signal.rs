@@ -5,7 +5,7 @@ impl Component {
     async fn compute(
         &self,
         _: Input,
-        _: &Cancellation,
+        _: Cancellation,
     ) -> Result<heart::agent::node::Signal<Output>, Error> {
         unimplemented!()
     }

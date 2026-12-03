@@ -62,6 +62,9 @@ impl LocalMcpService {
 
 async fn handle_connection(mut stream: TcpStream) -> io::Result<()> {
     let request = read_http_request(&mut stream).await?;
+    if request.starts_with("GET ") {
+        return keep_event_stream(&mut stream).await;
+    }
     if !request.starts_with("POST ") {
         return write_http_response(&mut stream, 405, "application/json", b"{}").await;
     }
@@ -118,6 +121,17 @@ async fn handle_connection(mut stream: TcpStream) -> io::Result<()> {
     .await
 }
 
+async fn keep_event_stream(stream: &mut TcpStream) -> io::Result<()> {
+    stream
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nMcp-Session-Id: heart-http-session\r\nConnection: keep-alive\r\n\r\n",
+        )
+        .await?;
+    let mut buffer = [0; 1024];
+    while stream.read(&mut buffer).await? != 0 {}
+    Ok(())
+}
+
 async fn read_http_request(stream: &mut TcpStream) -> io::Result<String> {
     let mut headers = Vec::new();
     let mut window = [0; 4];
@@ -165,7 +179,7 @@ async fn read_http_body(stream: &mut TcpStream, headers: &str) -> io::Result<Vec
 
 async fn write_json_response(stream: &mut TcpStream, value: &Value) -> io::Result<()> {
     let body = serde_json::to_vec(value).map_err(io::Error::other)?;
-    write_http_response(stream, 200, "application/json", &body).await
+    write_http_response_with_session(stream, 200, "application/json", &body).await
 }
 
 async fn write_http_response(
@@ -174,15 +188,44 @@ async fn write_http_response(
     content_type: &str,
     body: &[u8],
 ) -> io::Result<()> {
+    write_http_response_inner(stream, status, content_type, body, None).await
+}
+
+async fn write_http_response_with_session(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+) -> io::Result<()> {
+    write_http_response_inner(
+        stream,
+        status,
+        content_type,
+        body,
+        Some("heart-http-session"),
+    )
+    .await
+}
+
+async fn write_http_response_inner(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+    session_id: Option<&str>,
+) -> io::Result<()> {
     let reason = match status {
         200 => "OK",
         202 => "Accepted",
         405 => "Method Not Allowed",
         _ => "Error",
     };
+    let session_header = session_id
+        .map(|id| format!("Mcp-Session-Id: {id}\r\n"))
+        .unwrap_or_default();
     let headers = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{session_header}Connection: close\r\n\r\n",
+        body.len(),
     );
     stream.write_all(headers.as_bytes()).await?;
     stream.write_all(body).await?;

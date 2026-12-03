@@ -7,7 +7,7 @@ async fn ordinary(input: Input, _: Cancellation) -> Result<Output, Error> {
 struct Component;
 #[heart::node(call = compute)]
 impl Component {
-    async fn compute(&self, input: Input, _: &Cancellation) -> Result<Output, Error> {
+    async fn compute(&self, input: Input, _: Cancellation) -> Result<Output, Error> {
         Ok(Output { value: input.value })
     }
 }
@@ -23,7 +23,7 @@ async fn callable(input: Input, _: Cancellation) -> Result<Output, Error> {
 struct SameNameCall;
 #[heart::node(call = call)]
 impl SameNameCall {
-    async fn call(&self, input: Input, _: &Cancellation) -> Result<Output, Error> {
+    async fn call(&self, input: Input, _: Cancellation) -> Result<Output, Error> {
         Ok(Output { value: input.value })
     }
 }
@@ -39,7 +39,7 @@ impl Review {
     async fn execute(
         &self,
         _: Input,
-        _: &Cancellation,
+        _: Cancellation,
     ) -> Result<heart::agent::node::Signal<Output>, Error> {
         Ok(heart::agent::node::Signal::Wait(heart::agent::node::Wait {
             wait_id: "review".into(),

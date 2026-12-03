@@ -467,7 +467,7 @@ where
             let input: I = serde_json::from_value(input)
                 .map_err(|error| Error::new("INVALID_ARGUMENTS", error.to_string()))?;
             match node
-                .call_with_view(input, &view, &cancellation)
+                .call_with_view(input, &view, cancellation)
                 .await
                 .map_err(Into::into)?
             {

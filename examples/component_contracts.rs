@@ -19,7 +19,7 @@ async fn main() -> Result<(), Error> {
     // Function is a standalone async business operation. It does not know
     // about Workflow state or Agent execution identifiers.
     let increment = |value: u64, _: Cancellation| async move { Ok::<_, Error>(value + 1) };
-    let value = Function::call(&increment, 41, &cancellation).await?;
+    let value = Function::call(&increment, 41, cancellation.clone()).await?;
     println!("function result = {value}");
 
     // Prompt formats Message values and expands a named Messages history.
