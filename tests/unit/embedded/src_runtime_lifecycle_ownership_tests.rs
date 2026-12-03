@@ -174,9 +174,10 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
         let runtime = Runtime::new(3001, graph(react, tool.clone(), model.clone()))
             .unwrap()
             .with_max_concurrency(2)
-            .unwrap();
+            .unwrap()
+            .with_id_fn(next_id);
         let events = runtime
-            .run(input(), Arc::new(next_id), Cancellation::new())
+            .run(input(), Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -230,7 +231,8 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
             graph(react, tool.clone(), model),
             serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .with_id_fn(next_id);
         restored
             .resume(
                 "a",
@@ -238,7 +240,7 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
             )
             .unwrap();
         let events = restored
-            .run(input(), Arc::new(next_id), Cancellation::new())
+            .run(input(), Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()

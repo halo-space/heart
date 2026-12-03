@@ -165,9 +165,9 @@ fn workflow(log: Arc<Log>, parallel: bool, depth: usize, retries: u32) -> Compil
     }
     graph
 }
-fn ids() -> Arc<dyn Fn() -> i64 + Send + Sync> {
+fn ids() -> impl Fn() -> i64 + Send + Sync {
     static IDS: AtomicI64 = AtomicI64::new(91_000_000);
-    Arc::new(|| IDS.fetch_add(1, Ordering::SeqCst))
+    || IDS.fetch_add(1, Ordering::SeqCst)
 }
 fn attempt(snapshot: &Value) -> &Value {
     let node = snapshot["nodes"]
@@ -212,7 +212,7 @@ fn execution(snapshot: &Value) -> &Value {
 async fn run(runtime: &Runtime, input: Messages) -> Vec<Result<Event, Error>> {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         runtime
-            .run(input, ids(), Cancellation::new())
+            .run(input, Cancellation::new())
             .await
             .unwrap()
             .collect()
@@ -227,8 +227,9 @@ async fn before_call_after_waits_resume_only_unfinished_methods() {
         for parallel in [false, true] {
             for depth in [0, 2] {
                 let log = Arc::new(Log::new(phase));
-                let runtime =
-                    Runtime::new(1001, workflow(log.clone(), parallel, depth, 0)).unwrap();
+                let runtime = Runtime::new(1001, workflow(log.clone(), parallel, depth, 0))
+                    .unwrap()
+                    .with_id_fn(ids());
                 let events = run(&runtime, input(&["A", "B"])).await;
                 assert!(
                     matches!(events.last(),Some(Err(error)) if error.code=="WAITING"),
@@ -278,7 +279,8 @@ async fn before_call_after_waits_resume_only_unfinished_methods() {
                     workflow(log.clone(), parallel, depth, 0),
                     saved.clone(),
                 )
-                .unwrap();
+                .unwrap()
+                .with_id_fn(ids());
                 let again = run(&restored, input(&["A", "B"])).await;
                 assert!(matches!(again.last(),Some(Err(error)) if error.code=="WAITING"));
                 log.gate.store(false, Ordering::SeqCst);
@@ -287,7 +289,8 @@ async fn before_call_after_waits_resume_only_unfinished_methods() {
                     workflow(log.clone(), parallel, depth, 0),
                     restored.snapshot().unwrap(),
                 )
-                .unwrap();
+                .unwrap()
+                .with_id_fn(ids());
                 let done = run(&runtime, input(&["A", "B"])).await;
                 assert!(done.iter().all(Result::is_ok), "{done:?}");
                 let final_scene = runtime.snapshot().unwrap();
@@ -345,7 +348,9 @@ async fn node_retry_keeps_successful_before_and_call_facts() {
                 technical: true,
                 ..Log::new(phase)
             });
-            let runtime = Runtime::new(1001, workflow(log.clone(), parallel, 0, 1)).unwrap();
+            let runtime = Runtime::new(1001, workflow(log.clone(), parallel, 0, 1))
+                .unwrap()
+                .with_id_fn(ids());
             let events = run(&runtime, input(&["A", "B"])).await;
             assert!(events.iter().all(Result::is_ok), "{phase:?}/{events:?}");
             assert_eq!(
@@ -386,7 +391,9 @@ async fn cancelled_hook_preserves_last_success_without_normal_node_output() {
             cancel: true,
             ..Log::new(phase)
         });
-        let runtime = Runtime::new(1001, workflow(log.clone(), false, 0, 0)).unwrap();
+        let runtime = Runtime::new(1001, workflow(log.clone(), false, 0, 0))
+            .unwrap()
+            .with_id_fn(ids());
         let events = run(&runtime, input(&["A"])).await;
         assert!(matches!(events.last(),Some(Err(error)) if error.code=="CANCELLED"));
         let saved = runtime.snapshot().unwrap();
@@ -405,7 +412,9 @@ async fn cancelled_hook_preserves_last_success_without_normal_node_output() {
 #[tokio::test]
 async fn invalid_native_tool_scene_fails_before_component_work() {
     let log = Arc::new(Log::new(Phase::After));
-    let runtime = Runtime::new(1001, workflow(log.clone(), false, 0, 0)).unwrap();
+    let runtime = Runtime::new(1001, workflow(log.clone(), false, 0, 0))
+        .unwrap()
+        .with_id_fn(ids());
     run(&runtime, input(&["A"])).await;
     let saved = runtime.snapshot().unwrap();
     let before = log.counts("A");
@@ -472,7 +481,8 @@ async fn phase_acknowledgements_do_not_add_checkpoint_writes() {
     });
     let runtime = Runtime::new(1001, workflow(log.clone(), true, 2, 0))
         .unwrap()
-        .with_checkpoint(store.clone());
+        .with_checkpoint(store.clone())
+        .with_id_fn(ids());
     run(&runtime, input(&["A", "B"])).await;
     assert_eq!(store.saves.load(Ordering::SeqCst), 1);
     let saved = store.load(1001, &Cancellation::new()).await.unwrap();
@@ -480,7 +490,8 @@ async fn phase_acknowledgements_do_not_add_checkpoint_writes() {
     log.gate.store(false, Ordering::SeqCst);
     let restored = Runtime::from_snapshot(1001, workflow(log.clone(), true, 2, 0), saved)
         .unwrap()
-        .with_checkpoint(store.clone());
+        .with_checkpoint(store.clone())
+        .with_id_fn(ids());
     let events = run(&restored, input(&["A", "B"])).await;
     assert!(events.iter().all(Result::is_ok));
     assert_eq!(store.saves.load(Ordering::SeqCst), 2);
@@ -509,14 +520,18 @@ fn shared_nodes(log: Arc<Log>) -> CompiledWorkflow {
 #[tokio::test]
 async fn shared_component_and_call_id_keep_distinct_node_scenes() {
     let log = Arc::new(Log::new(Phase::After));
-    let runtime = Runtime::new(1001, shared_nodes(log.clone())).unwrap();
+    let runtime = Runtime::new(1001, shared_nodes(log.clone()))
+        .unwrap()
+        .with_id_fn(ids());
     let events = run(&runtime, Messages::default()).await;
     assert!(matches!(events.last(),Some(Err(error)) if error.code=="WAITING"));
     let saved = runtime.snapshot().unwrap();
     let sibling = saved["nodes"]["b"].clone();
     assert_eq!(log.counts("B"), [1, 1, 1]);
     log.gate.store(false, Ordering::SeqCst);
-    let restored = Runtime::from_snapshot(1001, shared_nodes(log.clone()), saved).unwrap();
+    let restored = Runtime::from_snapshot(1001, shared_nodes(log.clone()), saved)
+        .unwrap()
+        .with_id_fn(ids());
     assert!(
         run(&restored, Messages::default())
             .await
@@ -534,10 +549,12 @@ async fn dropping_stream_in_after_retains_the_acknowledged_call_result() {
         hold: true,
         ..Log::new(Phase::After)
     });
-    let runtime = Runtime::new(1001, workflow(log.clone(), false, 2, 0)).unwrap();
+    let runtime = Runtime::new(1001, workflow(log.clone(), false, 2, 0))
+        .unwrap()
+        .with_id_fn(ids());
     let mut output = Box::pin(
         runtime
-            .run(input(&["A"]), ids(), Cancellation::new())
+            .run(input(&["A"]), Cancellation::new())
             .await
             .unwrap(),
     );
@@ -557,7 +574,9 @@ async fn dropping_stream_in_after_retains_the_acknowledged_call_result() {
     assert_eq!(attempt(&saved)["steps"][0]["stage"], "after");
     assert_eq!(attempt(&saved)["steps"][0]["message"]["values"]["n"], 2);
     log.gate.store(false, Ordering::SeqCst);
-    let restored = Runtime::from_snapshot(1001, workflow(log.clone(), false, 2, 0), saved).unwrap();
+    let restored = Runtime::from_snapshot(1001, workflow(log.clone(), false, 2, 0), saved)
+        .unwrap()
+        .with_id_fn(ids());
     assert!(
         run(&restored, input(&["A"]))
             .await
@@ -572,7 +591,9 @@ async fn tool_hook_phase_recovers_in_a_fresh_process() {
     for parallel in [false, true] {
         for depth in [0, 2] {
             let log = Arc::new(Log::new(Phase::After));
-            let runtime = Runtime::new(1001, workflow(log, parallel, depth, 0)).unwrap();
+            let runtime = Runtime::new(1001, workflow(log, parallel, depth, 0))
+                .unwrap()
+                .with_id_fn(ids());
             run(&runtime, input(&["A", "B"])).await;
             let saved = runtime.snapshot().unwrap();
             let path = std::env::temp_dir().join(format!(
@@ -623,13 +644,10 @@ async fn tool_phase_process_worker() {
         workflow(log.clone(), parallel, depth, 0),
         saved.clone(),
     )
-    .unwrap();
+    .unwrap()
+    .with_id_fn(ids());
     let output = runtime
-        .run(
-            input(&["A", "B"]),
-            Arc::new(|| panic!("restore must reuse original execution IDs")),
-            Cancellation::new(),
-        )
+        .run(input(&["A", "B"]), Cancellation::new())
         .await
         .unwrap()
         .collect::<Vec<_>>()
@@ -643,8 +661,9 @@ async fn tool_phase_process_worker() {
     let done = runtime.snapshot().unwrap();
     assert_eq!(execution(&done)["exec_id"], execution(&saved)["exec_id"]);
     assert_eq!(execution(&done)["attempts"].as_array().unwrap().len(), 1);
-    let terminal =
-        Runtime::from_snapshot(1001, workflow(log.clone(), parallel, depth, 0), done).unwrap();
+    let terminal = Runtime::from_snapshot(1001, workflow(log.clone(), parallel, depth, 0), done)
+        .unwrap()
+        .with_id_fn(ids());
     assert!(
         run(&terminal, input(&["A", "B"]))
             .await

@@ -56,9 +56,9 @@ fn complete(value: &str, answer: i64, tokens: u64) -> Event {
     }
 }
 
-fn ids(start: i64) -> Arc<dyn Fn() -> i64 + Send + Sync> {
+fn ids(start: i64) -> impl Fn() -> i64 + Send + Sync {
     let next = AtomicI64::new(start);
-    Arc::new(move || next.fetch_add(1, Ordering::SeqCst))
+    move || next.fetch_add(1, Ordering::SeqCst)
 }
 
 struct ReadyAgent {
@@ -197,10 +197,11 @@ fn nested_graphs_forward_each_real_event_once_with_message_values() {
         let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
         let mut runtime = Runtime::new(1001, compiled)
             .unwrap()
-            .with_checkpoint(checkpoint.clone());
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(ids(10000));
         let observed = {
             let mut events = runtime
-                .run(Messages::default(), ids(10000), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap();
             let mut observed = Vec::new();
@@ -299,10 +300,10 @@ fn invocation_completes_do_not_assert_agent_or_workflow_completion() {
             0,
             downstream.clone(),
         );
-        let mut runtime = Runtime::new(1011, workflow).unwrap();
+        let mut runtime = Runtime::new(1011, workflow).unwrap().with_id_fn(ids(21000));
         {
             let mut events = runtime
-                .run(Messages::default(), ids(21000), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap();
             for content in ["first model call", "actual tool result", "final model call"] {
@@ -397,10 +398,11 @@ fn delta_arrives_before_agent_and_downstream_completion() {
         let compiled = graph_with_agent(GatedAgent(Mutex::new(Some(gate))), 1, downstream.clone());
         let mut runtime = Runtime::new(1002, compiled)
             .unwrap()
-            .with_checkpoint(checkpoint.clone());
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(ids(11000));
         {
             let mut events = runtime
-                .run(Messages::default(), ids(11000), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap();
             assert!(matches!(
@@ -452,7 +454,8 @@ fn concurrent_root_runs_do_not_cross_observation_scopes() {
                 Default::default(),
             ),
         )
-        .unwrap();
+        .unwrap()
+        .with_id_fn(ids(12000));
         let mut right = Runtime::new(
             1004,
             graph_with_agent(
@@ -464,14 +467,15 @@ fn concurrent_root_runs_do_not_cross_observation_scopes() {
                 Default::default(),
             ),
         )
-        .unwrap();
+        .unwrap()
+        .with_id_fn(ids(13000));
         {
             let left = left
-                .run(Messages::default(), ids(12000), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap();
             let right = right
-                .run(Messages::default(), ids(13000), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap();
             let (left, right) =
@@ -516,10 +520,11 @@ fn final_error_is_direct_and_checkpoint_is_saved_before_it_is_delivered() {
         let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
         let mut runtime = Runtime::new(1005, builder.compile().unwrap())
             .unwrap()
-            .with_checkpoint(checkpoint.clone());
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(ids(14000));
         {
             let mut events = runtime
-                .run(Messages::default(), ids(14000), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap();
             assert!(matches!(
@@ -564,10 +569,11 @@ fn waiting_stream_ends_after_saving_the_same_waiting_scene() {
         let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
         let mut runtime = Runtime::new(1006, builder.compile().unwrap())
             .unwrap()
-            .with_checkpoint(checkpoint.clone());
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(ids(15000));
         {
             let mut events = runtime
-                .run(Messages::default(), ids(15000), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap();
             assert_eq!(events.next().await.unwrap().unwrap_err().code, "WAITING");
@@ -606,10 +612,12 @@ fn terminal_run_observes_cached_results_without_calls_or_new_ids() {
             2,
             downstream.clone(),
         );
-        let mut runtime = Runtime::new(1008, workflow.clone()).unwrap();
+        let mut runtime = Runtime::new(1008, workflow.clone())
+            .unwrap()
+            .with_id_fn(ids(17000));
         {
             let events = runtime
-                .run(Messages::default(), ids(17000), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap();
             assert_eq!(events.collect::<Vec<_>>().await.len(), 2);
@@ -621,14 +629,12 @@ fn terminal_run_observes_cached_results_without_calls_or_new_ids() {
             .next()
             .unwrap()
             .exec_id;
-        let restored = Runtime::from_snapshot(1008, workflow, snapshot.clone()).unwrap();
+        let restored = Runtime::from_snapshot(1008, workflow, snapshot.clone())
+            .unwrap()
+            .with_id_fn(|| panic!("terminal read allocates no ids"));
         {
             let observed = restored
-                .run(
-                    Messages::default(),
-                    Arc::new(|| panic!("terminal read allocates no ids")),
-                    Cancellation::new(),
-                )
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap()
                 .collect::<Vec<_>>()
@@ -682,11 +688,12 @@ impl Agent for LocalAgent {
 #[test]
 fn native_send_agent_stream_runs_without_extra_executor() {
     block_on(async {
-        let mut runtime =
-            Runtime::new(1009, graph_with_agent(LocalAgent, 1, Default::default())).unwrap();
+        let mut runtime = Runtime::new(1009, graph_with_agent(LocalAgent, 1, Default::default()))
+            .unwrap()
+            .with_id_fn(ids(18000));
         {
             let events = runtime
-                .run(Messages::default(), ids(18000), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap()
                 .collect::<Vec<_>>()
@@ -716,11 +723,12 @@ fn model_message_usage_is_preserved_when_the_event_usage_is_missing() {
             })],
             calls: Default::default(),
         };
-        let mut runtime =
-            Runtime::new(1011, graph_with_agent(agent, 0, Default::default())).unwrap();
+        let mut runtime = Runtime::new(1011, graph_with_agent(agent, 0, Default::default()))
+            .unwrap()
+            .with_id_fn(ids(20000));
         {
             let observed = runtime
-                .run(Messages::default(), ids(20000), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap()
                 .collect::<Vec<_>>()
@@ -805,10 +813,12 @@ fn native_tool_batch_observes_saved_successes_once_without_error_messages() {
                     mime_type: None,
                 });
             }
-            let mut runtime = Runtime::new(1010, builder.compile().unwrap()).unwrap();
+            let mut runtime = Runtime::new(1010, builder.compile().unwrap())
+                .unwrap()
+                .with_id_fn(ids(19000));
             let events = {
                 runtime
-                    .run(Messages::new([input]), ids(19000), Cancellation::new())
+                    .run(Messages::new([input]), Cancellation::new())
                     .await
                     .unwrap()
                     .collect::<Vec<_>>()

@@ -41,14 +41,12 @@ async fn main() -> Result<(), Error> {
     let checkpoint_root =
         std::env::var("HEART_CHECKPOINT_DIR").unwrap_or_else(|_| "./heart-checkpoints".into());
     let checkpoint = Arc::new(core::checkpoint::file::File::new(checkpoint_root)?);
-    let runtime = Runtime::new(9001, workflow.clone())?.with_checkpoint(checkpoint.clone());
     let next_id = Arc::new(AtomicI64::new(1));
+    let runtime = Runtime::new(9001, workflow.clone())?
+        .with_checkpoint(checkpoint.clone())
+        .with_id_fn(move || next_id.fetch_add(1, Ordering::SeqCst));
     let mut events = runtime
-        .run(
-            Messages::default(),
-            Arc::new(move || next_id.fetch_add(1, Ordering::SeqCst)),
-            Cancellation::new(),
-        )
+        .run(Messages::default(), Cancellation::new())
         .await?;
     while let Some(event) = events.next().await {
         println!("event = {:?}", event?);
@@ -61,7 +59,7 @@ async fn main() -> Result<(), Error> {
 
     // A new Runtime can be reconstructed from the saved scene and the same
     // compiled definition. A persistent backend is used in a multi-process app.
-    let mut restored = Runtime::from_snapshot(9001, workflow, saved)?;
+    let mut restored = Runtime::from_snapshot(9001, workflow, saved)?.with_id_fn(|| 2);
     println!("restored status = {:?}", restored.state().status);
     Ok(())
 }

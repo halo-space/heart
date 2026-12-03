@@ -205,7 +205,7 @@ where
     }
 
     async fn reply(&self, input: Input, cancellation: Cancellation) -> Result<(), Error> {
-        let chat_id = context::chat_id(&input.metadata, true)?;
+        let chat_id = context::chat_id(&input.metadata, self.requires_chat_id)?;
         context::with_chat_id(chat_id, self.inner.reply(input, cancellation)).await
     }
 }

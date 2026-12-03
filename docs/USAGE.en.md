@@ -206,10 +206,12 @@ let checkpoint = std::sync::Arc::new(
     halo::agent::core::checkpoint::file::File::new(checkpoint_root)?,
 );
 let runtime = halo::agent::workflow::Runtime::new(chat_id, workflow.clone())?
-    .with_checkpoint(checkpoint.clone());
+    .with_checkpoint(checkpoint.clone())
+    .with_id_fn(next_exec_id);
 runtime.save_checkpoint(&*checkpoint, &Cancellation::new()).await?;
 let snapshot = checkpoint.load(chat_id, &Cancellation::new()).await?;
-let restored = halo::agent::workflow::Runtime::from_snapshot(chat_id, workflow, snapshot)?;
+let restored = halo::agent::workflow::Runtime::from_snapshot(chat_id, workflow, snapshot)?
+    .with_id_fn(next_exec_id);
 ```
 
 Restore uses the same compiled definition and version, then loads the saved scene. Runtime reads saved facts instead of inferring success from a missing or present output. Waiting queues, attempts, failures, and completed nodes remain part of the State.
@@ -239,7 +241,8 @@ builder.add_node("answer", |_: Messages, _: Cancellation| async {
 builder.add_edge(START, "answer")?;
 builder.add_edge("answer", END)?;
 let workflow = builder.compile()?;
-let mut runtime = halo::agent::workflow::Runtime::new(1001, workflow)?;
+let mut runtime = halo::agent::workflow::Runtime::new(1001, workflow)?
+    .with_id_fn(next_exec_id);
 ```
 
 Relations are explicit:
@@ -258,7 +261,7 @@ Run and observe the shared event stream:
 
 ```rust
 let mut events = runtime
-    .run(Messages::default(), next_exec_id, Cancellation::new())
+    .run(Messages::default(), Cancellation::new())
     .await?;
 while let Some(event) = futures_util::StreamExt::next(&mut events).await {
     println!("{:?}", event?);
@@ -340,7 +343,8 @@ builder.bind_code("reload", halo::agent::core::sandbox::Local::new(
     halo::agent::core::sandbox::Config::default(),
 )?)?;
 let workflow = builder.compile()?;
-let runtime = halo::agent::workflow::Runtime::new(1001, workflow)?;
+let runtime = halo::agent::workflow::Runtime::new(1001, workflow)?
+    .with_id_fn(next_exec_id);
 ```
 
 Use `bind_node`, `bind_agent`, `bind_tool`, `bind_graph`, `bind_condition`, and `bind_loop` for Rust Nodes, Agents, ToolNodes, child Workflows, and application-owned route functions. The DSL describes the static graph; an unbound node, condition, or loop fails during `compile` instead of failing halfway through a run.

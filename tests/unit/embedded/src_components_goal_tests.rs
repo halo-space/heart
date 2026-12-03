@@ -224,3 +224,18 @@ async fn memory_store_uses_the_same_goal_contract() {
         "review the report"
     );
 }
+
+#[tokio::test]
+async fn memory_goal_updates_serialize_by_chat() {
+    let store = Memory::new();
+    let cancellation = Cancellation::new();
+    let first = store.update(101, goal("first objective", Status::Active), &cancellation);
+    let second = store.update(202, goal("second objective", Status::Active), &cancellation);
+    let (first, second) = tokio::join!(first, second);
+
+    assert!(first.is_ok());
+    assert!(second.is_ok());
+    let state = store.load(&cancellation).await.unwrap().unwrap();
+    assert_eq!(state.version, 2);
+    assert_eq!(state.goals.len(), 2);
+}

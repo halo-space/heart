@@ -75,6 +75,7 @@ pub struct Runtime {
     workflow: CompiledWorkflow,
     engine: Mutex<Option<Engine>>,
     replies: crate::runtime::agent::reply::Hub,
+    next_exec_id: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
 }
 
 #[derive(Clone)]
@@ -142,6 +143,7 @@ impl Runtime {
             workflow,
             engine: Mutex::new(Some(engine)),
             replies: Default::default(),
+            next_exec_id: None,
         })
     }
     pub fn from_snapshot(
@@ -155,7 +157,21 @@ impl Runtime {
             workflow,
             engine: Mutex::new(Some(engine)),
             replies: Default::default(),
+            next_exec_id: None,
         })
+    }
+    /// Set the application-owned execution ID generator used by this runtime.
+    ///
+    /// Heart deliberately does not invent business IDs. Applications can
+    /// provide their Snowflake or other `i64` generator once when creating or
+    /// restoring a runtime, then call `run` without carrying that dependency
+    /// through every execution call.
+    pub fn with_id_fn<F>(mut self, id_fn: F) -> Self
+    where
+        F: Fn() -> i64 + Send + Sync + 'static,
+    {
+        self.next_exec_id = Some(Arc::new(id_fn));
+        self
     }
     fn engine_mut(&mut self) -> &mut Engine {
         self.engine
@@ -264,7 +280,10 @@ impl Runtime {
         cancellation: &crate::Cancellation,
     ) -> Result<(), Error> {
         let state = self.snapshot()?;
-        let id = state["chat_id"].as_i64().expect("Workflow identity");
+        // The runtime identity is established when the Runtime is created and
+        // remains the authoritative checkpoint key. Reading it back from the
+        // serialized snapshot could turn malformed state into a public panic.
+        let id = self.chat_id;
         checkpoint.validate_state(&state)?;
         checkpoint.save(id, state, cancellation).await
     }
@@ -304,12 +323,17 @@ impl Runtime {
     pub async fn run(
         &self,
         initial_messages: Messages,
-        next_exec_id: Arc<dyn Fn() -> i64 + Send + Sync>,
         cancellation: crate::Cancellation,
     ) -> Result<
         impl futures_core::Stream<Item = Result<crate::event::Event, Error>> + Send + '_,
         Error,
     > {
+        let next_exec_id = self.next_exec_id.clone().ok_or_else(|| {
+            Error::new(
+                "INVALID_ARGUMENTS",
+                "workflow requires an execution ID function",
+            )
+        })?;
         let mut engine = {
             let mut home = self
                 .engine

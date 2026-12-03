@@ -350,11 +350,13 @@ let checkpoint = std::sync::Arc::new(
     halo::agent::core::checkpoint::file::File::new(checkpoint_root)?,
 );
 let runtime = halo::agent::workflow::Runtime::new(chat_id, workflow.clone())?
-    .with_checkpoint(checkpoint.clone());
+    .with_checkpoint(checkpoint.clone())
+    .with_id_fn(next_exec_id);
 // 运行并消费事件流后，保存完整 State。
 runtime.save_checkpoint(&*checkpoint, &Cancellation::new()).await?;
 let snapshot = checkpoint.load(chat_id, &Cancellation::new()).await?;
-let restored = halo::agent::workflow::Runtime::from_snapshot(chat_id, workflow, snapshot)?;
+let restored = halo::agent::workflow::Runtime::from_snapshot(chat_id, workflow, snapshot)?
+    .with_id_fn(next_exec_id);
 ```
 
 恢复使用同一个 Workflow Definition 和 Version，再把保存的现场加载到新的 Runtime。Runtime 只从 Checkpoint 读取已保存事实，不从“某个节点是否有输出”猜测成功；错误 Attempt、等待节点和已完成节点都以 State 中的事实为准。
@@ -423,9 +425,10 @@ builder.add_failure_edges(["a", "b"], ["recover"], "join_failed")?;
 
 ```rust
 let mut runtime = halo::agent::workflow::Runtime::new(1001, workflow)?
-    .with_max_concurrency(100)?;
+    .with_max_concurrency(100)?
+    .with_id_fn(next_exec_id);
 let mut events = runtime
-    .run(Messages::default(), next_exec_id, Cancellation::new())
+    .run(Messages::default(), Cancellation::new())
     .await?;
 while let Some(event) = events.next().await {
     println!("{:?}", event?);
@@ -514,7 +517,8 @@ builder.bind_code("reload", halo::agent::core::sandbox::Local::new(
     halo::agent::core::sandbox::Config::default(),
 )?)?;
 let workflow = builder.compile()?;
-let runtime = halo::agent::workflow::Runtime::new(1001, workflow)?;
+let runtime = halo::agent::workflow::Runtime::new(1001, workflow)?
+    .with_id_fn(next_exec_id);
 ```
 
 `bind_node`、`bind_agent`、`bind_tool`、`bind_graph`、`bind_condition` 和 `bind_loop` 分别绑定 Rust Node、Agent、ToolNode、子 Workflow 以及应用自己的路由函数。DSL 只描述静态图；未绑定的节点、条件或循环会在 `compile` 时失败，不会运行到中途才报错。

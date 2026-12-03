@@ -278,10 +278,12 @@ async fn page_code_node_reads_a_start_field_through_workflow_runtime() {
     builder.add_edge(START, "add").expect("connect START");
     builder.add_edge("add", END).expect("connect END");
     let workflow = builder.compile().expect("compile workflow");
-    let mut runtime = Runtime::new(41, workflow).expect("create runtime");
+    let mut runtime = Runtime::new(41, workflow)
+        .expect("create runtime")
+        .with_id_fn(|| 42);
     let input = Messages::new([Message::function(json!({"left": 2, "right": 3}))]);
     let mut events = runtime
-        .run(input, std::sync::Arc::new(|| 42), Cancellation::new())
+        .run(input, Cancellation::new())
         .await
         .expect("start workflow");
     while let Some(event) = events.next().await {
@@ -305,10 +307,12 @@ async fn native_dsl_binds_page_code_and_runs_without_manual_graph_rebuild() {
         .bind_code("add", Local::new(Config::default()).expect("local sandbox"))
         .expect("bind page code");
     let workflow = builder.compile().expect("compile bound DSL");
-    let mut runtime = Runtime::new(43, workflow).expect("create runtime");
+    let mut runtime = Runtime::new(43, workflow)
+        .expect("create runtime")
+        .with_id_fn(|| 44);
     let input = Messages::new([Message::function(json!({"left": 4, "right": 6}))]);
     let mut events = runtime
-        .run(input, std::sync::Arc::new(|| 44), Cancellation::new())
+        .run(input, Cancellation::new())
         .await
         .expect("start DSL workflow");
     while let Some(event) = events.next().await {
@@ -423,15 +427,17 @@ async fn native_dsl_binds_a_page_route_and_runs_the_selected_branch() {
         })
         .expect("bind route function");
     let workflow = builder.compile().expect("compile conditional DSL");
-    let mut runtime = Runtime::new(45, workflow).expect("create runtime");
-    let input = Messages::new([Message::function(json!({"route": "right"}))]);
     let next_id = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(46));
     let ids = {
         let next_id = std::sync::Arc::clone(&next_id);
         std::sync::Arc::new(move || next_id.fetch_add(1, std::sync::atomic::Ordering::AcqRel))
     };
+    let mut runtime = Runtime::new(45, workflow)
+        .expect("create runtime")
+        .with_id_fn(move || ids());
+    let input = Messages::new([Message::function(json!({"route": "right"}))]);
     let mut events = runtime
-        .run(input, ids, Cancellation::new())
+        .run(input, Cancellation::new())
         .await
         .expect("start conditional DSL workflow");
     while let Some(event) = events.next().await {
@@ -586,15 +592,17 @@ async fn native_dsl_runs_fan_out_and_join_with_page_code() {
             .unwrap_or_else(|error| panic!("bind {label} code: {error}"));
     }
     let workflow = builder.compile().expect("compile fan-out and Join DSL");
-    let mut runtime = Runtime::new(47, workflow).expect("create runtime");
-    let input = Messages::new([Message::function(json!({"seed": 4}))]);
     let next_id = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(48));
     let ids = {
         let next_id = std::sync::Arc::clone(&next_id);
         std::sync::Arc::new(move || next_id.fetch_add(1, std::sync::atomic::Ordering::AcqRel))
     };
+    let mut runtime = Runtime::new(47, workflow)
+        .expect("create runtime")
+        .with_id_fn(move || ids());
+    let input = Messages::new([Message::function(json!({"seed": 4}))]);
     let mut events = runtime
-        .run(input, ids, Cancellation::new())
+        .run(input, Cancellation::new())
         .await
         .expect("start fan-out and Join DSL workflow");
     while let Some(event) = events.next().await {
@@ -673,15 +681,17 @@ async fn native_dsl_routes_page_code_failure_to_a_handler() {
         )
         .expect("bind handler code");
     let workflow = builder.compile().expect("compile failure DSL");
-    let mut runtime = Runtime::new(51, workflow).expect("create runtime");
-    let input = Messages::new([Message::function(json!({"request": "check"}))]);
     let next_id = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(52));
     let ids = {
         let next_id = std::sync::Arc::clone(&next_id);
         std::sync::Arc::new(move || next_id.fetch_add(1, std::sync::atomic::Ordering::AcqRel))
     };
+    let mut runtime = Runtime::new(51, workflow)
+        .expect("create runtime")
+        .with_id_fn(move || ids());
+    let input = Messages::new([Message::function(json!({"request": "check"}))]);
     let mut events = runtime
-        .run(input, ids, Cancellation::new())
+        .run(input, Cancellation::new())
         .await
         .expect("start failure DSL workflow");
     while let Some(event) = events.next().await {
@@ -792,15 +802,17 @@ async fn native_dsl_passes_structured_values_across_a_page_code_loop() {
         })
         .expect("bind loop predicate");
     let workflow = builder.compile().expect("compile loop DSL");
-    let mut runtime = Runtime::new(53, workflow).expect("create runtime");
-    let input = Messages::new([Message::function(json!({"count": 0}))]);
     let next_id = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(54));
     let ids = {
         let next_id = std::sync::Arc::clone(&next_id);
         std::sync::Arc::new(move || next_id.fetch_add(1, std::sync::atomic::Ordering::AcqRel))
     };
+    let mut runtime = Runtime::new(53, workflow)
+        .expect("create runtime")
+        .with_id_fn(move || ids());
+    let input = Messages::new([Message::function(json!({"count": 0}))]);
     let mut events = runtime
-        .run(input, ids, Cancellation::new())
+        .run(input, Cancellation::new())
         .await
         .expect("start loop DSL workflow");
     while let Some(event) = events.next().await {
@@ -859,9 +871,11 @@ async fn native_dsl_binds_and_executes_a_tool_node() {
         .bind_tool("weather", ToolNode::new(WeatherTool))
         .expect("bind the ToolNode");
     let workflow = builder.compile().expect("compile tool DSL");
-    let mut runtime = Runtime::new(61, workflow).expect("create tool runtime");
+    let mut runtime = Runtime::new(61, workflow)
+        .expect("create tool runtime")
+        .with_id_fn(|| 62);
     let mut events = runtime
-        .run(tool_call_input(), Arc::new(|| 62), Cancellation::new())
+        .run(tool_call_input(), Cancellation::new())
         .await
         .expect("start tool DSL workflow");
     while let Some(event) = events.next().await {
@@ -930,10 +944,12 @@ async fn native_dsl_binds_and_executes_a_compiled_child_graph() {
         "child-flow"
     );
 
-    let mut runtime = Runtime::new(63, workflow).expect("create parent runtime");
+    let mut runtime = Runtime::new(63, workflow)
+        .expect("create parent runtime")
+        .with_id_fn(|| 64);
     let input = Messages::new([Message::function(json!({"value": "from-parent"}))]);
     let mut events = runtime
-        .run(input, Arc::new(|| 64), Cancellation::new())
+        .run(input, Cancellation::new())
         .await
         .expect("start child graph workflow");
     while let Some(event) = events.next().await {
@@ -995,10 +1011,12 @@ async fn native_dsl_retries_a_failed_node_and_keeps_both_attempts() {
         )
         .expect("bind flaky node");
     let workflow = builder.compile().expect("compile retry DSL");
-    let mut runtime = Runtime::new(65, workflow).expect("create retry runtime");
+    let mut runtime = Runtime::new(65, workflow)
+        .expect("create retry runtime")
+        .with_id_fn(|| 66);
     let input = Messages::new([Message::function(json!({"value": "retry-me"}))]);
     let mut events = runtime
-        .run(input, Arc::new(|| 66), Cancellation::new())
+        .run(input, Cancellation::new())
         .await
         .expect("start retry workflow");
     while let Some(event) = events.next().await {
@@ -1039,10 +1057,11 @@ async fn native_dsl_persists_and_restores_the_completed_state() {
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
     let runtime = Runtime::new(67, workflow.clone())
         .expect("create runtime")
-        .with_checkpoint(checkpoint.clone());
+        .with_checkpoint(checkpoint.clone())
+        .with_id_fn(|| 68);
     let input = Messages::new([Message::function(json!({"left": 7, "right": 8}))]);
     let mut events = runtime
-        .run(input, Arc::new(|| 68), Cancellation::new())
+        .run(input, Cancellation::new())
         .await
         .expect("start checkpointed DSL workflow");
     while let Some(event) = events.next().await {
@@ -1108,11 +1127,11 @@ async fn native_dsl_records_a_waiting_node_without_activating_downstream() {
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
     let mut runtime = Runtime::new(73, workflow)
         .expect("create wait runtime")
-        .with_checkpoint(checkpoint.clone());
+        .with_checkpoint(checkpoint.clone())
+        .with_id_fn(|| 74);
     let mut events = runtime
         .run(
             Messages::new([Message::function(json!({"value": "review-me"}))]),
-            Arc::new(|| 74),
             Cancellation::new(),
         )
         .await
@@ -1164,7 +1183,9 @@ async fn native_dsl_cancellation_marks_the_active_node_cancelled() {
         .bind_node("slow", SlowValue)
         .expect("bind slow node");
     let workflow = builder.compile().expect("compile cancel DSL");
-    let mut runtime = Runtime::new(69, workflow).expect("create cancel runtime");
+    let mut runtime = Runtime::new(69, workflow)
+        .expect("create cancel runtime")
+        .with_id_fn(|| 70);
     let cancellation = Cancellation::new();
     let signal = cancellation.clone();
     tokio::spawn(async move {
@@ -1174,7 +1195,6 @@ async fn native_dsl_cancellation_marks_the_active_node_cancelled() {
     let mut events = runtime
         .run(
             Messages::new([Message::function(json!({"value": "cancel-me"}))]),
-            Arc::new(|| 70),
             cancellation,
         )
         .await

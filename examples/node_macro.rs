@@ -12,7 +12,6 @@ use halo::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::Arc;
 
 #[derive(Deserialize, JsonSchema)]
 struct Input {
@@ -47,12 +46,12 @@ fn main() -> Result<(), Error> {
             .map_err(graph_error)?;
         builder.add_edge(START, "calculate").map_err(graph_error)?;
         builder.add_edge("calculate", END).map_err(graph_error)?;
-        let mut runtime = Runtime::new(8301, builder.compile().map_err(graph_error)?)?;
+        let mut runtime =
+            Runtime::new(8301, builder.compile().map_err(graph_error)?)?.with_id_fn(|| 701);
         {
             let mut events = runtime
                 .run(
                     Messages::new([Message::function(json!({"value":41}))]),
-                    Arc::new(|| 701),
                     Cancellation::new(),
                 )
                 .await?;

@@ -710,9 +710,11 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
     for react in [false, true] {
         let hooks = Isolated::default();
         let model = Model::live();
-        let runtime = Runtime::new(1001, graph(react, hooks.clone(), model.clone())).unwrap();
+        let runtime = Runtime::new(1001, graph(react, hooks.clone(), model.clone()))
+            .unwrap()
+            .with_id_fn(ids);
         let events = runtime
-            .run(workflow_input(), Arc::new(ids), Cancellation::new())
+            .run(workflow_input(), Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -739,10 +741,11 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
             graph(react, hooks.clone(), model.clone()),
             serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap(),
         )
-        .unwrap();
+        .unwrap()
+        .with_id_fn(ids);
         restored.resume("child", Messages::default()).unwrap();
         let events = restored
-            .run(workflow_input(), Arc::new(ids), Cancellation::new())
+            .run(workflow_input(), Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()

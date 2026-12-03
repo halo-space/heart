@@ -90,9 +90,9 @@ fn gated(
     }
     graph
 }
-fn ids() -> Arc<dyn Fn() -> i64 + Send + Sync> {
+fn ids() -> impl Fn() -> i64 + Send + Sync {
     let next = AtomicI64::new(70_000_000);
-    Arc::new(move || next.fetch_add(1, Ordering::SeqCst))
+    move || next.fetch_add(1, Ordering::SeqCst)
 }
 
 #[tokio::test]
@@ -103,9 +103,10 @@ async fn nested_graphs_use_the_outer_leaf_budget() {
             let runtime = Runtime::new(1001, compiled(probe.clone(), 8, depth))
                 .unwrap()
                 .with_max_concurrency(capacity)
-                .unwrap();
+                .unwrap()
+                .with_id_fn(ids());
             let events = runtime
-                .run(Messages::default(), ids(), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap();
             let output = tokio::time::timeout(
@@ -156,9 +157,10 @@ async fn sibling_graphs_and_direct_leaves_share_one_budget() {
         let runtime = Runtime::new(1001, builder.compile().unwrap())
             .unwrap()
             .with_max_concurrency(capacity)
-            .unwrap();
+            .unwrap()
+            .with_id_fn(ids());
         let events = runtime
-            .run(Messages::default(), ids(), Cancellation::new())
+            .run(Messages::default(), Cancellation::new())
             .await
             .unwrap();
         let output = tokio::time::timeout(
@@ -207,10 +209,11 @@ async fn dropped_nested_run_retains_pending_executions_and_reacquires_fresh_capa
         let runtime = Runtime::new(1001, graph.clone())
             .unwrap()
             .with_max_concurrency(2)
-            .unwrap();
+            .unwrap()
+            .with_id_fn(ids());
         let mut events = Box::pin(
             runtime
-                .run(Messages::default(), ids(), Cancellation::new())
+                .run(Messages::default(), Cancellation::new())
                 .await
                 .unwrap(),
         );
@@ -239,14 +242,10 @@ async fn dropped_nested_run_retains_pending_executions_and_reacquires_fresh_capa
         let restored = Runtime::from_snapshot(1001, graph, saved)
             .unwrap()
             .with_max_concurrency(1)
-            .unwrap();
-        let next = AtomicI64::new(80_000_000);
+            .unwrap()
+            .with_id_fn(|| 80_000_000);
         let events = restored
-            .run(
-                Messages::default(),
-                Arc::new(move || next.fetch_add(1, Ordering::SeqCst)),
-                Cancellation::new(),
-            )
+            .run(Messages::default(), Cancellation::new())
             .await
             .unwrap();
         let output = tokio::time::timeout(
@@ -280,11 +279,12 @@ async fn cancellation_and_drop_release_nested_admission_without_running_the_queu
         let runtime = Runtime::new(1001, gated(probe.clone(), 8, 2, Some(gate)))
             .unwrap()
             .with_max_concurrency(1)
-            .unwrap();
+            .unwrap()
+            .with_id_fn(ids());
         let cancellation = Cancellation::new();
         let mut events = Box::pin(
             runtime
-                .run(Messages::default(), ids(), cancellation.clone())
+                .run(Messages::default(), cancellation.clone())
                 .await
                 .unwrap(),
         );
@@ -322,9 +322,10 @@ async fn cancellation_and_drop_release_nested_admission_without_running_the_queu
         let fresh = Runtime::new(2002, compiled(probe.clone(), 8, 1))
             .unwrap()
             .with_max_concurrency(2)
-            .unwrap();
+            .unwrap()
+            .with_id_fn(ids());
         let events = fresh
-            .run(Messages::default(), ids(), Cancellation::new())
+            .run(Messages::default(), Cancellation::new())
             .await
             .unwrap();
         assert!(events.collect::<Vec<_>>().await.iter().all(Result::is_ok));
@@ -339,17 +340,19 @@ async fn independent_root_runs_keep_separate_limits_on_the_same_task() {
     let first = Runtime::new(1001, compiled(probe.clone(), 8, 1))
         .unwrap()
         .with_max_concurrency(1)
-        .unwrap();
+        .unwrap()
+        .with_id_fn(ids());
     let second = Runtime::new(2002, compiled(probe.clone(), 8, 1))
         .unwrap()
         .with_max_concurrency(2)
-        .unwrap();
+        .unwrap()
+        .with_id_fn(ids());
     let a = first
-        .run(Messages::default(), ids(), Cancellation::new())
+        .run(Messages::default(), Cancellation::new())
         .await
         .unwrap();
     let b = second
-        .run(Messages::default(), ids(), Cancellation::new())
+        .run(Messages::default(), Cancellation::new())
         .await
         .unwrap();
     let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(3), async {

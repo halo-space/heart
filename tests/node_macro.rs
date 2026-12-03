@@ -223,12 +223,11 @@ fn marked_and_unmarked_functions_use_the_same_graph_io_contract() {
     assert_eq!(marked.definition().version, plain.definition().version);
     for (chat_id, graph) in [(8201, marked), (8202, plain)] {
         block_on(async {
-            let mut runtime = Runtime::new(chat_id, graph).unwrap();
+            let mut runtime = Runtime::new(chat_id, graph).unwrap().with_id_fn(|| 501);
             {
                 let events = runtime
                     .run(
                         Messages::new([Message::function(json!({"value":41}))]),
-                        Arc::new(|| 501),
                         Cancellation::new(),
                     )
                     .await
@@ -272,12 +271,13 @@ fn a_signal_component_waits_in_the_existing_workflow_scene() {
         builder.add_node("review", Approval).unwrap();
         builder.add_edge(START, "review").unwrap();
         builder.add_edge("review", END).unwrap();
-        let mut runtime = Runtime::new(8203, builder.compile().unwrap()).unwrap();
+        let mut runtime = Runtime::new(8203, builder.compile().unwrap())
+            .unwrap()
+            .with_id_fn(|| 502);
         {
             let events = runtime
                 .run(
                     Messages::new([Message::function(json!({"value":0}))]),
-                    Arc::new(|| 502),
                     Cancellation::new(),
                 )
                 .await

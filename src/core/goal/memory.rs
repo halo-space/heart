@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use tokio::sync::RwLock;
+use tokio::sync::Mutex;
 
 use crate::components::goal::{Goal, State, Store};
 use crate::{Cancellation, Error};
@@ -10,8 +10,13 @@ use crate::{Cancellation, Error};
 /// Zero-configuration Goal store.
 #[derive(Default)]
 pub struct Memory {
-    current: RwLock<Option<State>>,
-    history: RwLock<BTreeMap<u64, State>>,
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    current: Option<State>,
+    history: BTreeMap<u64, State>,
 }
 
 impl Memory {
@@ -21,14 +26,32 @@ impl Memory {
 
     pub async fn load(&self, cancellation: &Cancellation) -> Result<Option<State>, Error> {
         crate::cancellation::check(cancellation)?;
-        Ok(self.current.read().await.clone())
+        Ok(self.inner.lock().await.current.clone())
     }
 
     pub async fn save(&self, state: &State, cancellation: &Cancellation) -> Result<(), Error> {
         crate::cancellation::check(cancellation)?;
         state.validate()?;
-        let mut current = self.current.write().await;
-        if let Some(existing) = current.as_ref() {
+        let mut inner = self.inner.lock().await;
+        Self::save_inner(&mut inner, state)
+    }
+
+    pub async fn update(
+        &self,
+        chat_id: i64,
+        goal: Goal,
+        cancellation: &Cancellation,
+    ) -> Result<State, Error> {
+        crate::cancellation::check(cancellation)?;
+        let mut inner = self.inner.lock().await;
+        let mut state = inner.current.clone().unwrap_or_default();
+        state.update(chat_id, goal)?;
+        Self::save_inner(&mut inner, &state)?;
+        Ok(state)
+    }
+
+    fn save_inner(inner: &mut Inner, state: &State) -> Result<(), Error> {
+        if let Some(existing) = inner.current.as_ref() {
             if state.version < existing.version {
                 return Err(Error::new(
                     "CONFLICT",
@@ -45,24 +68,9 @@ impl Memory {
                 ));
             }
         }
-        self.history
-            .write()
-            .await
-            .insert(state.version, state.clone());
-        *current = Some(state.clone());
+        inner.history.insert(state.version, state.clone());
+        inner.current = Some(state.clone());
         Ok(())
-    }
-
-    pub async fn update(
-        &self,
-        chat_id: i64,
-        goal: Goal,
-        cancellation: &Cancellation,
-    ) -> Result<State, Error> {
-        let mut state = self.load(cancellation).await?.unwrap_or_default();
-        state.update(chat_id, goal)?;
-        self.save(&state, cancellation).await?;
-        Ok(state)
     }
 
     /// Return the latest Goal for one chat without exposing the history map.

@@ -55,7 +55,9 @@ async fn native_dsl_binds_and_runs_a_real_agent_node() {
     let mut builder = Builder::from_dsl(document).expect("create Agent DSL builder");
     builder.bind_agent("agent", agent).expect("bind Agent node");
     let workflow = builder.compile().expect("compile Agent DSL");
-    let mut runtime = Runtime::new(71, workflow).expect("create Workflow runtime");
+    let mut runtime = Runtime::new(71, workflow)
+        .expect("create Workflow runtime")
+        .with_id_fn(|| 72);
     let mut user = Message::new(halo::agent::message::Role::User);
     user.content.push(halo::agent::model::content::part::Part {
         r#type: "text".into(),
@@ -65,11 +67,7 @@ async fn native_dsl_binds_and_runs_a_real_agent_node() {
         mime_type: None,
     });
     let mut events = runtime
-        .run(
-            Messages::new([user]),
-            std::sync::Arc::new(|| 72),
-            Cancellation::new(),
-        )
+        .run(Messages::new([user]), Cancellation::new())
         .await
         .expect("start real Agent DSL workflow");
     let mut final_text = String::new();

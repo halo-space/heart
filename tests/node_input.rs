@@ -57,16 +57,15 @@ fn run(builder: Builder, chat_id: i64) -> Result<Messages, Error> {
     let workflow = builder
         .compile()
         .map_err(|error| Error::new(error.code, error.message))?;
-    let mut runtime = Runtime::new(chat_id, workflow)?;
     let next = Arc::new(AtomicI64::new(chat_id * 100));
     let next_id = {
         let next = next.clone();
         Arc::new(move || next.fetch_add(1, Ordering::SeqCst))
     };
+    let mut runtime = Runtime::new(chat_id, workflow)?.with_id_fn(move || next_id());
     block_on(workflow_support::run_workflow(
         &mut runtime,
         Messages::default(),
-        next_id,
         Cancellation::new(),
     ))
 }

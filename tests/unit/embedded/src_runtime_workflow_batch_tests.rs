@@ -151,13 +151,14 @@ fn ordinary_batch_node_retries_only_failed_items_and_submits_once() {
                 },
             )
             .unwrap();
-        let mut runtime = Runtime::new(901, builder.compile().unwrap()).unwrap();
         let ids = Arc::new(AtomicI64::new(1000));
         let ids_for_run = ids.clone();
+        let mut runtime = Runtime::new(901, builder.compile().unwrap())
+            .unwrap()
+            .with_id_fn(move || ids_for_run.fetch_add(1, Ordering::SeqCst));
         let result = block_on(run_workflow(
             &mut runtime,
             Messages::default(),
-            Arc::new(move || ids_for_run.fetch_add(1, Ordering::SeqCst)),
             Cancellation::new(),
         ));
         let state = runtime.state();
@@ -301,15 +302,11 @@ fn restoring_full_runtime_reuses_successful_nodes_and_does_not_guess_internal_ba
             serde_json::from_slice(&encoded).unwrap(),
         )
         .unwrap()
-        .with_checkpoint(checkpoint.clone());
-        let result = run_workflow(
-            &mut restored,
-            Messages::default(),
-            Arc::new(|| panic!("restore must reuse existing execution identities")),
-            Cancellation::new(),
-        )
-        .await
-        .unwrap();
+        .with_checkpoint(checkpoint.clone())
+        .with_id_fn(|| panic!("restore must reuse existing execution identities"));
+        let result = run_workflow(&mut restored, Messages::default(), Cancellation::new())
+            .await
+            .unwrap();
         assert_eq!(source_calls.load(Ordering::SeqCst), 0);
         assert_eq!(*item_calls.lock().unwrap(), [30, 10, 20]);
         assert_eq!(
@@ -413,17 +410,14 @@ fn failed_batch_checkpoint_is_terminal_and_never_replays_completed_or_failed_nod
         let workflow =
             failing_batch_workflow(source_calls.clone(), item_calls.clone(), downstream.clone());
         let ids = Arc::new(AtomicI64::new(3000));
+        let ids_for_run = ids.clone();
         let mut original = Runtime::new(903, workflow)
             .unwrap()
-            .with_checkpoint(checkpoint.clone());
-        let error = run_workflow(
-            &mut original,
-            Messages::default(),
-            Arc::new(move || ids.fetch_add(1, Ordering::SeqCst)),
-            Cancellation::new(),
-        )
-        .await
-        .unwrap_err();
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(move || ids_for_run.fetch_add(1, Ordering::SeqCst));
+        let error = run_workflow(&mut original, Messages::default(), Cancellation::new())
+            .await
+            .unwrap_err();
         assert_eq!(error.code, "TIMEOUT");
         assert_eq!(source_calls.load(Ordering::SeqCst), 1);
         assert_eq!(*item_calls.lock().unwrap(), [30, 10, 20, 30, 10, 20]);
@@ -441,17 +435,13 @@ fn failed_batch_checkpoint_is_terminal_and_never_replays_completed_or_failed_nod
             saved.clone(),
         )
         .unwrap()
-        .with_checkpoint(checkpoint.clone());
+        .with_checkpoint(checkpoint.clone())
+        .with_id_fn(|| panic!("terminal restore must not allocate an execution"));
         for _ in 0..2 {
             assert_eq!(
-                run_workflow(
-                    &mut restored,
-                    Messages::default(),
-                    Arc::new(|| panic!("terminal restore must not allocate an execution")),
-                    Cancellation::new(),
-                )
-                .await
-                .unwrap_err(),
+                run_workflow(&mut restored, Messages::default(), Cancellation::new(),)
+                    .await
+                    .unwrap_err(),
                 error
             );
             assert_eq!(restored.snapshot().unwrap(), saved);
@@ -554,17 +544,13 @@ fn unfinished_batch_restore_preserves_failed_attempt_history_and_remaining_retry
             serde_json::from_slice(&encoded).unwrap(),
         )
         .unwrap()
-        .with_checkpoint(checkpoint.clone());
+        .with_checkpoint(checkpoint.clone())
+        .with_id_fn(|| panic!("restore must keep the original exec_id"));
         assert_eq!(
-            run_workflow(
-                &mut restored,
-                Messages::default(),
-                Arc::new(|| panic!("restore must keep the original exec_id")),
-                Cancellation::new(),
-            )
-            .await
-            .unwrap_err()
-            .code,
+            run_workflow(&mut restored, Messages::default(), Cancellation::new(),)
+                .await
+                .unwrap_err()
+                .code,
             "TIMEOUT"
         );
         assert_eq!(source_calls.load(Ordering::SeqCst), 0);

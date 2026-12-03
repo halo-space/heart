@@ -60,20 +60,17 @@ fn approval_workflow(approved: bool) -> CompiledWorkflow {
 fn restored_external_wait_advances_the_barrier_and_runs_its_downstream() {
     block_on(async {
         let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+        let ids = Arc::new(AtomicI64::new(8500));
+        let ids_for_runtime = ids.clone();
         let mut original = Runtime::new(908, approval_workflow(false))
             .unwrap()
-            .with_checkpoint(checkpoint.clone());
-        let ids = Arc::new(AtomicI64::new(8500));
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(move || ids_for_runtime.fetch_add(1, Ordering::SeqCst));
         assert_eq!(
-            run_workflow(
-                &mut original,
-                Messages::default(),
-                Arc::new(move || ids.fetch_add(1, Ordering::SeqCst)),
-                Cancellation::new(),
-            )
-            .await
-            .unwrap_err()
-            .code,
+            run_workflow(&mut original, Messages::default(), Cancellation::new(),)
+                .await
+                .unwrap_err()
+                .code,
             "WAITING"
         );
         let saved = checkpoint.load(908, &Cancellation::new()).await.unwrap();
@@ -81,18 +78,14 @@ fn restored_external_wait_advances_the_barrier_and_runs_its_downstream() {
         drop(original);
         let mut restored = Runtime::from_snapshot(908, approval_workflow(true), saved.clone())
             .unwrap()
-            .with_checkpoint(checkpoint.clone());
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
         let response = Messages::new([Message::function(serde_json::json!({"approved":true}))]);
         restored.resume("approval", response.clone()).unwrap();
         assert_eq!(
-            run_workflow(
-                &mut restored,
-                Messages::default(),
-                Arc::new(|| 8502),
-                Cancellation::new(),
-            )
-            .await
-            .unwrap(),
+            run_workflow(&mut restored, Messages::default(), Cancellation::new(),)
+                .await
+                .unwrap(),
             response
         );
         assert_eq!(restored.state().status, graph::Status::Succeeded);
@@ -258,16 +251,14 @@ fn graph_retry_reuses_successes_at_multiple_depths_and_at_later_steps() {
                         nested,
                     ),
                 )
-                .unwrap();
-                let ids = Arc::new(AtomicI64::new(6000));
-                run_workflow(
-                    &mut runtime,
-                    Messages::default(),
-                    Arc::new(move || ids.fetch_add(1, Ordering::SeqCst)),
-                    Cancellation::new(),
-                )
-                .await
-                .unwrap();
+                .unwrap()
+                .with_id_fn({
+                    let ids = Arc::new(AtomicI64::new(6000));
+                    move || ids.fetch_add(1, Ordering::SeqCst)
+                });
+                run_workflow(&mut runtime, Messages::default(), Cancellation::new())
+                    .await
+                    .unwrap();
                 assert_eq!(first.load(Ordering::SeqCst), 1);
                 assert_eq!(
                     second.load(Ordering::SeqCst),
@@ -293,15 +284,11 @@ fn graph_retry_reuses_successes_at_multiple_depths_and_at_later_steps() {
                     ),
                     saved.clone(),
                 )
-                .unwrap();
-                run_workflow(
-                    &mut restored,
-                    Messages::default(),
-                    Arc::new(|| panic!("terminal nested scene must not allocate identities")),
-                    Cancellation::new(),
-                )
-                .await
-                .unwrap();
+                .unwrap()
+                .with_id_fn(|| panic!("terminal nested scene must not allocate identities"));
+                run_workflow(&mut restored, Messages::default(), Cancellation::new())
+                    .await
+                    .unwrap();
                 assert_eq!(restored.snapshot().unwrap(), saved);
                 assert_eq!(restored.state().usage.as_ref().unwrap().total, Some(total));
             }
@@ -348,16 +335,14 @@ fn checkpoint_resumes_an_outer_graph_retry_with_its_original_successes_and_attem
                     nested,
                 ),
             )
-            .unwrap();
-            let ids = Arc::new(AtomicI64::new(7000));
-            run_workflow(
-                &mut original,
-                Messages::default(),
-                Arc::new(move || ids.fetch_add(1, Ordering::SeqCst)),
-                Cancellation::new(),
-            )
-            .await
-            .unwrap();
+            .unwrap()
+            .with_id_fn({
+                let ids = Arc::new(AtomicI64::new(7000));
+                move || ids.fetch_add(1, Ordering::SeqCst)
+            });
+            run_workflow(&mut original, Messages::default(), Cancellation::new())
+                .await
+                .unwrap();
             // Explicitly model an earlier save point in the real retry scene:
             // Attempt 0 is archived, Attempt 1 has begun with child a's success,
             // but child b and merge have not run yet. This is not a claim that
@@ -398,16 +383,14 @@ fn checkpoint_resumes_an_outer_graph_retry_with_its_original_successes_and_attem
                 serde_json::from_slice(&bytes).unwrap(),
             )
             .unwrap()
-            .with_checkpoint(checkpoint.clone());
-            let ids = Arc::new(AtomicI64::new(9000));
-            run_workflow(
-                &mut restored,
-                Messages::default(),
-                Arc::new(move || ids.fetch_add(1, Ordering::SeqCst)),
-                Cancellation::new(),
-            )
-            .await
-            .unwrap();
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn({
+                let ids = Arc::new(AtomicI64::new(9000));
+                move || ids.fetch_add(1, Ordering::SeqCst)
+            });
+            run_workflow(&mut restored, Messages::default(), Cancellation::new())
+                .await
+                .unwrap();
             assert_eq!(first.load(Ordering::SeqCst), 0);
             assert_eq!(second.load(Ordering::SeqCst), 2);
             assert_eq!(downstream.load(Ordering::SeqCst), 1);
@@ -437,16 +420,14 @@ fn graph_node_retry_inherits_successes_without_recounting_their_usage() {
         let compiled = workflow(first.clone(), second.clone(), downstream.clone());
         let mut runtime = Runtime::new(905, compiled)
             .unwrap()
-            .with_checkpoint(checkpoint.clone());
-        let ids = Arc::new(AtomicI64::new(5000));
-        run_workflow(
-            &mut runtime,
-            Messages::default(),
-            Arc::new(move || ids.fetch_add(1, Ordering::SeqCst)),
-            Cancellation::new(),
-        )
-        .await
-        .unwrap();
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn({
+                let ids = Arc::new(AtomicI64::new(5000));
+                move || ids.fetch_add(1, Ordering::SeqCst)
+            });
+        run_workflow(&mut runtime, Messages::default(), Cancellation::new())
+            .await
+            .unwrap();
         assert_eq!(
             first.load(Ordering::SeqCst),
             1,
@@ -490,16 +471,12 @@ fn graph_node_retry_inherits_successes_without_recounting_their_usage() {
             workflow(first.clone(), second.clone(), downstream.clone()),
             saved.clone(),
         )
-        .unwrap();
+        .unwrap()
+        .with_id_fn(|| panic!("terminal graph restore must not allocate an id"));
         for _ in 0..2 {
-            run_workflow(
-                &mut restored,
-                Messages::default(),
-                Arc::new(|| panic!("terminal graph restore must not allocate an id")),
-                Cancellation::new(),
-            )
-            .await
-            .unwrap();
+            run_workflow(&mut restored, Messages::default(), Cancellation::new())
+                .await
+                .unwrap();
             assert_eq!(restored.snapshot().unwrap(), saved);
         }
         assert_eq!(first.load(Ordering::SeqCst), 1);
