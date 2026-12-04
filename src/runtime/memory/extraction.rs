@@ -61,7 +61,7 @@ impl Configured {
 
 // Durable extraction progress is private Runtime memory lifecycle state.
 use crate::cancellation::cancellable;
-use crate::components::memory::{self, Memory as LongMemory, Request};
+use crate::components::memory::{self, Request, long::Store as LongMemory};
 use crate::components::message::Role;
 use crate::runtime::observation::observe_usage;
 use crate::runtime::trace::fastrace::Root;

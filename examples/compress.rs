@@ -8,10 +8,10 @@ use halo::agent::{Cancellation, Error, Message, Messages};
 use halo::{
     agent::compression::Compressor as _,
     agent::core,
+    agent::core::provider::openai::OpenAI,
     agent::message::Role,
     agent::model::{chat, content::part::Part},
     agent::prompt,
-    agent::provider::openai::OpenAI,
 };
 use serde_json::{Map, json};
 

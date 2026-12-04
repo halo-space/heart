@@ -6,13 +6,13 @@
 
 use futures_util::StreamExt;
 use halo::agent::Error;
-use halo::agent::event::Event;
-use halo::agent::message::{Message, Messages, Role};
-use halo::agent::model::{chat, chat::ResponseFormat, content::part::Part};
-use halo::agent::provider::{
+use halo::agent::core::provider::{
     deepseek::DeepSeek,
     vllm::{Config as VllmConfig, Vllm},
 };
+use halo::agent::event::Event;
+use halo::agent::message::{Message, Messages, Role};
+use halo::agent::model::{chat, chat::ResponseFormat, content::part::Part};
 use serde_json::{Map, Value, json};
 
 fn text(role: Role, value: &str) -> Message {

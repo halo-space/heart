@@ -1,4 +1,4 @@
-use super::*;
+use super::{LongMemory as Memory, *};
 use futures_executor::block_on;
 use serde_json::json;
 

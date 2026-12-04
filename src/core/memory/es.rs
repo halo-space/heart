@@ -54,7 +54,7 @@ impl Memory {
     }
 }
 
-impl crate::components::memory::Memory for Memory {
+impl crate::components::memory::long::Store for Memory {
     async fn write(&self, request: Request, cancellation: &Cancellation) -> Result<Item, Error> {
         check(cancellation)?;
         validate_request(&request, self.vector_dimension)?;

@@ -2,11 +2,11 @@
 use futures_util::StreamExt;
 use halo::agent::{Cancellation, Error, Message, Messages};
 use halo::{
+    agent::core::provider::vllm::{Config, Vllm, chat::Chat as VllmChat},
     agent::message::Role,
     agent::model::chat,
     agent::model::content::part::Part,
     agent::node::{Node, Signal},
-    agent::provider::vllm::{Config, Vllm, chat::Chat as VllmChat},
     agent::tool::{Call, Evaluation, Tool, ToolDefinition},
     agent::workflow::{
         Builder, CompiledWorkflow, Runtime,

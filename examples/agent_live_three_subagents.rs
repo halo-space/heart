@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use futures_util::StreamExt;
 use halo::agent::{self, Agent, Cancellation, Error, Input, Payload, SubAgent};
 use halo::agent::{
+    core::provider::vllm::{Vllm, chat::Chat as VllmChat},
     event::Event,
     model::chat,
-    provider::vllm::{Vllm, chat::Chat as VllmChat},
     trace::fastrace::{Config as TraceConfig, ConsoleReporter, flush, set_reporter},
 };
 use serde_json::json;

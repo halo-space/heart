@@ -4,9 +4,9 @@
 //! middleware changes the model request and annotates the final message; the
 //! model response itself is produced by the configured remote provider.
 use futures_util::StreamExt;
+use halo::agent::core::provider::deepseek::DeepSeek;
 use halo::agent::middleware::Middleware;
 use halo::agent::model::chat;
-use halo::agent::provider::deepseek::DeepSeek;
 use halo::agent::{self, Agent, Cancellation, Error, Input, Payload};
 use serde_json::{Value, json};
 

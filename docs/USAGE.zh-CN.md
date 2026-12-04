@@ -30,6 +30,11 @@ use halo::agent::{self, Agent, Cancellation, Error, Input, Payload};
 
 不要从 `halo::core::agent` 或内部 `runtime` 路径接入 Agent。`core` 是实现层，`runtime` 是执行层；应用通过 `halo::agent::chat()`、`halo::agent::react()` 和 `halo::agent::workflow` 使用它们。
 
+公共契约和配置使用 `halo::agent::*`。具体实现统一使用
+`halo::agent::core::*`，例如模型 Provider 使用
+`halo::agent::core::provider::deepseek::DeepSeek`。不再提供重复的
+`halo::agent::provider` 入口。
+
 ### 0.2 添加依赖
 
 ```toml
@@ -74,7 +79,7 @@ use futures_util::StreamExt;
 use halo::agent::{self, Agent, Cancellation, Error, Input, Payload};
 use halo::agent::event::Event;
 use halo::agent::model::chat;
-use halo::agent::provider::deepseek::DeepSeek;
+use halo::agent::core::provider::deepseek::DeepSeek;
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     let provider = DeepSeek::builder()
@@ -565,7 +570,7 @@ A2A、AG-UI、JSON-RPC、SSE 和 Webhook 是协议/传输层适配，不改变 R
 Provider 初始化客户端，`.chat(chat::Config)` 绑定模型；每次调用使用 `chat::Request`。
 
 ```rust
-let provider = halo::agent::provider::vllm::Vllm::builder()
+let provider = halo::agent::core::provider::vllm::Vllm::builder()
     .base_url(std::env::var("HEART_VLLM_BASE_URL")?)
     .api_key(std::env::var("HEART_VLLM_API_KEY")?)
     .build()?;
@@ -582,7 +587,7 @@ OpenAI-compatible Provider 还提供首批多模态入口，支持图片输入�
 
 ```rust
 use halo::agent::model::multimodal::{self, Multimodal as _};
-use halo::agent::provider::openai::OpenAI;
+use halo::agent::core::provider::openai::OpenAI;
 
 let provider = OpenAI::builder()
     .base_url(std::env::var("HEART_MULTIMODAL_BASE_URL")?)
@@ -686,15 +691,30 @@ let messages = template.format(&variables)?;
 
 ### 13.5 Memory 和 Compression
 
-短期 Memory 由一个后端负责 Session/Chat；长期 Memory 使用统一 `memory::Request/Item`，支持 `summary`、`fact`、`preference`。Agent 通过 `memory::Config::new(short, long)` 组合：
+Memory 只有一个配置入口。一个后端可以同时提供短期 Session/Chat 和长期 Memory，也可以把短期、长期分别接到不同后端。长期 Memory 使用统一 `memory::Request/Item`，支持 `summary`、`fact`、`preference`。使用同一个后端时：
 
 ```rust
-let memory = halo::agent::memory::Config::new(short_store, long_store)
+let memory = halo::agent::memory::Config::new(
+    halo::agent::core::memory::Memory::new(),
+)
+.with_scopes(["user", "agent"]);
+```
+
+需要短期 Redis、长期 Elasticsearch 等组合时，仍然只配置一次并传给 `.memory(...)`：
+
+```rust
+let memory = halo::agent::memory::Config::separate(short_store, long_store)
     .with_scopes(["user", "agent"])
     .with_compression(compressor)
     .with_extractor(extractor)
     .with_id_fn(next_id);
 ```
+
+`short_store` 必须实现 `memory::short::Store`，`long_store` 必须实现
+`memory::long::Store`。这里的“召回”指按关键词、向量或两者组合从长期 Memory 检索记录。
+长期后端是否支持向量或混合召回由后端自身决定，不支持时返回
+`UNSUPPORTED`。`model::embed::Embed` 仍是独立组件，负责生成向量，Runtime 只把生成的向量写入
+长期 Memory。
 
 没有 `with_compression` 就不启用自动压缩；压缩是用户触发请求时检查并后台执行，不阻塞当前主流程。压缩阈值使用摘要覆盖范围之后的 Chat Usage 累加；新摘要只保留当前一份，并记录用于展示的 Usage。
 

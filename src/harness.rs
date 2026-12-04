@@ -115,10 +115,9 @@ impl<M> Builder<M> {
         self
     }
 
-    pub fn memory<S, L>(mut self, config: crate::runtime::memory::Config<S, L>) -> Self
+    pub fn memory<N>(mut self, config: crate::runtime::memory::Config<N>) -> Self
     where
-        S: crate::memory::short::Store + 'static,
-        L: crate::memory::Memory + 'static,
+        N: crate::memory::Memory + 'static,
     {
         self.inner = self.inner.memory(config);
         self

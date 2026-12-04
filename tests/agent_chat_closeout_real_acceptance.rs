@@ -7,6 +7,7 @@ use halo::{
     agent::core,
     agent::{
         self, Agent, Input, Payload,
+        core::provider::deepseek::DeepSeek,
         event::Event,
         memory::{
             self,
@@ -14,7 +15,6 @@ use halo::{
         },
         message::Role,
         model::chat::Config as ChatConfig,
-        provider::deepseek::DeepSeek,
     },
 };
 use serde_json::{Map, json};
@@ -23,12 +23,12 @@ use session::Store as _;
 #[tokio::test]
 #[ignore = "requires DEEPSEEK_API_KEY and sends a live model request"]
 async fn real_provider_complete_and_usage_are_saved_at_chat_closeout() {
-    let memory = memory::Config::new(
+    let memory = memory::Config::separate(
         core::memory::short::Pair::new(
             core::memory::short::session::Memory::new(),
             core::memory::short::chat::Memory::new(),
         ),
-        core::memory::Memory::new(),
+        core::memory::long::Memory::new(),
     );
     memory
         .session()

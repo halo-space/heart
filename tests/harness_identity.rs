@@ -1,6 +1,6 @@
 //! Harness identity validation before a configured Goal can reach a model.
 
-use halo::agent::{Agent, Cancellation, Input, Payload, model::chat, provider::vllm::Vllm};
+use halo::agent::{Agent, Cancellation, Input, Payload, core::provider::vllm::Vllm, model::chat};
 use halo::harness;
 use serde_json::Map;
 

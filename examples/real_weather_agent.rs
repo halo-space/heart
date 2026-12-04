@@ -9,7 +9,9 @@ use std::sync::LazyLock;
 use futures_util::StreamExt;
 use halo::agent::tool::{Call, Tool, ToolDefinition};
 use halo::agent::{self, Agent, Cancellation, Error, Input, Payload};
-use halo::agent::{event::Event, message::Message, model::chat, provider::deepseek::DeepSeek};
+use halo::agent::{
+    core::provider::deepseek::DeepSeek, event::Event, message::Message, model::chat,
+};
 use reqwest::Client;
 use reqwest::Url;
 use serde::Deserialize;

@@ -12,7 +12,7 @@ use elasticsearch::{
 use futures_util::StreamExt;
 use halo::{
     agent::{self, Agent, Cancellation, Error, Input, Payload},
-    agent::{core, memory, model::chat, provider::deepseek::DeepSeek},
+    agent::{core, core::provider::deepseek::DeepSeek, memory, model::chat},
 };
 use serde_json::{Map, Value, json};
 
@@ -125,7 +125,7 @@ async fn worker() -> Result<(), Error> {
         },
     )?
     .with_size(1);
-    let memory = memory::Config::new(short, long).with_compression(compressor);
+    let memory = memory::Config::separate(short, long).with_compression(compressor);
     let agent = agent::chat().model(model).memory(memory.clone()).build()?;
     let input = Input {
         metadata: Map::from_iter([

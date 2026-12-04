@@ -3,15 +3,16 @@ use futures_util::StreamExt;
 use halo::agent::{Cancellation, Error, Message};
 use halo::{
     agent::core,
+    agent::core::provider::deepseek::DeepSeek,
     agent::memory::{
-        self, Memory,
+        self,
         short::{self, chat, session},
     },
     agent::message::Role,
     agent::model::content::part::Part,
-    agent::provider::deepseek::DeepSeek,
     agent::{self, Agent, Input, Payload},
 };
+use memory::long::Store as _;
 use serde_json::{Map, json};
 
 use chat::Store as _;
@@ -20,11 +21,8 @@ use session::Store as _;
 #[tokio::main]
 async fn main() -> Result<(), Error> {
     dotenvy::dotenv().ok();
-    // Each backend initializes its own internal storage. The composition step
-    // only combines the already-created short and long capabilities.
-    let short = core::memory::short::Memory::new();
-    let long = core::memory::Memory::new();
-    let memory = memory::Config::new(short, long).with_scopes(["user", "agent"]);
+    // One backend can provide both short and long memory.
+    let memory = memory::Config::new(core::memory::Memory::new()).with_scopes(["user", "agent"]);
     let cancellation = Cancellation::new();
     memory
         .session()

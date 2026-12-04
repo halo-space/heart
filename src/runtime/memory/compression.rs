@@ -89,10 +89,7 @@ impl Configured {
 // lifecycle. It is intentionally private and is triggered by a request.
 use super::{extraction, progress};
 use crate::components::memory::short::session::Store as _;
-use crate::components::memory::{
-    Memory as LongMemory,
-    short::{self, session},
-};
+use crate::components::memory::{Memory as MemoryContract, short::session};
 use crate::runtime::middlewares::Middlewares;
 use crate::runtime::observation::observe_usage;
 use crate::runtime::trace::fastrace::Root;
@@ -108,8 +105,8 @@ pub(super) use messages::MAX_TOOL_RESULT_CHARS;
 pub(super) use messages::{safe_messages, summary, truncate_tool_results};
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn start<S, L>(
-    config: Arc<crate::runtime::memory::Config<S, L>>,
+pub(super) fn start<M>(
+    config: Arc<crate::runtime::memory::Config<M>>,
     snapshot: session::Session,
     input: Vec<Message>,
     endpoints: Option<(i64, i64)>,
@@ -117,8 +114,7 @@ pub(super) fn start<S, L>(
     hooks: Middlewares,
     extraction: extraction::Work,
 ) where
-    S: short::Store + 'static,
-    L: LongMemory + 'static,
+    M: MemoryContract + 'static,
 {
     let Some(component) = config.compression.clone() else {
         return;
@@ -133,7 +129,7 @@ pub(super) fn start<S, L>(
     }
     // Actual shared backend identity, not agent name or a second namespace.
     // Hold its Arc for the entire claim lifetime to prevent pointer reuse.
-    let key = (Arc::as_ptr(&config.short) as usize, snapshot.id);
+    let key = (Arc::as_ptr(&config.backend) as usize, snapshot.id);
     let Some(claim) = Claim::take(key) else {
         return;
     };
@@ -146,17 +142,13 @@ pub(super) fn start<S, L>(
             // Independent of cancellation of the foreground Chat. Backend
             // timeouts remain the backend's responsibility.
             let cancellation = Cancellation::new();
-            let current = config
-                .short
-                .session()
-                .read(snapshot.id, &cancellation)
-                .await?;
+            let current = config.session().read(snapshot.id, &cancellation).await?;
             if current != snapshot {
                 // Another writer already advanced the snapshot. Only a
                 // subsequent request may start work from the latest state.
                 return Ok(());
             }
-            let mut journal = progress::Journal::new(config.short.clone(), current);
+            let mut journal = progress::Journal::new(config.clone(), current);
             let state = match progress::read(&journal.current)? {
                 Some(state) => state,
                 None if compress => {
@@ -246,7 +238,7 @@ pub(super) fn start<S, L>(
                     &mut job,
                     &mut journal,
                     extractor,
-                    config.long.as_ref(),
+                    config.long(),
                     config.vectorizer(),
                     config.id_fn.ok_or_else(|| {
                         Error::new(

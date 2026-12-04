@@ -10,6 +10,7 @@ use halo::agent::{Cancellation, Error, Message, Messages};
 use halo::{
     agent::checkpoint::Checkpoint,
     agent::core,
+    agent::core::provider::vllm::{self, Vllm},
     agent::event::Event,
     agent::memory::{
         self,
@@ -18,7 +19,6 @@ use halo::{
     agent::message::Role,
     agent::middleware::Middleware,
     agent::model::chat::{self as model_chat, Chat, Request},
-    agent::provider::vllm::{self, Vllm},
     agent::workflow::{
         Builder, CompiledWorkflow, Runtime,
         graph::{END, START},
@@ -188,20 +188,16 @@ impl session::Store for Sessions {
         self.inner.delete(id, c).await
     }
 }
-type Memory = memory::Config<
-    core::memory::short::Pair<Sessions, core::memory::short::chat::Memory>,
-    core::memory::Memory,
->;
-async fn memory(gate: Gate) -> Memory {
-    let memory = Memory::new(
+async fn memory(gate: Gate) -> memory::Config<impl memory::Memory + use<>> {
+    let memory = memory::Config::separate(
         core::memory::short::Pair::new(
             Sessions {
                 inner: Default::default(),
                 gate,
             },
-            Default::default(),
+            core::memory::short::chat::Memory::new(),
         ),
-        Default::default(),
+        core::memory::long::Memory::new(),
     );
     memory
         .session()
@@ -237,14 +233,17 @@ fn input() -> Input {
         }],
     }
 }
-async fn run(
+async fn run<M>(
     react: bool,
     gate: Gate,
     model: Model,
-    memory: Memory,
+    memory: memory::Config<M>,
     checkpoint: Arc<core::checkpoint::Memory>,
     input: Input,
-) -> Result<Vec<Result<Event, Error>>, Error> {
+) -> Result<Vec<Result<Event, Error>>, Error>
+where
+    M: memory::Memory + 'static,
+{
     // Rebuild the Agent each time: continuation must come from its snapshot.
     if react {
         let agent = agent::react()

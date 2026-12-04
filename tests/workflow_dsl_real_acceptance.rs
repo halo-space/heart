@@ -5,7 +5,7 @@
 //! same public Agent input/output contract.
 
 use futures_util::StreamExt;
-use halo::agent::provider::deepseek::DeepSeek;
+use halo::agent::core::provider::deepseek::DeepSeek;
 use halo::agent::workflow::{Builder, Runtime, dsl::parse};
 use halo::agent::{self, Cancellation, Message, Messages, event::Event, model::chat};
 use serde_json::{Value, json};

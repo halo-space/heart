@@ -5,12 +5,12 @@
 //! - `GEMINI_TEST_IMAGE_URL` or `GEMINI_TEST_IMAGE_DATA_URL` for the multimodal request
 
 use futures_util::StreamExt;
+use halo::agent::core::provider::gemini::Gemini;
 use halo::agent::model::{
     content::part::Part,
     multimodal::{self, Multimodal},
     tts::{self, Tts},
 };
-use halo::agent::provider::gemini::Gemini;
 use halo::agent::{Error, Message, Messages, event::Event, message::Role};
 use serde_json::{Map, json};
 

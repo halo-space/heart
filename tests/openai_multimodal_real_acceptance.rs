@@ -4,13 +4,13 @@
 //! protocol fixture is used.
 
 use futures_util::StreamExt;
+use halo::agent::core::provider::openai::OpenAI;
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Role};
 use halo::agent::model::{
     content::part::Part,
     multimodal::{self, Multimodal as _},
 };
-use halo::agent::provider::openai::OpenAI;
 use halo::agent::{Error, Messages};
 use serde_json::{Map, json};
 

@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use halo::agent::{
     self, Agent, Cancellation, Error, Message,
+    core::provider::deepseek::DeepSeek,
     message::Role,
     middleware::Middleware,
     model::chat,
-    provider::deepseek::DeepSeek,
     server::{a2a::Service, axum::router},
     tool::{Call, Tool, ToolDefinition},
 };

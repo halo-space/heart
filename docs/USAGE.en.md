@@ -26,6 +26,11 @@ Use `halo::agent` for Agent and Workflow APIs. Harness is exposed through the se
 use halo::agent::{self, Agent, Cancellation, Error, Input, Payload};
 ```
 
+Use `halo::agent::*` for public contracts and configuration. Use
+`halo::agent::core::*` for concrete implementations, such as
+`halo::agent::core::provider::deepseek::DeepSeek`. The duplicate
+`halo::agent::provider` entry is not exposed.
+
 Do not depend on internal `core::agent` or `runtime` paths for ordinary application code. Cargo setup:
 
 ```toml
@@ -38,7 +43,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 The smallest real Chat Agent is:
 
 ```rust
-let provider = halo::agent::provider::deepseek::DeepSeek::builder()
+let provider = halo::agent::core::provider::deepseek::DeepSeek::builder()
     .base_url(std::env::var("DEEPSEEK_BASE_URL").unwrap_or_else(|_| "https://api.deepseek.com".into()))
     .api_key(std::env::var("DEEPSEEK_API_KEY")?)
     .build()?;
@@ -377,7 +382,7 @@ The current Alpha does not promise a complete OCR/layout parser suite, provider 
 Provider initialization and model binding are separate:
 
 ```rust
-let provider = halo::agent::provider::vllm::Vllm::builder()
+let provider = halo::agent::core::provider::vllm::Vllm::builder()
     .base_url(std::env::var("HEART_VLLM_BASE_URL")?)
     .api_key(std::env::var("HEART_VLLM_API_KEY")?)
     .build()?;
@@ -401,7 +406,7 @@ OpenAI-compatible providers also expose the first multimodal scope, with image i
 
 ```rust,no_run
 use halo::agent::model::multimodal::{self, Multimodal as _};
-use halo::agent::provider::openai::OpenAI;
+use halo::agent::core::provider::openai::OpenAI;
 
 let provider = OpenAI::builder()
     .base_url(std::env::var("HEART_MULTIMODAL_BASE_URL")?)
@@ -460,7 +465,26 @@ The macro derives `ToolDefinition.parameters` from the function arguments, uses 
 
 Workspace selects local or server data sources. Local uses local files; server uses the configured database/remote store. Skills can be discovered by the Workspace loader; MCP connections and discovery should complete before Agent construction.
 
-Prompt templates render messages and named history variables. Memory uses `memory::Config::new(short, long)`, optional scopes, compression, extraction, and an application ID function. Checkpoint, Sandbox, Document, Search, Embed, Permission, and Middleware are all independent contracts with optional concrete Core implementations. See [`component_contracts.rs`](../examples/component_contracts.rs).
+Prompt templates render messages and named history variables. Memory has one configuration entry. A single backend can provide both short Session/Chat and long memory, or short and long can use different backends. For one backend:
+
+```rust
+let memory = halo::agent::memory::Config::new(
+    halo::agent::core::memory::Memory::new(),
+)
+.with_scopes(["user", "agent"]);
+```
+
+For a Redis short-memory backend and an Elasticsearch long-memory backend, compose them once and pass the result to `.memory(...)`:
+
+```rust
+let memory = halo::agent::memory::Config::separate(short_store, long_store)
+    .with_scopes(["user", "agent"])
+    .with_compression(compressor)
+    .with_extractor(extractor)
+    .with_id_fn(next_id);
+```
+
+`short_store` implements `memory::short::Store` and `long_store` implements `memory::long::Store`. Recall means retrieving long-memory records by keyword, vector, or a combination of both. Vector and hybrid recall are capabilities of the long backend. A backend that does not provide them returns `UNSUPPORTED`. `model::embed::Embed` remains an independent component that creates vectors before the runtime writes them to long memory. Checkpoint, Sandbox, Document, Search, Embed, Permission, and Middleware are all independent contracts with optional concrete Core implementations. See [`component_contracts.rs`](../examples/component_contracts.rs).
 
 `core::sandbox::Local` executes explicit argv commands on the host. It inherits the
 application environment, working directory, permissions, and external side effects;

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use halo::agent::model::chat;
 use halo::agent::{self, Agent, Cancellation, Error};
-use halo::agent::{channels::feishu, provider::deepseek::DeepSeek};
+use halo::agent::{channels::feishu, core::provider::deepseek::DeepSeek};
 use serde_json::json;
 
 #[tokio::main]

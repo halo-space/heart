@@ -8,8 +8,7 @@ use serde_json::Value;
 
 use crate::components::memory::short::session::Store as _;
 use crate::{
-    Cancellation, Error,
-    memory::short::{self, session},
+    Cancellation, Error, components::memory::Memory as MemoryContract, memory::short::session,
     model::token::Usage,
 };
 
@@ -99,14 +98,17 @@ pub(super) fn encode(value: &mut session::Session, state: Option<&State>) -> Res
     Ok(())
 }
 
-pub(super) struct Journal<S> {
-    store: Arc<S>,
+pub(super) struct Journal<M> {
+    config: Arc<crate::runtime::memory::Config<M>>,
     pub(super) current: session::Session,
 }
 
-impl<S: short::Store> Journal<S> {
-    pub(super) fn new(store: Arc<S>, current: session::Session) -> Self {
-        Self { store, current }
+impl<M: MemoryContract> Journal<M> {
+    pub(super) fn new(
+        config: Arc<crate::runtime::memory::Config<M>>,
+        current: session::Session,
+    ) -> Self {
+        Self { config, current }
     }
     pub(super) async fn update(
         &mut self,
@@ -114,7 +116,7 @@ impl<S: short::Store> Journal<S> {
         cancellation: &Cancellation,
     ) -> Result<(), Error> {
         let committed = self
-            .store
+            .config
             .session()
             .update(value.clone(), cancellation)
             .await?;
@@ -142,7 +144,7 @@ impl<S: short::Store> Journal<S> {
     }
 }
 
-impl<S: short::Store> extraction::Progress for Journal<S> {
+impl<M: MemoryContract> extraction::Progress for Journal<M> {
     async fn save(&mut self, job: &Job, cancellation: &Cancellation) -> Result<(), Error> {
         Journal::save(
             self,

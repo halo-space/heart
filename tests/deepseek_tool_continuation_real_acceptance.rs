@@ -8,10 +8,10 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
+use halo::agent::core::provider::deepseek::DeepSeek;
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Messages, Role};
 use halo::agent::model::{chat, chat::ToolChoice, content::part::Part};
-use halo::agent::provider::deepseek::DeepSeek;
 use halo::agent::{Error, tool::ToolDefinition};
 use serde_json::{Map, Value, json};
 

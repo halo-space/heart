@@ -1,8 +1,8 @@
 //! Live OpenAI Embeddings API acceptance; no canned vector responses.
 
 use halo::agent::{
+    core::provider::openai::OpenAI,
     model::embed::{self, Embed as _},
-    provider::openai::OpenAI,
 };
 
 #[tokio::test]

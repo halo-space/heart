@@ -3,13 +3,13 @@
 
 use futures_util::StreamExt;
 use halo::agent::{
+    core::provider::vllm::{Config, Vllm},
     event::Event,
     message::{Message, Messages, Role},
     model::{
         chat::{self, Chat as _},
         content::part::Part,
     },
-    provider::vllm::{Config, Vllm},
 };
 use serde_json::json;
 

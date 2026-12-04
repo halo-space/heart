@@ -13,8 +13,8 @@ use futures_util::StreamExt;
 use halo::{
     agent::core::workspace::Local,
     agent::{
-        Agent, Cancellation, Error, Input, Payload, event::Event, middleware::Middleware,
-        model::chat, provider::deepseek::DeepSeek,
+        Agent, Cancellation, Error, Input, Payload, core::provider::deepseek::DeepSeek,
+        event::Event, middleware::Middleware, model::chat,
     },
     harness,
 };

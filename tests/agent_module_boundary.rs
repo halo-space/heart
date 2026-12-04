@@ -1,7 +1,7 @@
 use halo::agent::{self, Agent, Cancellation, Input};
 
-fn configured_chat() -> halo::agent::provider::vllm::chat::Chat {
-    let provider = halo::agent::provider::vllm::Vllm::builder()
+fn configured_chat() -> halo::agent::core::provider::vllm::chat::Chat {
+    let provider = halo::agent::core::provider::vllm::Vllm::builder()
         .api_key("compile-only")
         .build()
         .unwrap();
@@ -69,6 +69,6 @@ fn workflow_public_entry_uses_agent_namespace() {
 }
 
 #[test]
-fn provider_public_entry_uses_agent_namespace() {
-    let _ = halo::agent::provider::vllm::Config::default();
+fn provider_implementation_uses_core_namespace() {
+    let _ = halo::agent::core::provider::vllm::Config::default();
 }

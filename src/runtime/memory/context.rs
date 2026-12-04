@@ -12,7 +12,8 @@ use crate::cancellation::cancellable;
 use crate::components::agent::{Input, Payload};
 use crate::components::memory::short::{chat::Store as _, session::Store as _};
 use crate::components::memory::{
-    self, Memory as LongMemory,
+    self,
+    long::Store as LongMemory,
     short::{self, chat, session},
 };
 use crate::components::message::Role;
@@ -23,15 +24,14 @@ use crate::{Cancellation, Error, Message, Messages};
 use super::store::Identity;
 use super::{Config, compression, extraction};
 
-pub(super) async fn load<S, L>(
-    config: Arc<Config<S, L>>,
+pub(super) async fn load<M>(
+    config: Arc<Config<M>>,
     metadata: Map<String, Value>,
     hooks: Middlewares,
     cancellation: &Cancellation,
 ) -> Result<Vec<Message>, Error>
 where
-    S: short::Store + 'static,
-    L: LongMemory + 'static,
+    M: crate::components::memory::Memory + 'static,
 {
     let identity = Identity::parse(&metadata)?;
     let session = cancellable(
@@ -141,7 +141,7 @@ where
         ] {
             let item = cancellable(
                 config
-                    .long
+                    .long()
                     .get(identity.user_id, agent_id, None, kind.clone(), cancellation),
                 cancellation,
             )
@@ -183,13 +183,12 @@ where
     Ok(messages)
 }
 
-pub(crate) fn compression_window<S, L>(
-    config: &Config<S, L>,
+pub(crate) fn compression_window<M>(
+    config: &Config<M>,
     mut pairs: Vec<(i64, Message, Message, u64)>,
 ) -> Vec<(i64, Message, Message, u64)>
 where
-    S: short::Store,
-    L: LongMemory,
+    M: crate::components::memory::Memory,
 {
     let retain = config.compression_retain().filter(|value| *value > 0);
     let limit = config.compression_limit().filter(|value| *value > 0);

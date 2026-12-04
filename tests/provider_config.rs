@@ -1,4 +1,4 @@
-use halo::agent::provider::openai::{self, OpenAI};
+use halo::agent::core::provider::openai::{self, OpenAI};
 
 #[test]
 fn provider_configuration_rejects_unsafe_urls_and_redacts_credentials() {

@@ -3,9 +3,9 @@
 //! The model, tool selection and permission path are live. Provider settings
 //! are loaded from the ignored `.env` file.
 use futures_util::StreamExt;
+use halo::agent::core::provider::deepseek::DeepSeek;
 use halo::agent::model::chat;
 use halo::agent::permission::{Behavior, Decision, Request as PermissionRequest};
-use halo::agent::provider::deepseek::DeepSeek;
 use halo::agent::tool::{Call, Tool, ToolDefinition};
 use halo::agent::{self, Agent, Cancellation, Error, Input, Message, Payload};
 use serde_json::json;

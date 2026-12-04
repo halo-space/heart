@@ -222,7 +222,7 @@ async fn bound_file_tools_share_one_backend_and_preserve_direct_errors() {
 
 #[test]
 fn conflicting_workspace_tool_names_are_rejected_before_model_execution() {
-    let provider = halo::agent::provider::deepseek::DeepSeek::builder()
+    let provider = halo::agent::core::provider::deepseek::DeepSeek::builder()
         .api_key("unused-in-construction-only")
         .build()
         .unwrap();
@@ -405,7 +405,7 @@ async fn definition_only_server_keeps_tool_validation_cancellation_and_results()
 fn automatically_bound_operations_still_reject_custom_name_collisions() {
     for name in ["workspace_delete", "workspace_exec_shell"] {
         let directory = Directory::new();
-        let provider = halo::agent::provider::deepseek::DeepSeek::builder()
+        let provider = halo::agent::core::provider::deepseek::DeepSeek::builder()
             .api_key("unused-in-construction-only")
             .build()
             .unwrap();

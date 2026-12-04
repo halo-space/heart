@@ -4,13 +4,13 @@
 use futures_util::StreamExt;
 use halo::agent::{
     self, Agent, Cancellation, Error, Input, Message, Payload,
+    core::provider::deepseek::DeepSeek,
+    core::provider::vllm::{Config, Vllm},
     event::Event,
     mcp::Definition,
     middleware::Middleware,
     model::chat,
     permission::{Behavior, Decision, Request as PermissionRequest},
-    provider::deepseek::DeepSeek,
-    provider::vllm::{Config, Vllm},
     tool::{Call, Evaluation, Tool, ToolDefinition},
 };
 use serde_json::{Value, json};

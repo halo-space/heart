@@ -19,8 +19,8 @@ use halo::{
 };
 use serde_json::{Value, json};
 
-fn configured_chat() -> halo::agent::provider::vllm::chat::Chat {
-    let provider = halo::agent::provider::vllm::Vllm::builder()
+fn configured_chat() -> halo::agent::core::provider::vllm::chat::Chat {
+    let provider = halo::agent::core::provider::vllm::Vllm::builder()
         .api_key("compile-only")
         .build()
         .expect("construct Provider without dispatching a request");

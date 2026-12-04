@@ -5,8 +5,8 @@ use tokio::sync::RwLock;
 use serde_json::Value;
 
 use crate::components::memory::{
-    Error, Filter, HybridRequest, Item, KeywordRequest, Memory as MemoryStore, Request, Type,
-    VectorRequest,
+    Error, Filter, HybridRequest, Item, KeywordRequest, Request, Type, VectorRequest,
+    long::Store as MemoryStore,
 };
 use crate::{Cancellation, cancellation::check};
 
@@ -22,6 +22,8 @@ use helpers::*;
 
 /// Long-term memory implementations grouped by backend.
 pub mod long {
+    pub use super::LongMemory as Memory;
+
     /// Elasticsearch implementation of the long-term Memory contract.
     pub mod es {
         use elasticsearch::Elasticsearch;
@@ -31,7 +33,7 @@ pub mod long {
         pub fn new(
             client: Elasticsearch,
             index: impl Into<String>,
-        ) -> Result<impl crate::components::memory::Memory, crate::Error> {
+        ) -> Result<impl crate::components::memory::long::Store, crate::Error> {
             super::super::es::Memory::new(client, index)
         }
 
@@ -40,7 +42,7 @@ pub mod long {
             client: Elasticsearch,
             index: impl Into<String>,
             dimension: usize,
-        ) -> Result<impl crate::components::memory::Memory, crate::Error> {
+        ) -> Result<impl crate::components::memory::long::Store, crate::Error> {
             super::super::es::Memory::with_vector_dimension(client, index, dimension)
         }
     }
@@ -54,18 +56,19 @@ struct Stored {
 
 /// Zero-configuration in-memory implementation. It has no vector capability
 /// unless a fixed dimension is explicitly selected at construction time.
-pub struct Memory {
+#[doc(hidden)]
+pub struct LongMemory {
     records: RwLock<BTreeMap<i64, Stored>>,
     vector_dimension: Option<usize>,
 }
 
-impl Default for Memory {
+impl Default for LongMemory {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Memory {
+impl LongMemory {
     pub fn new() -> Self {
         Self {
             records: RwLock::new(BTreeMap::new()),
@@ -233,7 +236,49 @@ impl Memory {
     }
 }
 
-impl MemoryStore for Memory {
+/// Unified in-memory backend. It owns the short conversation records and the
+/// long-memory records so applications can configure Memory with one value.
+pub struct Memory {
+    short: short::Memory,
+    long: LongMemory,
+}
+
+impl Memory {
+    pub fn new() -> Self {
+        Self {
+            short: short::Memory::new(),
+            long: LongMemory::new(),
+        }
+    }
+
+    pub fn with_vector_dimension(dimension: usize) -> Result<Self, Error> {
+        Ok(Self {
+            short: short::Memory::new(),
+            long: LongMemory::with_vector_dimension(dimension)?,
+        })
+    }
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::components::memory::Memory for Memory {
+    type Short = short::Memory;
+    type Long = LongMemory;
+
+    fn short(&self) -> &Self::Short {
+        &self.short
+    }
+
+    fn long(&self) -> &Self::Long {
+        &self.long
+    }
+}
+
+impl MemoryStore for LongMemory {
     async fn write(&self, request: Request, cancellation: &Cancellation) -> Result<Item, Error> {
         check(cancellation)?;
         self.validate_request(&request)?;
@@ -416,7 +461,7 @@ impl MemoryStore for Memory {
     }
 }
 
-impl Memory {
+impl LongMemory {
     async fn search_vector(
         &self,
         query: &[f32],

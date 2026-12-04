@@ -6,9 +6,9 @@
 
 use halo::agent::{
     Cancellation,
+    core::provider::{deepseek::DeepSeek, zhipu::Zhipu},
     document::{Document, raptor::Raptor},
     model::{self, chat},
-    provider::{deepseek::DeepSeek, zhipu::Zhipu},
 };
 use serde_json::Value;
 use std::collections::HashSet;

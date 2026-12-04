@@ -5,7 +5,7 @@
 
 use crate::Error;
 use crate::components::compression::Compressor;
-use crate::components::memory::{Memory as LongMemory, short};
+use crate::components::memory::{self, short, short::Store as _};
 use crate::components::model::embed::Embed;
 
 // Runtime memory lifecycle is split by responsibility.
@@ -29,9 +29,8 @@ pub(crate) use vectorize::Configured as Vectorizer;
 
 /// Shared composition of existing short and long memory components.
 /// This is configuration, not another storage contract or execution state.
-pub struct Config<S, L> {
-    pub short: std::sync::Arc<S>,
-    pub long: std::sync::Arc<L>,
+pub struct Config<M> {
+    pub(crate) backend: std::sync::Arc<M>,
     pub(crate) scopes: Vec<String>,
     pub(crate) compression: Option<compression::Configured>,
     pub(crate) extraction: Option<extraction::Configured>,
@@ -39,11 +38,10 @@ pub struct Config<S, L> {
     pub(crate) id_fn: Option<fn() -> i64>,
 }
 
-impl<S, L> Clone for Config<S, L> {
+impl<M> Clone for Config<M> {
     fn clone(&self) -> Self {
         Self {
-            short: self.short.clone(),
-            long: self.long.clone(),
+            backend: self.backend.clone(),
             scopes: self.scopes.clone(),
             compression: self.compression.clone(),
             extraction: self.extraction.clone(),
@@ -53,20 +51,14 @@ impl<S, L> Clone for Config<S, L> {
     }
 }
 
-impl<S, L> Config<S, L>
+impl<M> Config<M>
 where
-    S: short::Store,
-    L: LongMemory,
+    M: memory::Memory,
 {
-    /// Compose two already-initialized memory stores.
-    ///
-    /// The short backend owns its Session/Chat implementation and the long
-    /// backend owns its long-memory implementation. This constructor does not
-    /// create, split, or configure either backend.
-    pub fn new(short: S, long: L) -> Self {
+    /// Configure one backend that provides both short and long memory.
+    pub fn new(backend: M) -> Self {
         Self {
-            short: std::sync::Arc::new(short),
-            long: std::sync::Arc::new(long),
+            backend: std::sync::Arc::new(backend),
             scopes: Vec::new(),
             compression: None,
             extraction: None,
@@ -76,18 +68,27 @@ where
     }
 
     /// Access the Session store through the unified short-memory backend.
-    pub fn session(&self) -> &S::Session {
-        self.short.session()
+    pub fn short(&self) -> &M::Short {
+        self.backend.short()
+    }
+
+    pub fn session(&self) -> &<M::Short as short::Store>::Session {
+        self.short().session()
     }
 
     /// Access the Chat store through the unified short-memory backend.
-    pub fn chat(&self) -> &S::Chat {
-        self.short.chat()
+    pub fn chat(&self) -> &<M::Short as short::Store>::Chat {
+        self.short().chat()
     }
 
     /// Access the configured long-memory backend.
-    pub fn long(&self) -> &L {
-        self.long.as_ref()
+    pub fn long(&self) -> &M::Long {
+        self.backend.long()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn identity(&self) -> usize {
+        std::sync::Arc::as_ptr(&self.backend) as usize
     }
 
     /// Select long-memory recall levels only. Empty means short history only;
@@ -195,20 +196,56 @@ where
     /// A fixed value is not a valid configuration:
     /// ```compile_fail
     /// use halo::agent::{core::memory, memory::Config};
-    /// let config = Config::new(memory::short::Memory::new(), memory::Memory::new());
+    /// let config = Config::new(memory::Memory::new());
     /// config.with_id_fn(123_i64);
     /// ```
     /// Capturing closures are not function pointers:
     /// ```compile_fail
     /// use halo::agent::{core::memory, memory::Config};
     /// use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
-    /// let config = Config::new(memory::short::Memory::new(), memory::Memory::new());
+    /// let config = Config::new(memory::Memory::new());
     /// let counter = Arc::new(AtomicI64::new(1));
     /// config.with_id_fn(move || counter.fetch_add(1, Ordering::SeqCst));
     /// ```
     pub fn with_id_fn(mut self, id_fn: fn() -> i64) -> Self {
         self.id_fn = Some(id_fn);
         self
+    }
+}
+
+/// Internal composition for applications that use different short and long
+/// storage services. The concrete type stays behind `Config::separate`.
+struct Separate<S, L> {
+    short: S,
+    long: L,
+}
+
+impl<S, L> memory::Memory for Separate<S, L>
+where
+    S: short::Store,
+    L: memory::long::Store,
+{
+    type Short = S;
+    type Long = L;
+
+    fn short(&self) -> &Self::Short {
+        &self.short
+    }
+
+    fn long(&self) -> &Self::Long {
+        &self.long
+    }
+}
+
+impl Config<()> {
+    /// Configure independent short and long backends while keeping one
+    /// application-level `.memory(...)` entry point.
+    pub fn separate<S, L>(short: S, long: L) -> Config<impl memory::Memory<Short = S, Long = L>>
+    where
+        S: short::Store,
+        L: memory::long::Store,
+    {
+        Config::new(Separate { short, long })
     }
 }
 

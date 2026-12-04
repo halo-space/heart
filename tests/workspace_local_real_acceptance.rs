@@ -9,8 +9,8 @@ use futures_util::StreamExt;
 use halo::{
     agent::core::workspace::Local,
     agent::{
-        Agent, Cancellation, Input, Payload, event::Event, model::chat,
-        provider::deepseek::DeepSeek,
+        Agent, Cancellation, Input, Payload, core::provider::deepseek::DeepSeek, event::Event,
+        model::chat,
     },
     harness,
 };

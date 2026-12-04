@@ -5,7 +5,7 @@
 
 use futures_util::StreamExt;
 use halo::agent::{Agent, Cancellation, Error, Input, Message, Payload, event::Event, goal};
-use halo::agent::{message::Role, model::chat, provider::deepseek::DeepSeek};
+use halo::agent::{core::provider::deepseek::DeepSeek, message::Role, model::chat};
 use halo::agent::{
     permission::{Behavior, Decision, Request as PermissionRequest},
     tool::{Call, Tool, ToolDefinition},

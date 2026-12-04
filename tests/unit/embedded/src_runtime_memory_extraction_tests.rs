@@ -1,6 +1,6 @@
 use super::*;
-use crate::memory::Memory as MemoryStore;
-use crate::{Message, core::memory::Memory, model::content::part::Part};
+use crate::memory::long::Store as MemoryStore;
+use crate::{Message, core::memory::long::Memory, model::content::part::Part};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 

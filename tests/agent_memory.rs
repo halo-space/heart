@@ -8,9 +8,10 @@ use std::{
 use futures_util::StreamExt;
 use halo::agent::{Cancellation, Error, Message};
 use halo::{
+    agent::core::provider::vllm::{self, Vllm},
     agent::event::Event,
     agent::memory::{
-        self, Memory,
+        self,
         short::{self, chat, session},
     },
     agent::message::Role,
@@ -19,12 +20,12 @@ use halo::{
         content::part::Part,
         token::Usage,
     },
-    agent::provider::vllm::{self, Vllm},
     agent::tool::{Call, Tool, ToolDefinition},
     agent::{self, Agent, Input, Payload},
 };
 use serde_json::{Map, Value, json};
 
+use memory::long::Store as _;
 use session::Store as _;
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -136,7 +137,7 @@ struct Long {
     state: State,
     wrong: bool,
 }
-impl Memory for Long {
+impl memory::long::Store for Long {
     async fn write(&self, _: memory::Request, _: &Cancellation) -> Result<memory::Item, Error> {
         panic!("do not copy chats into long Memory")
     }
@@ -217,7 +218,6 @@ impl Memory for Long {
     }
 }
 
-type Config = memory::Config<agent::core::memory::short::Pair<Sessions, Chats>, Long>;
 fn session() -> session::Session {
     session::Session {
         id: 101,
@@ -232,8 +232,8 @@ fn session() -> session::Session {
         updated_time: 1,
     }
 }
-fn config(value: session::Session, state: &State) -> Config {
-    memory::Config::new(
+fn config(value: session::Session, state: &State) -> memory::Config<impl memory::Memory + use<>> {
+    memory::Config::separate(
         agent::core::memory::short::Pair::new(
             Sessions {
                 value,
@@ -803,11 +803,19 @@ fn wrong_long_scope_or_type_never_reaches_the_model() {
         .lock()
         .unwrap()
         .push(item(Some(99), memory::Type::Summary, "other agent secret"));
-    let mut configured = config(session(), &state);
-    configured.long = Arc::new(Long {
-        state: state.clone(),
-        wrong: true,
-    });
+    let configured = memory::Config::separate(
+        agent::core::memory::short::Pair::new(
+            Sessions {
+                value: session(),
+                state: state.clone(),
+            },
+            Chats(state.clone()),
+        ),
+        Long {
+            state: state.clone(),
+            wrong: true,
+        },
+    );
     let model = Model::never_called();
     let agent = agent::chat()
         .model(model.clone())
@@ -834,9 +842,7 @@ fn config_clone_shares_stores_and_each_run_reads_a_fresh_snapshot() {
         .unwrap()
         .push(history(201, 1, "first", "a"));
     let configured = config(session(), &state);
-    let retained = configured.clone();
-    assert!(Arc::ptr_eq(&configured.short, &retained.short));
-    assert!(Arc::ptr_eq(&configured.long, &retained.long));
+    let _retained = configured.clone();
     let model = Model::live();
     let agent = agent::chat()
         .memory(configured)
@@ -1068,9 +1074,9 @@ fn synchronous_backend_cancellation_stops_later_reads_and_model() {
 #[test]
 #[ignore = "requires the configured real VLLM model; run through scripts/test-real.sh"]
 fn in_memory_backends_remain_directly_usable_through_the_config() {
-    let configured = memory::Config::new(
+    let configured = memory::Config::separate(
         halo::agent::core::memory::short::Memory::new(),
-        halo::agent::core::memory::Memory::new(),
+        halo::agent::core::memory::long::Memory::new(),
     );
     block_on(configured.session().create(session(), &Cancellation::new())).unwrap();
     let model = Model::live();
@@ -1087,7 +1093,7 @@ fn in_memory_backends_remain_directly_usable_through_the_config() {
     assert!(
         block_on(
             configured
-                .long
+                .long()
                 .get(2, Some(3), None, memory::Type::Fact, &Cancellation::new())
         )
         .unwrap()

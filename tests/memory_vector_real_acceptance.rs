@@ -11,11 +11,11 @@ use futures_util::StreamExt;
 use halo::agent::{self, Agent, Cancellation, Error, Input, Message, Payload};
 use halo::agent::{
     core,
+    core::provider::{deepseek::DeepSeek, zhipu::Zhipu},
     memory::short::{self, chat, session},
-    memory::{self, Memory},
+    memory::{self, long::Store as _},
     message::Role,
     model::{self, embed::Embed as _},
-    provider::{deepseek::DeepSeek, zhipu::Zhipu},
 };
 use serde_json::{Map, Value, json};
 
@@ -117,7 +117,7 @@ async fn real_long_memory_writeback_prepares_and_stores_vector() -> Result<(), E
     let model_name = std::env::var("DEEPSEEK_MODEL").unwrap_or_else(|_| "deepseek-flash".into());
     let model = deepseek.chat(model::chat::Config::new(model_name))?;
 
-    let zhipu = Zhipu::new(halo::agent::provider::zhipu::Config {
+    let zhipu = Zhipu::new(halo::agent::core::provider::zhipu::Config {
         base_url: std::env::var("HEART_EMBED_BASE_URL")
             .unwrap_or_else(|_| "https://open.bigmodel.cn/api/paas/v4".into()),
         api_key: std::env::var("HEART_EMBED_API_KEY")
@@ -146,9 +146,9 @@ async fn real_long_memory_writeback_prepares_and_stores_vector() -> Result<(), E
                 .ok_or_else(|| Error::new("INVALID_RESPONSE", "probe vector is not numeric"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let long = core::memory::Memory::with_vector_dimension(probe_vector.len())?;
+    let long = core::memory::long::Memory::with_vector_dimension(probe_vector.len())?;
     let short = core::memory::short::Memory::new();
-    let memory = memory::Config::new(short, long)
+    let memory = memory::Config::separate(short, long)
         .with_compression(InputCompressor)
         .with_extractor(InputExtractor)
         .with_id_fn(next_id)

@@ -190,13 +190,9 @@ impl Runtime {
         self.engine_mut().max_concurrency = max_concurrency;
         Ok(self)
     }
-    pub fn memory<S, L>(
-        mut self,
-        config: crate::runtime::memory::Config<S, L>,
-    ) -> Result<Self, Error>
+    pub fn memory<M>(mut self, config: crate::runtime::memory::Config<M>) -> Result<Self, Error>
     where
-        S: crate::memory::short::Store + 'static,
-        L: crate::memory::Memory + 'static,
+        M: crate::memory::Memory + 'static,
     {
         config.validate()?;
         let mut memory = Memory::default();

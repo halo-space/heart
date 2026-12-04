@@ -5,13 +5,13 @@
 //! - `GEMINI_TEST_AUDIO_DATA_URL`, a `data:<mime>;base64,<payload>` value
 
 use futures_util::StreamExt;
+use halo::agent::core::provider::gemini::Gemini;
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Role};
 use halo::agent::model::{
     asr::{self, Asr},
     content::part::Part,
 };
-use halo::agent::provider::gemini::Gemini;
 use halo::agent::{Error, Messages};
 use serde_json::{Map, json};
 

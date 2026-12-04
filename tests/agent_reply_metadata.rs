@@ -11,13 +11,13 @@ use halo::agent::{Cancellation, Error, Message};
 use halo::{
     agent::checkpoint::Checkpoint,
     agent::core,
+    agent::core::provider::deepseek::DeepSeek,
     agent::event::Event,
     agent::message::Role,
     agent::model::{
         Error as ModelError,
         chat::{Chat, Request},
     },
-    agent::provider::deepseek::DeepSeek,
     agent::tool::{Call, Tool, ToolDefinition},
     agent::{self, Agent, Input},
 };

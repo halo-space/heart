@@ -1,8 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::Cancellation;
-
 pub type Error = crate::Error;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -88,59 +86,77 @@ pub mod hybrid {
 pub mod extraction;
 pub mod short;
 
+/// Long-term memory operations. A backend may support keyword retrieval while
+/// returning `UNSUPPORTED` for vector or hybrid retrieval when it has no
+/// vector index.
+pub mod long {
+    pub use super::{Filter, HybridRequest, Item, KeywordRequest, Request, Type, VectorRequest};
+    use crate::{Cancellation, Error};
+
+    pub trait Store: Send + Sync {
+        fn write(
+            &self,
+            request: super::Request,
+            cancellation: &Cancellation,
+        ) -> impl std::future::Future<Output = Result<super::Item, Error>> + Send;
+
+        fn update(
+            &self,
+            request: super::Request,
+            version: u64,
+            cancellation: &Cancellation,
+        ) -> impl std::future::Future<Output = Result<super::Item, Error>> + Send;
+
+        fn delete(
+            &self,
+            id: i64,
+            cancellation: &Cancellation,
+        ) -> impl std::future::Future<Output = Result<(), Error>> + Send;
+
+        fn get(
+            &self,
+            user_id: i64,
+            agent_id: Option<i64>,
+            session_id: Option<i64>,
+            r#type: super::Type,
+            cancellation: &Cancellation,
+        ) -> impl std::future::Future<Output = Result<Option<super::Item>, Error>> + Send;
+
+        fn list(
+            &self,
+            user_id: i64,
+            agent_id: Option<i64>,
+            session_id: Option<i64>,
+            r#type: super::Type,
+            cancellation: &Cancellation,
+        ) -> impl std::future::Future<Output = Result<Vec<super::Item>, Error>> + Send;
+
+        fn keyword(
+            &self,
+            request: super::keyword::Request,
+            cancellation: &Cancellation,
+        ) -> impl std::future::Future<Output = Result<Vec<super::Item>, Error>> + Send;
+
+        fn vector(
+            &self,
+            request: super::vector::Request,
+            cancellation: &Cancellation,
+        ) -> impl std::future::Future<Output = Result<Vec<super::Item>, Error>> + Send;
+
+        fn hybrid(
+            &self,
+            request: super::hybrid::Request,
+            cancellation: &Cancellation,
+        ) -> impl std::future::Future<Output = Result<Vec<super::Item>, Error>> + Send;
+    }
+}
+
+/// One configured memory backend. Its short and long facets may be backed by
+/// one physical service or by two independently configured services.
 pub trait Memory: Send + Sync {
-    fn write(
-        &self,
-        request: Request,
-        cancellation: &Cancellation,
-    ) -> impl std::future::Future<Output = Result<Item, Error>> + Send;
+    type Short: short::Store;
+    type Long: long::Store;
 
-    fn update(
-        &self,
-        request: Request,
-        version: u64,
-        cancellation: &Cancellation,
-    ) -> impl std::future::Future<Output = Result<Item, Error>> + Send;
-
-    fn delete(
-        &self,
-        id: i64,
-        cancellation: &Cancellation,
-    ) -> impl std::future::Future<Output = Result<(), Error>> + Send;
-
-    fn get(
-        &self,
-        user_id: i64,
-        agent_id: Option<i64>,
-        session_id: Option<i64>,
-        r#type: Type,
-        cancellation: &Cancellation,
-    ) -> impl std::future::Future<Output = Result<Option<Item>, Error>> + Send;
-
-    fn list(
-        &self,
-        user_id: i64,
-        agent_id: Option<i64>,
-        session_id: Option<i64>,
-        r#type: Type,
-        cancellation: &Cancellation,
-    ) -> impl std::future::Future<Output = Result<Vec<Item>, Error>> + Send;
-
-    fn keyword(
-        &self,
-        request: keyword::Request,
-        cancellation: &Cancellation,
-    ) -> impl std::future::Future<Output = Result<Vec<Item>, Error>> + Send;
-
-    fn vector(
-        &self,
-        request: vector::Request,
-        cancellation: &Cancellation,
-    ) -> impl std::future::Future<Output = Result<Vec<Item>, Error>> + Send;
-
-    fn hybrid(
-        &self,
-        request: hybrid::Request,
-        cancellation: &Cancellation,
-    ) -> impl std::future::Future<Output = Result<Vec<Item>, Error>> + Send;
+    fn short(&self) -> &Self::Short;
+    fn long(&self) -> &Self::Long;
 }

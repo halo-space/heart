@@ -359,22 +359,14 @@ fn workflow_input() -> Messages {
     messages
 }
 
-type WorkflowMemoryConfig = halo::agent::memory::Config<
-    halo::agent::core::memory::short::Pair<
-        halo::agent::core::memory::short::session::Memory,
-        halo::agent::core::memory::short::chat::Memory,
-    >,
-    halo::agent::core::memory::Memory,
->;
-
-fn workflow_memory() -> WorkflowMemoryConfig {
+fn workflow_memory() -> halo::agent::memory::Config<impl halo::agent::memory::Memory> {
     use halo::agent::memory::short::session::Store as _;
-    let config = WorkflowMemoryConfig::new(
+    let config = halo::agent::memory::Config::separate(
         halo::agent::core::memory::short::Pair::new(
             halo::agent::core::memory::short::session::Memory::new(),
             halo::agent::core::memory::short::chat::Memory::new(),
         ),
-        halo::agent::core::memory::Memory::new(),
+        halo::agent::core::memory::long::Memory::new(),
     );
     block_on(config.session().create(
         halo::agent::memory::short::session::Session {

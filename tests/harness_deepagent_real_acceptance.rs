@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use halo::agent::Message;
 use halo::agent::memory::short::session::Store as _;
 use halo::agent::{Agent, Cancellation, Error, Input, Payload, event::Event};
-use halo::agent::{core, memory, model::chat, provider::deepseek::DeepSeek};
+use halo::agent::{core, core::provider::deepseek::DeepSeek, memory, model::chat};
 use halo::agent::{
     middleware::Middleware,
     permission::{Behavior, Decision, Request as PermissionRequest},
@@ -157,7 +157,7 @@ async fn real_harness_composes_core_capabilities() {
     let files = WorkspaceFiles::new();
     let workspace = core::workspace::Local::new(files.path()).expect("open Workspace");
     let short = core::memory::short::Memory::new();
-    let long = core::memory::Memory::new();
+    let long = core::memory::long::Memory::new();
     let session = memory::short::session::Session {
         id: 81_003,
         user_id: 81_001,
@@ -170,7 +170,7 @@ async fn real_harness_composes_core_capabilities() {
         created_time: 1,
         updated_time: 1,
     };
-    let memory = memory::Config::new(short, long);
+    let memory = memory::Config::separate(short, long);
     memory
         .session()
         .create(session, &Cancellation::new())

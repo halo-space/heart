@@ -12,12 +12,12 @@ use halo::agent::{Cancellation, Message, Messages};
 use halo::{
     agent::checkpoint::Checkpoint as _,
     agent::core,
+    agent::core::provider::deepseek::DeepSeek,
     agent::graph::State as PlanState,
     agent::message::Role,
     agent::model::Error as ModelError,
     agent::model::chat::{Chat, Request},
     agent::plan::Plan,
-    agent::provider::deepseek::DeepSeek,
     agent::state::State,
     agent::{self, Agent, Input},
 };

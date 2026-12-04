@@ -11,12 +11,12 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use futures_util::StreamExt;
+use halo::agent::core::provider::deepseek::DeepSeek;
 use halo::agent::core::workspace::Local;
 use halo::agent::event::Event;
 use halo::agent::memory::short::session::Store as _;
 use halo::agent::memory::short::{self, session};
 use halo::agent::model::chat;
-use halo::agent::provider::deepseek::DeepSeek;
 use halo::agent::{Agent, Cancellation, Error, Input, Payload};
 use halo::{agent, harness};
 use serde_json::{Value, json};
@@ -162,9 +162,9 @@ async fn main() -> Result<(), Error> {
         )])),
     )?;
     let workspace = Local::new(&root).map_err(|error| Error::new("IO", error.to_string()))?;
-    let memory = agent::memory::Config::new(
+    let memory = agent::memory::Config::separate(
         agent::core::memory::short::Memory::new(),
-        agent::core::memory::Memory::new(),
+        agent::core::memory::long::Memory::new(),
     )
     .with_scopes(["user", "agent"]);
     memory

@@ -14,15 +14,15 @@ use halo::{
     agent::{
         self, Cancellation, Error, Message, Messages,
         checkpoint::Checkpoint as _,
+        core::provider::{
+            deepseek::DeepSeek,
+            vllm::{Config, Vllm},
+        },
         event::Event,
         message::Role,
         model::chat,
         model::content::part::Part,
         permission::{Behavior, Decision, Permission, Request as PermissionRequest},
-        provider::{
-            deepseek::DeepSeek,
-            vllm::{Config, Vllm},
-        },
         tool::{Call, Tool, ToolDefinition},
     },
 };

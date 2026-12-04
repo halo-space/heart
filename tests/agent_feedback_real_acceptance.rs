@@ -4,10 +4,10 @@ use futures_util::StreamExt;
 use halo::agent::{
     Agent, Input, SubAgent,
     checkpoint::Checkpoint,
+    core::provider::deepseek::DeepSeek,
     event::Event,
     message::Role,
     model::chat,
-    provider::deepseek::DeepSeek,
     tool::{Call, Tool, ToolDefinition},
 };
 use halo::agent::{Cancellation, Error, Message};

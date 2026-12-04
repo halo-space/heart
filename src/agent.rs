@@ -8,10 +8,6 @@ pub use crate::cancellation::Cancellation;
 pub use crate::components::agent::{Agent, Error, Input, Payload, Status, View};
 pub use crate::components::goal;
 pub use crate::components::message::{Message, Messages};
-/// Concrete model providers are part of the Agent-facing implementation
-/// namespace. The provider implementations themselves remain under `core`;
-/// this re-export keeps application code on the single `halo::agent` entry.
-pub use crate::core::provider;
 pub use crate::runtime::agent::subagent::SubAgent;
 pub use crate::runtime::agent::team;
 pub use crate::runtime::agent::{chat, react};

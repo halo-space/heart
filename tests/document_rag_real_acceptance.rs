@@ -7,10 +7,10 @@
 
 use halo::agent::{
     Cancellation, core,
+    core::provider::zhipu::Zhipu,
     document::{self, Chunker as _, Loader as _, Parser as _},
-    memory::{self, Memory as _},
+    memory::{self, long::Store as _},
     model,
-    provider::zhipu::Zhipu,
 };
 use serde_json::{Map, Value, json};
 
@@ -91,7 +91,7 @@ async fn real_document_pipeline_retrieves_source_evidence() -> Result<(), halo::
 
     let embed = embed()?;
     let probe = vector(&embed, "Heart LiteParse integration").await?;
-    let store = core::memory::Memory::with_vector_dimension(probe.len())?;
+    let store = core::memory::long::Memory::with_vector_dimension(probe.len())?;
     for chunk in &chunks {
         let vector = vector(&embed, &chunk.content).await?;
         store

@@ -4,11 +4,11 @@
 //! and a real image Data URL supplied by the caller.
 
 use futures_util::StreamExt;
+use halo::agent::core::provider::deepseek::DeepSeek;
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Role};
 use halo::agent::model::chat;
 use halo::agent::model::content::part::Part;
-use halo::agent::provider::deepseek::DeepSeek;
 use halo::agent::{Error, Messages};
 use serde_json::{Map, Value, json};
 

@@ -6,6 +6,7 @@ use halo::agent::core;
 use halo::agent::{
     self, Agent, Cancellation, Error, Input, Message, Messages, Payload,
     compression::Compressor as _,
+    core::provider::deepseek::DeepSeek,
     document::Document,
     evaluation::Evaluator as _,
     event::Event,
@@ -13,7 +14,6 @@ use halo::agent::{
     message::Role,
     model::{chat, content::part::Part},
     plan::Planner as _,
-    provider::deepseek::DeepSeek,
     reason::Reasoner as _,
 };
 use serde_json::{Value, json};

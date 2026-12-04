@@ -5,10 +5,10 @@
 //! `think` content part and ordinary deltas as `text` parts.
 use futures_util::StreamExt;
 use halo::{
+    agent::core::provider::vllm::Vllm,
     agent::event::Event,
     agent::message::{Message, Messages, Role},
     agent::model::{chat, chat::Chat as _, content::part::Part},
-    agent::provider::vllm::Vllm,
 };
 use serde_json::json;
 

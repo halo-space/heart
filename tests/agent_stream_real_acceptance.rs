@@ -4,11 +4,11 @@ use futures_util::StreamExt;
 use halo::agent::{
     self, Agent, Cancellation, Error, Input, Payload,
     checkpoint::Checkpoint,
+    core::provider::deepseek::DeepSeek,
     event::Event,
     message::Role,
     middleware::Middleware,
     model::chat::{self, Chat, Request},
-    provider::deepseek::DeepSeek,
 };
 use serde_json::{Value, json};
 use std::sync::{

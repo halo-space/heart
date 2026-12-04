@@ -9,11 +9,11 @@ use futures_util::StreamExt;
 use halo::agent::{self, Agent, Cancellation, Error, Input, Message, SubAgent};
 use halo::agent::{
     checkpoint::Checkpoint,
+    core::provider::vllm::{Config, Vllm, chat::Chat as VllmChat},
     event::Event,
     message::Role,
     middleware::Middleware,
     model::chat::{self, Chat as ChatContract, Request},
-    provider::vllm::{Config, Vllm, chat::Chat as VllmChat},
     tool::{Call, Tool, ToolDefinition},
 };
 use serde_json::{Value, json};

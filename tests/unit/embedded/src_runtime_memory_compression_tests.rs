@@ -12,6 +12,7 @@ use tokio::sync::Semaphore;
 
 use super::*;
 use crate::memory;
+use crate::memory::long::Store as _;
 use crate::memory::short::{chat, chat::Store as _, session};
 use crate::{
     agent::{Input, Payload},
@@ -20,12 +21,6 @@ use crate::{
     model::content::part::Part,
     runtime::middlewares::Middlewares,
 };
-
-type WithSession<S> = crate::runtime::agent::memory::Config<
-    core::memory::short::Pair<S, core::memory::short::chat::Memory>,
-    core::memory::Memory,
->;
-type Config = WithSession<core::memory::short::session::Memory>;
 
 fn usage(total: u64) -> Usage {
     Usage {
@@ -226,19 +221,22 @@ impl crate::compression::Compressor for Compressor {
     }
 }
 
-async fn config() -> Config {
-    let config = Config::new(
+async fn config() -> crate::runtime::agent::memory::Config<impl memory::Memory> {
+    let config = crate::runtime::agent::memory::Config::separate(
         core::memory::short::Pair::new(
             core::memory::short::session::Memory::new(),
             core::memory::short::chat::Memory::new(),
         ),
-        core::memory::Memory::new(),
+        core::memory::long::Memory::new(),
     );
     add_session(&config, 101).await;
     config
 }
 
-async fn add_session<S: session::Store>(config: &WithSession<S>, id: i64) {
+async fn add_session<M>(config: &crate::runtime::agent::memory::Config<M>, id: i64)
+where
+    M: memory::Memory,
+{
     config
         .session()
         .create(
@@ -260,8 +258,8 @@ async fn add_session<S: session::Store>(config: &WithSession<S>, id: i64) {
         .unwrap();
 }
 
-async fn seed<S: session::Store>(
-    config: &WithSession<S>,
+async fn seed<M: memory::Memory>(
+    config: &crate::runtime::agent::memory::Config<M>,
     id: i64,
     session_id: i64,
     status: chat::Status,
@@ -278,8 +276,8 @@ async fn seed<S: session::Store>(
     .await;
 }
 
-async fn seed_with_text<S: session::Store>(
-    config: &WithSession<S>,
+async fn seed_with_text<M: memory::Memory>(
+    config: &crate::runtime::agent::memory::Config<M>,
     id: i64,
     session_id: i64,
     status: chat::Status,
@@ -321,8 +319,8 @@ async fn seed_with_text<S: session::Store>(
         .unwrap();
 }
 
-async fn seed_current<S: session::Store>(
-    config: &WithSession<S>,
+async fn seed_current<M: memory::Memory>(
+    config: &crate::runtime::agent::memory::Config<M>,
     id: i64,
     session_id: i64,
     usage: Option<Usage>,
@@ -353,29 +351,27 @@ fn input(id: i64, session_id: i64) -> Input {
     }
 }
 
-async fn run_with_hooks<S, L>(
-    config: crate::runtime::agent::memory::Config<S, L>,
+async fn run_with_hooks<M>(
+    config: crate::runtime::agent::memory::Config<M>,
     id: i64,
     session_id: i64,
     hooks: Middlewares,
 ) -> Messages
 where
-    S: memory::short::Store + 'static,
-    L: memory::Memory + 'static,
+    M: memory::Memory + 'static,
 {
     run_with_hooks_and_cancellation(config, id, session_id, hooks, &Cancellation::new()).await
 }
 
-async fn run_with_hooks_and_cancellation<S, L>(
-    config: crate::runtime::agent::memory::Config<S, L>,
+async fn run_with_hooks_and_cancellation<M>(
+    config: crate::runtime::agent::memory::Config<M>,
     id: i64,
     session_id: i64,
     hooks: Middlewares,
     cancellation: &Cancellation,
 ) -> Messages
 where
-    S: memory::short::Store + 'static,
-    L: memory::Memory + 'static,
+    M: memory::Memory + 'static,
 {
     let mut memory = super::super::Memory::default();
     memory.set(config);
@@ -386,20 +382,22 @@ where
     Messages::new(messages)
 }
 
-async fn run<S, L>(
-    config: crate::runtime::agent::memory::Config<S, L>,
+async fn run<M>(
+    config: crate::runtime::agent::memory::Config<M>,
     id: i64,
     session_id: i64,
 ) -> Messages
 where
-    S: memory::short::Store + 'static,
-    L: memory::Memory + 'static,
+    M: memory::Memory + 'static,
 {
     run_with_hooks(config, id, session_id, Middlewares::default()).await
 }
 
-async fn idle<S>(config: &WithSession<S>, id: i64) {
-    let key = (Arc::as_ptr(&config.short) as usize, id);
+async fn idle<M>(config: &crate::runtime::agent::memory::Config<M>, id: i64)
+where
+    M: memory::Memory,
+{
+    let key = (config.identity(), id);
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             if !ACTIVE
@@ -427,7 +425,10 @@ async fn entered(component: &Compressor, count: usize) {
     .unwrap();
 }
 
-async fn stored<S: session::Store>(config: &WithSession<S>) -> session::Session {
+async fn stored<M>(config: &crate::runtime::agent::memory::Config<M>) -> session::Session
+where
+    M: memory::Memory,
+{
     config
         .session()
         .read(101, &Cancellation::new())
@@ -497,7 +498,7 @@ async fn long_extraction_retry_uses_same_agent_without_recompressing_successful_
         Some("new summary")
     );
     let fact = config
-        .long
+        .long()
         .get(2, None, None, memory::Type::Fact, &Cancellation::new())
         .await
         .unwrap()
@@ -516,7 +517,7 @@ async fn successful_summary_without_extractor_does_not_generate_long_memory() {
     idle(&config, 101).await;
     assert!(
         config
-            .long
+            .long()
             .get(2, None, None, memory::Type::Fact, &Cancellation::new())
             .await
             .unwrap()
@@ -566,7 +567,7 @@ async fn committed_summary_with_lost_ack_retains_extraction_without_recompressio
     for malformed in [false, true] {
         let compressor = Compressor::new(Some(100));
         let extractor = LongExtractor::default();
-        let config = crate::runtime::agent::memory::Config::new(
+        let config = crate::runtime::agent::memory::Config::separate(
             core::memory::short::Pair::new(
                 LostAckSession {
                     inner: core::memory::short::session::Memory::new(),
@@ -575,7 +576,7 @@ async fn committed_summary_with_lost_ack_retains_extraction_without_recompressio
                 },
                 core::memory::short::chat::Memory::new(),
             ),
-            core::memory::Memory::new(),
+            core::memory::long::Memory::new(),
         )
         .with_compression(compressor.clone())
         .with_extractor(extractor.clone())
@@ -597,7 +598,7 @@ async fn committed_summary_with_lost_ack_retains_extraction_without_recompressio
         assert_eq!(extractor.calls.load(Ordering::SeqCst), 1);
         assert!(
             config
-                .long
+                .long()
                 .get(2, None, None, memory::Type::Fact, &Cancellation::new())
                 .await
                 .unwrap()
@@ -670,7 +671,7 @@ async fn background_does_not_block_switch_foreground_or_duplicate_a_session() {
     );
     assert!(
         config
-            .long
+            .long()
             .list(2, None, None, memory::Type::Summary, &Cancellation::new())
             .await
             .unwrap()
@@ -1174,7 +1175,7 @@ async fn long_recall_and_current_prompt_are_not_session_compression_input() {
         .with_compression(compressor.clone())
         .with_scopes(["user"]);
     config
-        .long
+        .long()
         .write(
             memory::Request {
                 id: 401,

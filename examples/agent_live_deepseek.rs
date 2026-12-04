@@ -11,10 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use futures_util::StreamExt;
 use halo::agent::{self, Agent, Cancellation, Error, Input, Payload};
 use halo::agent::{
+    core::provider::deepseek::DeepSeek,
     event::Event,
     message::Message,
     model::chat,
-    provider::deepseek::DeepSeek,
     tool::{Call, Tool, ToolDefinition},
     trace::fastrace::{Config as TraceConfig, ConsoleReporter, flush, set_reporter},
 };

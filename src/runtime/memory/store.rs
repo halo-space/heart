@@ -16,7 +16,7 @@ use crate::cancellation::cancellable;
 use crate::components::agent::Input;
 use crate::components::memory::short::chat::Store as _;
 use crate::components::memory::{
-    Memory as LongMemory,
+    Memory as MemoryContract,
     short::{self, chat},
 };
 use crate::components::message::Role;
@@ -41,12 +41,11 @@ trait Backend: Send + Sync {
     fn save(&self, value: chat::Chat, state: Option<Value>) -> SaveFuture;
 }
 
-struct Store<S, L>(Arc<crate::runtime::memory::Config<S, L>>);
+struct Store<M>(Arc<crate::runtime::memory::Config<M>>);
 
-impl<S, L> Backend for Store<S, L>
+impl<M> Backend for Store<M>
 where
-    S: short::Store + 'static,
-    L: LongMemory + 'static,
+    M: MemoryContract + 'static,
 {
     fn validate(&self) -> Result<(), Error> {
         self.0.validate()
@@ -182,10 +181,9 @@ impl Memory {
         }
         Ok(())
     }
-    pub(crate) fn set<S, L>(&mut self, config: crate::runtime::memory::Config<S, L>)
+    pub(crate) fn set<M>(&mut self, config: crate::runtime::memory::Config<M>)
     where
-        S: short::Store + 'static,
-        L: LongMemory + 'static,
+        M: MemoryContract + 'static,
     {
         self.0 = Some(Arc::new(Store(Arc::new(config))));
     }

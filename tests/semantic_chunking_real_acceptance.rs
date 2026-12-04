@@ -2,9 +2,9 @@
 
 use halo::agent::{
     Cancellation,
+    core::provider::zhipu::{Config as ZhipuConfig, Zhipu},
     document::{self, Chunker as _, Document},
     model::embed::Config as EmbedConfig,
-    provider::zhipu::{Config as ZhipuConfig, Zhipu},
 };
 use serde_json::json;
 use std::collections::HashSet;

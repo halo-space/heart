@@ -6,10 +6,10 @@
 use halo::agent::{Cancellation, Error, Message, Messages};
 use halo::{
     agent::core,
+    agent::core::provider::deepseek::DeepSeek,
     agent::evaluation::{Evaluation, Evaluator as _},
     agent::model::chat::Request,
     agent::plan::Planner as _,
-    agent::provider::deepseek::DeepSeek,
     agent::{Input, Payload},
 };
 use serde_json::json;

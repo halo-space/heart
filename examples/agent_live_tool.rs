@@ -12,10 +12,10 @@ use futures_util::StreamExt;
 use halo::{
     agent::{self, Agent, Cancellation, Error, Input, Payload},
     agent::{
+        core::provider::vllm::{Vllm, chat::Chat as VllmChat},
         event::Event,
         message::Message,
         model::chat,
-        provider::vllm::{Vllm, chat::Chat as VllmChat},
         tool::{Call, Tool, ToolDefinition},
         trace::fastrace::{Config as TraceConfig, ConsoleReporter, flush, set_reporter},
     },

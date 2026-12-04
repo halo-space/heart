@@ -4,6 +4,7 @@
 //! Gemini API key and real image/audio Data URLs supplied by the caller.
 
 use futures_util::StreamExt;
+use halo::agent::core::provider::gemini::Gemini;
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Role};
 use halo::agent::model::{
@@ -13,7 +14,6 @@ use halo::agent::model::{
     multimodal::{self, Multimodal as _},
     tts::{self, Tts as _},
 };
-use halo::agent::provider::gemini::Gemini;
 use halo::agent::{Error, Messages};
 use serde_json::{Map, Value, json};
 

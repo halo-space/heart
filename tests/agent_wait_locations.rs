@@ -32,8 +32,8 @@ impl<C: halo::agent::model::chat::Chat> halo::agent::model::chat::Chat for Obser
     }
 }
 
-fn model(calls: Arc<AtomicUsize>) -> ObservedChat<halo::agent::provider::vllm::chat::Chat> {
-    let provider = halo::agent::provider::vllm::Vllm::builder()
+fn model(calls: Arc<AtomicUsize>) -> ObservedChat<halo::agent::core::provider::vllm::chat::Chat> {
+    let provider = halo::agent::core::provider::vllm::Vllm::builder()
         .base_url("http://127.0.0.1:1/v1")
         .api_key("compile-only")
         .build()

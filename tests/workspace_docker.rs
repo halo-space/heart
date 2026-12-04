@@ -609,9 +609,9 @@ async fn configured_mount_and_env() {
 async fn real_model_workspace_permission_denial() {
     use futures_util::StreamExt;
     use halo::{
+        agent::core::provider::deepseek::DeepSeek,
         agent::model::chat,
         agent::permission::{Behavior, Decision},
-        agent::provider::deepseek::DeepSeek,
         agent::{Agent, Input},
     };
     use std::sync::{

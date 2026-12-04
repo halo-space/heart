@@ -1,13 +1,13 @@
 //! Explicit Provider -> model binding -> shared Event, with no Runtime required.
 use futures_util::StreamExt;
 use halo::{
+    agent::core::provider::openai::OpenAI,
     agent::event::Event,
     agent::message::{Message, Messages, Role},
     agent::model::{
         chat::{self, Chat as _},
         content::part::Part,
     },
-    agent::provider::openai::OpenAI,
 };
 use serde_json::{Map, json};
 
