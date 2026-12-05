@@ -94,7 +94,7 @@ async fn main() -> Result<(), Error> {
         metadata: Default::default(),
         payload: vec![Payload::text("用一句话介绍 Heart")],
     };
-    let mut events = agent.run(input, true, Cancellation::new()).await?;
+    let mut events = agent.run(2001, 1001, input, true, Cancellation::new()).await?;
     while let Some(event) = events.next().await {
         match event? {
             Event::Delta { message } => println!("delta: {message:?}"),
@@ -105,7 +105,7 @@ async fn main() -> Result<(), Error> {
 }
 ```
 
-`run(input, true, cancellation)` 固定返回共享事件流；`true` 让调用方看到 `Delta` 和 `Complete`，`false` 只交付每次完整的 `Complete`。Agent 不是守护进程：一次 `run` 有明确开始和结束，等待人工反馈时通过 `reply` 恢复。
+`run(session_id, chat_id, input, stream, cancellation)` 固定返回共享事件流；`stream = true` 让调用方看到 `Delta` 和 `Complete`，`stream = false` 只交付每次完整的 `Complete`。Agent 不是守护进程：一次 `run` 有明确开始和结束，等待人工反馈时通过 `reply` 恢复。
 
 Workflow 的最小示例见 [第 06–08 章](#06-08-workflow图和执行关系) 和 [`workflow_events.rs`](../examples/workflow_events.rs)。
 
@@ -115,7 +115,7 @@ Workflow 的最小示例见 [第 06–08 章](#06-08-workflow图和执行关系)
 
 ### 2.1 身份
 
-一次顶层执行使用应用提供的 `chat_id`。它同时是 Chat、Checkpoint 和事件关联的业务身份；组件不会替应用生成业务 ID。需要生成新执行 ID 时，通过 Builder 的 `with_id_fn(|| i64)` 传入应用函数。
+一次顶层执行显式接收应用提供的 `session_id` 和 `chat_id`。`session_id` 标识会话范围，`chat_id` 标识本次对话运行，二者由 Runtime 写入内部状态、Checkpoint 和事件关联字段；组件不会替应用生成业务 ID。需要生成新执行 ID 时，通过 Builder 的 `with_id_fn(|| i64)` 传入应用函数。该函数可以是带状态的线程安全闭包。
 
 ```rust
 let agent = agent::react()
@@ -126,9 +126,10 @@ let agent = agent::react()
 
 `Cancellation` 是一次调用的取消范围。每次独立 `run` 创建新的实例；把 clone 传给同一执行的并发工作，不要在多个独立运行之间复用。
 
-Agent 和 Workflow 都有 Runtime，但公开方式不同。Agent 把执行现场封装在 Agent 对象中，应用直接使用
-`agent.run(...)` 和 `agent.reply(...)`；Workflow 需要让应用管理图 State、Checkpoint 和等待恢复，因此应用
-显式持有 `workflow::Runtime`。`workflow` 变量指向 Runtime 实例，`CompiledWorkflow` 只是不可变图定义。
+Agent 和 Workflow 都有 Runtime，但公开持有方式不同。Agent 把执行现场封装在 Agent 对象中，应用使用
+`agent.run(session_id, chat_id, input, stream, ...)` 和 `agent.reply(session_id, chat_id, messages, ...)`；Workflow 由应用持有
+`workflow::Runtime` 执行句柄以管理图 State、Checkpoint 和等待恢复。调用示例中的 `workflow` 是本地执行对象，
+`Compile` 只是不可变图定义。两者的 `run` 都在本次调用开始时确定流式模式，`reply` 沿用已保存模式，不再接收流式参数。
 
 ### 2.2 State、Event 和持久化的关系
 
@@ -147,44 +148,35 @@ OpenTelemetry Trace -> 可选的链路观察投影，不是短期记忆记录
 取消是执行控制信号，`waiting` 是业务状态。节点需要人工输入、审批或外部回调时，Runtime 保存等待事实并停止当前调用；用户随后用同一个对话身份调用 `reply`，Runtime 从等待队列中按先进先出匹配并继续。
 
 ```rust
-// Agent：提交一条用户回复；回复结果继续从原 Agent 运行的事件流交付。
-agent.reply(reply_input, Cancellation::new()).await?;
-
-// workflow 变量的类型是 workflow::Runtime：提交 Messages 回复。
-workflow.reply(response_messages, Cancellation::new()).await?;
+// Agent 和 Workflow 使用相同的回复参数。
+agent.reply(session_id, chat_id, response_messages.clone(), Cancellation::new()).await?;
+workflow.reply(session_id, chat_id, response_messages, Cancellation::new()).await?;
 ```
 
-`reply_id` 不是应用自行生成的业务 ID。它来自事件流中需要外部反馈的
-`Complete.message.metadata`，应用必须把收到的 `chat_id` 和 `reply_id` 原样放回下一条
-`Input.metadata`。提交回复后继续消费同一个 `run` 返回的事件流，不要重新创建一个并行
-运行。进程已经退出时，先用相同的 Agent、相同的 Checkpoint 和原始输入重新调用 `run`，
-让 Runtime 加载现场，再提交同一条回复。
+`session_id` 和 `chat_id` 是回复定位所需的运行身份，应用显式传入。`response_messages` 使用统一的
+`Messages`，回复内容仍然放在 `Message.content`、`Message.values` 和 `Message.metadata` 中。
+Runtime 会把这两个参数校验为当前运行身份，并把它们写入继续执行所需的内部输入。
+框架不要求应用生成或回传 `reply_id`。Runtime 从该 `chat_id` 的 waiting 队列中按先进先出
+选择下一项，并把回复交给保存的实际等待节点。
+
+提交回复后继续消费同一个 `run` 返回的事件流，不要重新创建并行运行。进程已经退出时，
+先用相同的 Agent、相同的 Checkpoint 和原始输入重新调用 `run`，让 Runtime 按 `session_id + chat_id`
+加载现场，再提交同一条回复。
 
 ```rust,no_run
 use futures_util::StreamExt;
-use halo::agent::{Agent, Cancellation, Input, Payload, event::Event};
-use serde_json::{Map, Value, json};
+use halo::agent::{Agent, Cancellation, Message, Messages, Role, event::Event};
+use halo::agent::model::content::part::Part;
 
-let mut events = agent.run(input, true, Cancellation::new()).await?;
+let mut events = agent.run(2001, 1001, input, true, Cancellation::new()).await?;
 while let Some(event) = events.next().await {
-    let Event::Complete { message, .. } = event? else {
+    let Event::Complete { .. } = event? else {
         continue;
     };
-    let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64) else {
-        continue;
-    };
-    let reply = Input {
-        metadata: Map::from_iter([
-            ("chat_id".into(), 1001.into()),
-            ("reply_id".into(), reply_id.into()),
-        ]),
-        payload: vec![Payload {
-            r#type: "json".into(),
-            data: json!({"value": {"approved": true}}),
-            mime_type: None,
-        }],
-    };
-    agent.reply(reply, Cancellation::new()).await?;
+    let mut response = Message::new(Role::User);
+    response.content.push(Part::text("approved"));
+    let response_messages = Messages::new([response]);
+    agent.reply(2001, 1001, response_messages, Cancellation::new()).await?;
 }
 ```
 
@@ -354,13 +346,20 @@ let checkpoint_root = std::env::var("HEART_CHECKPOINT_DIR")
 let checkpoint = std::sync::Arc::new(
     halo::agent::core::checkpoint::file::File::new(checkpoint_root)?,
 );
-let runtime = halo::agent::workflow::Runtime::new(chat_id, workflow.clone())?
+let workflow = halo::agent::workflow::Runtime::with_compile(workflow_builder()?.compile()?)
     .with_checkpoint(checkpoint.clone())
     .with_id_fn(next_exec_id);
-// 运行并消费事件流后，保存完整 State。
-runtime.save_checkpoint(&*checkpoint, &Cancellation::new()).await?;
-let snapshot = checkpoint.load(chat_id, &Cancellation::new()).await?;
-let restored = halo::agent::workflow::Runtime::from_snapshot(chat_id, workflow, snapshot)?
+let mut events = workflow
+    .run(session_id, chat_id, Messages::default(), true, Cancellation::new())
+    .await?;
+while let Some(event) = events.next().await {
+    handle(event?);
+}
+drop(events);
+
+// 新建局部 Runtime 后，按 chat_id 自动读取当前 State；应用不读取或传递 snapshot。
+let restored = halo::agent::workflow::Runtime::with_compile(workflow_builder()?.compile()?)
+    .with_checkpoint(checkpoint)
     .with_id_fn(next_exec_id);
 ```
 
@@ -429,17 +428,29 @@ builder.add_failure_edges(["a", "b"], ["recover"], "join_failed")?;
 ### 6.4 Workflow Runtime
 
 ```rust
-let mut runtime = halo::agent::workflow::Runtime::new(1001, workflow)?
+let mut workflow = halo::agent::workflow::Runtime::with_compile(builder.compile()?)
     .with_max_concurrency(100)?
     .with_id_fn(next_exec_id);
-let mut events = runtime
-    .run(Messages::default(), Cancellation::new())
+let mut user = halo::agent::Message::new(halo::agent::message::Role::User);
+user.metadata.extend(serde_json::Map::from_iter([
+    ("user_id".into(), serde_json::json!(10)),
+    ("agent_id".into(), serde_json::json!(20)),
+    ("session_id".into(), serde_json::json!(2001)),
+]));
+user.content.push(halo::agent::model::content::part::Part::text(
+    "继续规划天水行程",
+));
+let stream = true;
+let mut events = workflow
+    .run(2001, 3002, Messages::new([user]), stream, Cancellation::new())
     .await?;
 while let Some(event) = events.next().await {
     println!("{:?}", event?);
 }
-let state = runtime.state();
+let state = workflow.state();
 ```
+
+`Workflow.run` 显式接收 `session_id`、`chat_id` 和 `stream`。`stream` 在本次 run 启动时确定。`stream = true` 对外交付 `Delta` 和 `Complete`，`stream = false` 只交付 `Complete`。Runtime 会把这两个身份写入最后一条 User `Message.metadata`，并将其余业务 metadata 保留到初始 State、Checkpoint、Memory 和嵌入的 Agent。应用不需要再通过输入消息重复传递运行身份。
 
 Workflow 一次按当前可执行前沿推进。一个 Step 内可以并发执行多个节点，但 Join 边必须等待全部来源完成；`State` 保存图、节点状态、执行实例、Attempt、结果和等待队列。子图通过 `add_graph_node` 作为一个明确的图边界嵌入父图，不会变成父图的普通节点集合。
 
@@ -458,9 +469,9 @@ Heart 借鉴 LangGraph 的 `START/END`、条件边、子图和 Checkpoint 现场
 ```text
 外部 DSL JSON
     -> 转换为 Heart Native DSL
-    -> agent::workflow::dsl 解析、校验和规范化
+    -> agent::workflow::from_dsl 解析、校验和规范化
     -> Core 绑定 Core 组件
-    -> Runtime 绑定 Agent、Workflow 和 CompiledWorkflow 执行器
+    -> Runtime 绑定 Agent、Workflow 和 Compile 执行器
     -> Builder::compile()
     -> Runtime
 ```
@@ -474,14 +485,11 @@ Native DSL 的关系数组使用明确命名：普通关系使用 `edges`，Join
 `name` 查找本地函数，也不会把闭包或本地路径写进 DSL：
 
 ```rust
-use halo::agent::Cancellation;
 use halo::agent::core::sandbox::{Config, Local};
-use halo::agent::core::workflow::{code::{Code, Object}, dsl::parse};
-use halo::agent::node::Node;
+use halo::agent::workflow::dsl::parse;
 use serde_json::json;
-use std::collections::BTreeMap;
 
-let document = parse(json!({
+let value = json!({
     "version": 2,
     "definition_id": "reload-flow",
     "nodes": {
@@ -503,28 +511,17 @@ let document = parse(json!({
         {"from": "START", "to": "reload"},
         {"from": "reload", "to": "END"}
     ]
-}))?;
-let code = Code::from_dsl(Local::new(Config::default())?, &document.nodes["reload"])?;
-let output = code.call(
-    Object(BTreeMap::from([(String::from("value"), json!(1))])),
-    &Cancellation::new(),
-).await?;
-```
-
-如果要放入 Workflow，使用 `builder.add_node_with_schema("reload", code, Schema { input: node.schema.input.clone(), output: node.schema.output.clone() })`；这样 DSL 的精确 Schema 会进入 Definition，页面代码仍只接收 JSON 对象并返回 JSON 对象。
-
-如果希望直接使用整份 Native DSL，可以让 Runtime Builder 载入静态图，再显式绑定实际能力：
-
-```rust
-let document = halo::agent::workflow::dsl::parse(dsl_json)?;
-let mut builder = halo::agent::workflow::builder::from_dsl(document)?;
+});
+parse(&value)?;
+let mut builder = halo::agent::workflow::from_dsl(value)?;
 builder.bind_code("reload", halo::agent::core::sandbox::Local::new(
     halo::agent::core::sandbox::Config::default(),
 )?)?;
-let workflow = builder.compile()?;
-let runtime = halo::agent::workflow::Runtime::new(1001, workflow)?
+let workflow = halo::agent::workflow::Runtime::with_compile(builder.compile()?)
     .with_id_fn(next_exec_id);
 ```
+
+`from_dsl` 返回 Builder，DSL 的 Schema 会进入 Definition；应用再通过 `bind_node`、`bind_agent`、`bind_tool` 或 `bind_code` 绑定实际能力。
 
 `bind_node`、`bind_agent`、`bind_tool`、`bind_graph`、`bind_condition` 和 `bind_loop` 分别绑定 Rust Node、Agent、ToolNode、子 Workflow 以及应用自己的路由函数。DSL 只描述静态图；未绑定的节点、条件或循环会在 `compile` 时失败，不会运行到中途才报错。
 
@@ -936,7 +933,7 @@ async fn main() -> Result<(), Error> {
 }
 ```
 
-完整的真实 DeepSeek Agent 示例见 [`channel_dingtalk.rs`](../examples/channel_dingtalk.rs)。`Inbound::input` 使用 Heart 的 `agent::Input`，`Reply::events` 消费统一 `Event` 流并在 `Complete` 时发送可见文本。`chat_id`、`session_id` 和 `reply_id` 由应用回调结合自己的会话路由补充，渠道不复制 Runtime State 或 Checkpoint。
+完整的真实 DeepSeek Agent 示例见 [`channel_dingtalk.rs`](../examples/channel_dingtalk.rs)。`Inbound::input` 使用 Heart 的 `agent::Input`，`Reply::events` 消费统一 `Event` 流并在 `Complete` 时发送可见文本。`chat_id` 和 `session_id` 由应用回调结合自己的会话路由补充，回复调用显式传入 `chat_id`，渠道不复制 Runtime State 或 Checkpoint。
 
 ## 飞书渠道
 
@@ -964,7 +961,7 @@ async fn main() -> Result<(), Error> {
 }
 ```
 
-完整的真实 DeepSeek Agent 示例见 [`channel_feishu.rs`](../examples/channel_feishu.rs)。`Inbound::input` 使用 Heart 的 `agent::Input`，`Reply::events` 消费统一 `Event` 流并在 `Complete` 时发送可见文本。`chat_id`、`session_id` 和 `reply_id` 由应用回调结合自己的会话路由补充，渠道不复制 Runtime State 或 Checkpoint。
+完整的真实 DeepSeek Agent 示例见 [`channel_feishu.rs`](../examples/channel_feishu.rs)。`Inbound::input` 使用 Heart 的 `agent::Input`，`Reply::events` 消费统一 `Event` 流并在 `Complete` 时发送可见文本。`chat_id` 和 `session_id` 由应用回调结合自己的会话路由补充，回复调用显式传入 `chat_id`，渠道不复制 Runtime State 或 Checkpoint。
 
 ---
 

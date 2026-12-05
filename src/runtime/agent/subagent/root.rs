@@ -81,11 +81,11 @@ impl Root {
         &self,
         steps: &mut Vec<Step>,
         call: &Call,
-        id_fn: Option<fn() -> i64>,
+        id_fn: Option<crate::runtime::agent::identity::IdFn>,
     ) -> Result<Option<Value>, Error> {
         let mut execution = self.0.lock().expect("root execution lock poisoned");
         if execution.is_none() {
-            let id_fn = id_fn.ok_or_else(|| {
+            let id_fn = id_fn.as_ref().ok_or_else(|| {
                 Error::new(
                     "INVALID_STATE",
                     "SubAgent execution requires an id function",
@@ -101,7 +101,7 @@ impl Root {
             .attempts
             .last_mut()
             .expect("validated root Attempt");
-        let scene = prepare(&mut attempt.nodes, steps, call, id_fn)?;
+        let scene = prepare(&mut attempt.nodes, steps, call, id_fn.clone())?;
         attempt.status = Status::Running;
         Ok(scene)
     }
@@ -300,7 +300,7 @@ pub(crate) fn prepare(
     nodes: &mut BTreeMap<String, State>,
     steps: &mut Vec<Step>,
     call: &Call,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
 ) -> Result<Option<Value>, Error> {
     if let Some(step) = steps.iter().rev().find(|step| {
         step.kind == "agent"

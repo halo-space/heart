@@ -71,7 +71,7 @@ pub(crate) struct PendingSubAgent {
 #[derive(Clone)]
 pub(crate) struct ToolExecution {
     interaction: Option<crate::runtime::agent::reply::Handle>,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     dispatch: std::sync::Arc<Dispatch>,
     hooks: Middlewares,
     access: Access,
@@ -91,7 +91,7 @@ pub(crate) async fn prepare_tool(
         &state.hooks,
         &state.metadata,
         state.interaction.as_ref(),
-        state.id_fn,
+        state.id_fn.clone(),
         saved,
         call,
         |effective| async move {
@@ -123,7 +123,7 @@ pub(crate) async fn execute_prepared_tool(
         &saved,
         call,
         state.interaction.clone(),
-        state.id_fn,
+        state.id_fn.clone(),
         |call, message| async move {
             if let Some(run) = &state.interaction {
                 run.tool_stage(call, Some(message), &state.cancellation)
@@ -183,7 +183,7 @@ pub(crate) async fn execute_subagent(
     parent: Map<String, Value>,
     restore: Option<Value>,
     cancellation: Cancellation,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     observer: Option<crate::runtime::agent::subagent::Observer>,
 ) -> Result<SubAgentProgress, Box<SubAgentFailure>> {
     let handoff = call.name == "agent_handoff";

@@ -139,7 +139,3 @@ fn validate_tools(tools: &[ToolDefinition], choice: Option<&ToolChoice>) -> Resu
         _ => Ok(()),
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_components_model_multimodal_tests.rs"]
-mod tests;

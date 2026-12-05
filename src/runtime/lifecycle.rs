@@ -134,7 +134,3 @@ where
 fn check<E: From<Error>>(cancellation: &Cancellation) -> Result<(), E> {
     crate::cancellation::check(cancellation).map_err(Into::into)
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_runtime_lifecycle_tests.rs"]
-mod tests;

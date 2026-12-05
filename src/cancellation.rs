@@ -162,7 +162,3 @@ pub(crate) async fn cancellable<T, E: From<Error>>(
     })
     .await
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/embedded/src_cancellation_tests.rs"]
-mod tests;

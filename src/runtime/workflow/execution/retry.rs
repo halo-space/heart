@@ -133,6 +133,7 @@ pub(crate) fn invoke_with_retry(
     cancellation: crate::Cancellation,
     retry: graph::RetryPolicy,
     next_exec_id: Arc<dyn Fn() -> i64 + Send + Sync>,
+    session_id: i64,
     chat_id: i64,
     attempt_start: u32,
     committed: node::Attempt,
@@ -367,6 +368,7 @@ pub(crate) fn invoke_with_retry(
                             input.clone(),
                             cancellation.clone(),
                             Arc::clone(&next_exec_id),
+                            session_id,
                             chat_id,
                             SubgraphScenes {
                                 snapshot: graph_retry_state.clone(),

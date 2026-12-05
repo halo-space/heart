@@ -6,7 +6,6 @@ use crate::components::model::Error;
 use crate::components::model::chat::{Chat, Request};
 use crate::{Cancellation, core::goal::File};
 use futures_util::stream;
-use serde_json::{Map, json};
 use std::sync::{Arc, Mutex};
 use tempfile::tempdir;
 
@@ -29,27 +28,6 @@ fn inserts_context_after_fixed_instructions() {
     assert!(matches!(messages.0[1].role, Role::Developer));
     assert!(matches!(messages.0[2].role, Role::System));
     assert!(matches!(messages.0[3].role, Role::User));
-}
-
-#[test]
-fn chat_id_validation_rejects_malformed_goal_identity() {
-    assert_eq!(super::chat_id(&Map::new(), false).unwrap(), None);
-    assert_eq!(
-        super::chat_id(&Map::new(), true).unwrap_err().code,
-        "INVALID_ARGUMENTS"
-    );
-    assert_eq!(
-        super::chat_id(&Map::from_iter([("chat_id".into(), json!("101"))]), false)
-            .unwrap_err()
-            .message,
-        "Harness chat_id must be a positive i64"
-    );
-    assert_eq!(
-        super::chat_id(&Map::from_iter([("chat_id".into(), json!(0))]), false)
-            .unwrap_err()
-            .message,
-        "Harness chat_id must be a positive i64"
-    );
 }
 
 struct Capture {

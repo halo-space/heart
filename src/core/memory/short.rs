@@ -83,7 +83,3 @@ impl crate::components::memory::short::Store for Memory {
         self.inner.chat()
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_core_memory_short_tests.rs"]
-mod tests;

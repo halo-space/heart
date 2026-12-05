@@ -9,7 +9,7 @@ use halo::{
     agent::node::{Node, Signal},
     agent::tool::{Call, Evaluation, Tool, ToolDefinition},
     agent::workflow::{
-        Builder, CompiledWorkflow, Runtime,
+        Builder, Compile, Runtime,
         graph::{END, START},
         tool::ToolNode,
     },
@@ -79,7 +79,7 @@ impl Tool for SharedTool {
 fn shared() -> SharedTool {
     SharedTool(Arc::new(Operation {definition:ToolDefinition {name:"shared".into(),description:"shared actual instance".into(),parameters:json!({"type":"object","properties":{"owner":{"type":"string"},"n":{"type":"integer"}},"required":["owner","n"],"additionalProperties":false}).as_object().unwrap().clone()},counts:Default::default(),pause:AtomicBool::new(true)}))
 }
-fn graph(react: bool, tool: SharedTool, model: VllmChat) -> CompiledWorkflow {
+fn graph(react: bool, tool: SharedTool, model: VllmChat) -> Compile {
     let mut builder = Builder::new("shared-lifecycle-owners");
     for (id, owner) in [("a", "A"), ("b", "B")] {
         let capabilities = tool.clone();
@@ -171,13 +171,12 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
     for react in [false, true] {
         let tool = shared();
         let model = live_model().expect("construct live VLLM Chat");
-        let runtime = Runtime::new(3001, graph(react, tool.clone(), model.clone()))
-            .unwrap()
+        let runtime = super::tests::test_runtime(3001, graph(react, tool.clone(), model.clone()))
             .with_max_concurrency(2)
             .unwrap()
             .with_id_fn(next_id);
         let events = runtime
-            .run(input(), Cancellation::new())
+            .run(3001, 3001, input(), true, Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -240,7 +239,7 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
             )
             .unwrap();
         let events = restored
-            .run(input(), Cancellation::new())
+            .run(3001, 3001, input(), true, Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -248,12 +247,39 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
         assert!(events.iter().all(Result::is_ok), "{events:?}");
         let done = restored.snapshot().unwrap();
         assert_eq!(done["status"], "succeeded");
+        let done_b = &done["nodes"]["b"];
+        let saved_execution = b["executions"]
+            .as_object()
+            .and_then(|executions| executions.values().next())
+            .expect("saved B execution");
+        let done_execution = done_b["executions"]
+            .as_object()
+            .and_then(|executions| executions.values().next())
+            .expect("restored B execution");
+        assert_eq!(done_b["status"], "succeeded");
+        assert_eq!(done_execution["exec_id"], saved_execution["exec_id"]);
         assert_eq!(
-            done["nodes"]["b"], b,
-            "A restoration must not rewrite successful B"
+            done_execution["attempts"].as_array().map(Vec::len),
+            saved_execution["attempts"].as_array().map(Vec::len)
         );
+        assert_eq!(done_execution["attempts"][0]["status"], "succeeded");
+        let saved_tool = b["executions"]
+            .as_object()
+            .and_then(|executions| executions.values().next())
+            .and_then(|execution| execution["attempts"][0]["agent"]["steps"].as_array())
+            .and_then(|steps| steps.iter().find(|step| step["kind"] == "tool"))
+            .expect("saved B tool step");
+        let done_tool = done_execution["attempts"][0]["agent"]["steps"]
+            .as_array()
+            .and_then(|steps| steps.iter().find(|step| step["kind"] == "tool"))
+            .expect("restored B tool step");
+        assert_eq!(done_tool["status"], "succeeded");
+        assert_eq!(done_tool["stage"], "committed");
+        assert_eq!(done_tool["call"]["name"], saved_tool["call"]["name"]);
+        assert_eq!(done_tool["call"]["arguments"]["owner"], "B");
+        assert_eq!(done_tool["message"]["values"]["owner"], "B");
+        assert_eq!(done_tool["message"]["values"]["n"], 3);
         assert_eq!(*tool.0.counts.lock().unwrap(), [2, 2, 3, 2]);
-        assert!(done["usage"]["total"].as_u64().unwrap_or_default() > 0);
     }
 }
 

@@ -101,7 +101,7 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
     if resumed.is_empty() && ready.is_empty() {
         return Ok(());
     }
-    let id_fn = state.id_fn;
+    let id_fn = state.id_fn.clone();
     if !ready.is_empty() && id_fn.is_none() {
         return Err(Error::new(
             "INVALID_STATE",
@@ -140,7 +140,7 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
                 .map(|execution| execution.exec_id)
                 .ok_or_else(|| Error::new("INVALID_STATE", "waiting Agent node has no execution"))?
         } else {
-            id_fn.expect("validated above")()
+            id_fn.as_ref().expect("validated above")()
         };
         if !*resumed {
             starts.push(Start {
@@ -312,7 +312,7 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
                 graph: None,
                 resume_nodes: BTreeSet::new(),
                 external_resume_nodes: BTreeSet::new(),
-                id_fn: state.id_fn,
+                id_fn: state.id_fn.clone(),
                 checkpoint: None,
                 checkpoint_id: None,
                 plan_execution: false,
@@ -725,7 +725,3 @@ pub(super) fn finalize<M: Chat>(state: &mut ReActState<M>) -> Result<(), Error> 
     state.plan_finalizing = true;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../../../../tests/unit/embedded/src_runtime_agent_react_execution_tests.rs"]
-mod tests;

@@ -512,7 +512,3 @@ impl LongMemory {
             .collect())
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_core_memory_tests.rs"]
-mod tests;

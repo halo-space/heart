@@ -696,7 +696,3 @@ fn success_message(call: &Call, mut message: Message) -> Message {
         .insert("name".into(), Value::String(call.name.clone()));
     message
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_workflow_tool_tests.rs"]
-mod tests;

@@ -470,7 +470,3 @@ async fn cleanup(program: &std::path::Path, name: &str, token: &str) -> Result<(
     .await
     .map_err(|_| Error::new("TIMEOUT", "sandbox cleanup timed out"))?
 }
-
-#[cfg(all(test, unix))]
-#[path = "../../../tests/unit/embedded/src_core_sandbox_docker_tests.rs"]
-mod tests;

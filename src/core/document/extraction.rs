@@ -116,7 +116,3 @@ fn message_text(message: &Message, key: &str) -> Option<String> {
             (!parts.is_empty()).then(|| parts.concat())
         })
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_core_document_extraction_tests.rs"]
-mod tests;

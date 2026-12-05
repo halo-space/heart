@@ -117,9 +117,8 @@ async fn workflow_runs_embedded_agent_with_real_model() {
     let workflow = builder.compile().expect("compile the Workflow");
     let next_id = Arc::new(AtomicI64::new(8_271_002));
     let ids = Arc::clone(&next_id);
-    let mut runtime = Runtime::new(8_271_001, workflow)
-        .expect("create Workflow Runtime")
-        .with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
+    let mut runtime =
+        Runtime::with_compile(workflow).with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
     let mut user = Message::new(Role::User);
     user.content.push(Part {
         r#type: "text".into(),
@@ -130,7 +129,13 @@ async fn workflow_runs_embedded_agent_with_real_model() {
         mime_type: None,
     });
     let mut events = runtime
-        .run(Messages::new([user]), Cancellation::new())
+        .run(
+            8_271_001,
+            8_271_001,
+            Messages::new([user]),
+            true,
+            Cancellation::new(),
+        )
         .await
         .expect("run the real Workflow");
 
@@ -214,9 +219,7 @@ async fn workflow_runs_embedded_static_team_with_real_model() {
     builder.add_edge(START, "team").expect("connect START");
     builder.add_edge("team", END).expect("connect END");
     let workflow = builder.compile().expect("compile Team Workflow");
-    let mut runtime = Runtime::new(9_300_001, workflow)
-        .expect("create Workflow Runtime")
-        .with_id_fn(next_team_id);
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(next_team_id);
     let mut user = Message::new(Role::User);
     user.content.push(Part {
         r#type: "text".into(),
@@ -227,7 +230,13 @@ async fn workflow_runs_embedded_static_team_with_real_model() {
         mime_type: None,
     });
     let mut events = runtime
-        .run(Messages::new([user]), Cancellation::new())
+        .run(
+            9_300_001,
+            9_300_001,
+            Messages::new([user]),
+            true,
+            Cancellation::new(),
+        )
         .await
         .expect("run Team Workflow");
     let mut member_events = 0usize;
@@ -285,8 +294,7 @@ async fn workflow_forwards_a_real_partial_complete_after_cancellation() {
         .expect("connect Agent to END");
     let workflow = builder.compile().expect("compile the Workflow");
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
-    let runtime = Runtime::new(8_272_001, workflow)
-        .expect("create Workflow Runtime")
+    let runtime = Runtime::with_compile(workflow)
         .with_checkpoint(checkpoint.clone())
         .with_id_fn(|| 8_272_002);
     let mut user = Message::new(Role::User);
@@ -300,7 +308,13 @@ async fn workflow_forwards_a_real_partial_complete_after_cancellation() {
     });
     let cancellation = Cancellation::new();
     let mut events = runtime
-        .run(Messages::new([user]), cancellation.clone())
+        .run(
+            8_272_001,
+            8_272_001,
+            Messages::new([user]),
+            true,
+            cancellation.clone(),
+        )
         .await
         .expect("run the real Workflow");
 
@@ -381,15 +395,15 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         .expect("add Agent node");
     builder.add_edge(START, "agent").expect("connect START");
     builder.add_edge("agent", END).expect("connect END");
-    let workflow = builder.compile().expect("compile Workflow");
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
-    let runtime = Runtime::new(8_273_001, workflow)
-        .expect("create Workflow Runtime")
+    let session_id = 8_273_002;
+    let chat_id = 8_273_001;
+    let runtime = Runtime::with_compile(builder.compile().expect("compile Workflow"))
         .with_checkpoint(checkpoint.clone())
         .with_id_fn(|| 8_273_003);
 
     let mut user = Message::new(Role::User);
-    user.metadata = serde_json::from_value(json!({"chat_id":8_273_001,"session_id":8_273_002}))
+    user.metadata = serde_json::from_value(json!({"chat_id":chat_id,"session_id":session_id}))
         .expect("valid run identity");
     user.content.push(Part {
         r#type: "text".into(),
@@ -400,7 +414,13 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         mime_type: None,
     });
     let mut events = runtime
-        .run(Messages::new([user]), Cancellation::new())
+        .run(
+            session_id,
+            chat_id,
+            Messages::new([user]),
+            true,
+            Cancellation::new(),
+        )
         .await
         .expect("start Workflow");
     let reply_id = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -436,7 +456,12 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         mime_type: None,
     });
     runtime
-        .reply(Messages::new([approval]), Cancellation::new())
+        .reply(
+            8_273_002,
+            8_273_001,
+            Messages::new([approval]),
+            Cancellation::new(),
+        )
         .await
         .expect("submit approval to the embedded Agent");
     let output = tokio::time::timeout(std::time::Duration::from_secs(60), async {

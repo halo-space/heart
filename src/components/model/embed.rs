@@ -80,7 +80,3 @@ pub trait Embed: Send + Sync {
         request: Request,
     ) -> impl std::future::Future<Output = Result<Message, Error>> + Send;
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_components_model_embed_tests.rs"]
-mod tests;

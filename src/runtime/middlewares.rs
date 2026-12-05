@@ -241,7 +241,3 @@ impl Middlewares {
             .await
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_runtime_middlewares_tests.rs"]
-mod tests;

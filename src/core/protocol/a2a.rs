@@ -389,7 +389,3 @@ fn content_part(part: &HeartPart) -> Result<Part, Error> {
         )),
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_core_protocol_a2a_tests.rs"]
-mod tests;

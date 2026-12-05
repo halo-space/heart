@@ -87,7 +87,3 @@ pub trait Asr: Send + Sync {
         request: Request,
     ) -> impl std::future::Future<Output = Result<Self::Stream, Error>> + Send;
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_components_model_asr_tests.rs"]
-mod tests;

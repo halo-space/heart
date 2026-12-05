@@ -82,7 +82,3 @@ impl Client {
             .map_err(|error| Error::new("SERIALIZATION", error.to_string()))
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_server_client_tests.rs"]
-mod tests;

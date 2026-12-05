@@ -15,7 +15,7 @@ use halo::{
     agent::model::token::Usage,
     agent::node::{Node, Signal, Wait},
     agent::workflow::{
-        Builder, CompiledWorkflow, RetryPolicy, Runtime,
+        Builder, Compile, RetryPolicy, Runtime,
         graph::{self, END, START},
         node,
     },
@@ -42,7 +42,7 @@ impl Node<Messages, Messages, Error> for Approval {
     }
 }
 
-fn approval_workflow(approved: bool) -> CompiledWorkflow {
+fn approval_workflow(approved: bool) -> Compile {
     let mut builder = Builder::new("restored-approval-downstream");
     builder.add_node("source", halo::agent::node::Echo).unwrap();
     builder
@@ -62,8 +62,7 @@ fn restored_external_wait_advances_the_barrier_and_runs_its_downstream() {
         let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
         let ids = Arc::new(AtomicI64::new(8500));
         let ids_for_runtime = ids.clone();
-        let mut original = Runtime::new(908, approval_workflow(false))
-            .unwrap()
+        let mut original = super::tests::test_runtime(908, approval_workflow(false))
             .with_checkpoint(checkpoint.clone())
             .with_id_fn(move || ids_for_runtime.fetch_add(1, Ordering::SeqCst));
         assert_eq!(
@@ -109,7 +108,9 @@ fn restored_external_wait_advances_the_barrier_and_runs_its_downstream() {
 impl Agent for CountedAgent {
     async fn reply(
         &self,
-        _: halo::agent::Input,
+        _: i64,
+        _: i64,
+        _: halo::agent::Messages,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
@@ -119,7 +120,14 @@ impl Agent for CountedAgent {
     }
     type Stream = stream::Iter<std::vec::IntoIter<Result<Event, Error>>>;
 
-    async fn run(&self, _: Input, _stream: bool, _: Cancellation) -> Result<Self::Stream, Error> {
+    async fn run(
+        &self,
+        _: i64,
+        _: i64,
+        _: Input,
+        _stream: bool,
+        _: Cancellation,
+    ) -> Result<Self::Stream, Error> {
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 && self.fail_once {
             return Err(Error::new("TIMEOUT", "temporary child failure"));
         }
@@ -140,7 +148,7 @@ fn workflow(
     first: Arc<AtomicUsize>,
     second: Arc<AtomicUsize>,
     downstream: Arc<AtomicUsize>,
-) -> CompiledWorkflow {
+) -> Compile {
     workflow_at(first, second, Default::default(), downstream, false, false)
 }
 
@@ -151,7 +159,7 @@ fn workflow_at(
     downstream: Arc<AtomicUsize>,
     fail_at_merge: bool,
     nested: bool,
-) -> CompiledWorkflow {
+) -> Compile {
     let mut child = Builder::new("retry-child");
     child
         .add_agent_node(
@@ -240,18 +248,14 @@ fn graph_retry_reuses_successes_at_multiple_depths_and_at_later_steps() {
                 let second = Arc::new(AtomicUsize::new(0));
                 let merge_calls = Arc::new(AtomicUsize::new(0));
                 let downstream = Arc::new(AtomicUsize::new(0));
-                let mut runtime = Runtime::new(
-                    906,
-                    workflow_at(
+                let mut runtime = super::tests::test_runtime(906, workflow_at(
                         first.clone(),
                         second.clone(),
                         merge_calls.clone(),
                         downstream.clone(),
                         fail_at_merge,
                         nested,
-                    ),
-                )
-                .unwrap()
+                    ),)
                 .with_id_fn({
                     let ids = Arc::new(AtomicI64::new(6000));
                     move || ids.fetch_add(1, Ordering::SeqCst)
@@ -324,18 +328,14 @@ fn checkpoint_resumes_an_outer_graph_retry_with_its_original_successes_and_attem
         for nested in [false, true] {
             let first = Arc::new(AtomicUsize::new(0));
             let second = Arc::new(AtomicUsize::new(0));
-            let mut original = Runtime::new(
-                907,
-                workflow_at(
+            let mut original = super::tests::test_runtime(907, workflow_at(
                     first,
                     second,
                     Default::default(),
                     Default::default(),
                     false,
                     nested,
-                ),
-            )
-            .unwrap()
+                ),)
             .with_id_fn({
                 let ids = Arc::new(AtomicI64::new(7000));
                 move || ids.fetch_add(1, Ordering::SeqCst)
@@ -418,8 +418,7 @@ fn graph_node_retry_inherits_successes_without_recounting_their_usage() {
         let downstream = Arc::new(AtomicUsize::new(0));
         let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
         let compiled = workflow(first.clone(), second.clone(), downstream.clone());
-        let mut runtime = Runtime::new(905, compiled)
-            .unwrap()
+        let mut runtime = super::tests::test_runtime(905, compiled)
             .with_checkpoint(checkpoint.clone())
             .with_id_fn({
                 let ids = Arc::new(AtomicI64::new(5000));

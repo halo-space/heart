@@ -39,7 +39,3 @@ pub(crate) fn validate(values: &Map<String, Value>) -> Result<(), Error> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_components_memory_extraction_tests.rs"]
-mod tests;

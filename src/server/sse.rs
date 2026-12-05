@@ -12,7 +12,3 @@ pub fn encode(response: &StreamResponse) -> Result<String, Error> {
         .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?;
     Ok(format!("data: {data}\n\n"))
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_server_sse_tests.rs"]
-mod tests;

@@ -14,6 +14,23 @@ use halo::agent::{Agent, Cancellation, Error, Input as AgentInput, Message, Mess
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
+pub(crate) fn test_runtime(chat_id: i64, workflow: Compile) -> Runtime {
+    let mut runtime = Runtime::with_compile(workflow);
+    let mut engine = super::Engine::new(chat_id, chat_id, runtime.workflow.clone())
+        .expect("construct test Workflow engine");
+    runtime.configure(&mut engine);
+    *runtime
+        .engine
+        .get_mut()
+        .expect("Workflow execution lock poisoned") = Some(super::Slot {
+        session_id: chat_id,
+        chat_id,
+        engine: Some(engine),
+        active: false,
+    });
+    runtime
+}
+
 mod unit {
     use super::*;
     include!("../workflow_runtime.rs");

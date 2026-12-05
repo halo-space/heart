@@ -29,7 +29,3 @@ where
         (self)(input, cancellation).await
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_components_function_tests.rs"]
-mod tests;

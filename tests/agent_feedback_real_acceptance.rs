@@ -11,7 +11,7 @@ use halo::agent::{
     tool::{Call, Tool, ToolDefinition},
 };
 use halo::agent::{Cancellation, Error, Message};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicI64, AtomicUsize, Ordering},
@@ -128,7 +128,7 @@ async fn real_agent_waits_for_feedback_then_continues(count: usize, chat_id: i64
     .unwrap();
     let cancellation = Cancellation::new();
     let mut events = agent
-        .run(input, true, cancellation.clone())
+        .run(813002, chat_id, input, true, cancellation.clone())
         .await
         .expect("start real Agent run");
 
@@ -157,7 +157,12 @@ async fn real_agent_waits_for_feedback_then_continues(count: usize, chat_id: i64
         }))
         .unwrap();
         agent
-            .reply(reply, cancellation.clone())
+            .reply(
+                813002,
+                chat_id,
+                halo::agent::Messages::from(reply),
+                cancellation.clone(),
+            )
             .await
             .expect("deliver user feedback to the waiting run");
     }
@@ -235,7 +240,7 @@ async fn real_parent_delegates_feedback_to_child_and_continues_after_reply() {
     .expect("valid parent input");
     let cancellation = halo::agent::Cancellation::new();
     let mut events = parent
-        .run(input, true, cancellation.clone())
+        .run(813002, 813004, input, true, cancellation.clone())
         .await
         .expect("start live parent Agent");
     let mut observed = Vec::new();
@@ -262,7 +267,12 @@ async fn real_parent_delegates_feedback_to_child_and_continues_after_reply() {
     }))
     .expect("valid child feedback");
     parent
-        .reply(reply, cancellation)
+        .reply(
+            813002,
+            813004,
+            halo::agent::Messages::from(reply),
+            cancellation,
+        )
         .await
         .expect("deliver feedback to the waiting child Step");
 
@@ -334,7 +344,13 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
     .expect("valid parent input");
     let first_parent = make_parent();
     let mut events = first_parent
-        .run(input.clone(), true, halo::agent::Cancellation::new())
+        .run(
+            813002,
+            813005,
+            input.clone(),
+            true,
+            halo::agent::Cancellation::new(),
+        )
         .await
         .expect("start live parent Agent");
     let reply_id = loop {
@@ -359,7 +375,12 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
     }))
     .expect("valid first feedback");
     first_parent
-        .reply(first_reply, halo::agent::Cancellation::new())
+        .reply(
+            813002,
+            813005,
+            halo::agent::Messages::from(first_reply),
+            halo::agent::Cancellation::new(),
+        )
         .await
         .expect("save first feedback");
     assert!(futures_util::poll!(events.next()).is_pending());
@@ -370,18 +391,46 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
     assert_eq!(partial["waits"].as_array().unwrap().len(), 1);
     drop(events);
 
-    // A new Agent instance loads the outer checkpoint. The incoming reply is
-    // the second contribution; no model is allowed to recreate the first wait.
+    // A new Agent instance first rebuilds the waiting scene from the original
+    // input. The reply is submitted through the restored Agent so the saved
+    // first contribution remains part of the same FIFO feedback record.
     let resumed = make_parent();
-    let mut second_reply = input;
+    let mut second_reply = input.clone();
     second_reply
         .metadata
         .insert("reply_id".into(), json!(reply_id));
     second_reply.payload[0].data = json!({"value":"第二份反馈：仍然批准。"});
-    let restored_events = resumed
-        .run(second_reply, true, halo::agent::Cancellation::new())
+    let mut restored_events = Box::pin(
+        resumed
+            .run(
+                813002,
+                813005,
+                input,
+                true,
+                halo::agent::Cancellation::new(),
+            )
+            .await
+            .expect("restore the parent from its outer Checkpoint"),
+    );
+    let restored_poll = futures_util::poll!(restored_events.as_mut().next());
+    if let std::task::Poll::Ready(Some(Ok(Event::Complete { message, .. }))) = &restored_poll {
+        assert_eq!(
+            message.metadata.get("reply_id").and_then(Value::as_i64),
+            Some(reply_id),
+            "recovery may re-deliver the same waiting question, but cannot allocate a new one"
+        );
+    } else if !restored_poll.is_pending() {
+        panic!("restored child did not establish its saved feedback wait: {restored_poll:?}");
+    }
+    resumed
+        .reply(
+            813002,
+            813005,
+            halo::agent::Messages::from(second_reply),
+            halo::agent::Cancellation::new(),
+        )
         .await
-        .expect("restore the parent from its outer Checkpoint");
+        .expect("submit the second feedback to the restored child");
     let tail = tokio::time::timeout(std::time::Duration::from_secs(120), async {
         restored_events.collect::<Vec<_>>().await
     })

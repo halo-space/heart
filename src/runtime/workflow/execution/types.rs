@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::Error;
-use crate::runtime::workflow::CompiledWorkflow;
+use crate::runtime::workflow::Compile;
 use crate::runtime::workflow::graph;
 use crate::runtime::workflow::node::Attempt;
 
@@ -34,7 +34,7 @@ pub(crate) enum Target {
     Node(Arc<dyn graph::ErasedNode + 'static>),
     Agent(Arc<dyn graph::ErasedAgent + 'static>, Option<Value>),
     Graph {
-        workflow: Arc<CompiledWorkflow>,
+        workflow: Arc<Compile>,
         state: Option<Box<graph::State>>,
         history: Option<Box<graph::State>>,
     },

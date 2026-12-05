@@ -382,7 +382,3 @@ pub(crate) fn question(scene: &Value, id: i64) -> Result<bool, Error> {
     }
     Ok(false)
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_wait_tests.rs"]
-mod tests;

@@ -221,7 +221,7 @@ async fn real_team_member_failure_returns_to_leader_context() {
     let mut run_input = input();
     run_input.payload[0].data = json!({"value":"请让 reviewer 执行一次审查。"});
     let events = team
-        .run(run_input, true, Cancellation::new())
+        .run(9_200_002, 9_200_001, run_input, true, Cancellation::new())
         .await
         .expect("start Team");
     let tail = tokio::time::timeout(std::time::Duration::from_secs(90), async {
@@ -264,7 +264,7 @@ async fn real_team_cancellation_propagates_to_active_member() {
         .expect("build Team");
     let cancellation = Cancellation::new();
     let mut events = team
-        .run(input(), true, cancellation.clone())
+        .run(9_200_002, 9_200_001, input(), true, cancellation.clone())
         .await
         .expect("start Team");
     let mut saw_member = false;
@@ -325,7 +325,7 @@ async fn real_team_planner_task_assigns_member_and_reuses_agent_graph() {
         "value": "请让 researcher 只回复 RESEARCH_OK。"
     });
     let events = team
-        .run(plan_input, true, Cancellation::new())
+        .run(9_200_002, 9_200_001, plan_input, true, Cancellation::new())
         .await
         .expect("start planned Team");
     let tail = tokio::time::timeout(std::time::Duration::from_secs(120), async {
@@ -372,7 +372,7 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
         .expect("build Team");
     let cancellation = Cancellation::new();
     let mut events = team
-        .run(input(), true, cancellation.clone())
+        .run(9_200_002, 9_200_001, input(), true, cancellation.clone())
         .await
         .expect("start Team");
     let mut observed = Vec::new();
@@ -394,9 +394,14 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
     let mut reply = input();
     reply.metadata.insert("reply_id".into(), json!(reply_id));
     reply.payload[0].data = json!({"value":"批准发布。"});
-    team.reply(reply, cancellation.clone())
-        .await
-        .expect("reply to member");
+    team.reply(
+        9_200_002,
+        9_200_001,
+        halo::agent::Messages::from(reply),
+        cancellation.clone(),
+    )
+    .await
+    .expect("reply to member");
     let mut tail: Vec<Result<Event, Error>> = Vec::new();
     while let Some(event) = tokio::time::timeout(std::time::Duration::from_secs(90), events.next())
         .await
@@ -411,9 +416,14 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
                 .metadata
                 .insert("reply_id".into(), json!(reply_id));
             next_reply.payload[0].data = json!({"value":"批准发布。"});
-            team.reply(next_reply, cancellation.clone())
-                .await
-                .expect("reply to the next Team approval");
+            team.reply(
+                9_200_002,
+                9_200_001,
+                halo::agent::Messages::from(next_reply),
+                cancellation.clone(),
+            )
+            .await
+            .expect("reply to the next Team approval");
         }
         tail.push(Ok(event));
     }
@@ -468,7 +478,13 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
         .insert("chat_id".into(), json!(9200003));
     let first = build_team();
     let mut events = first
-        .run(first_input.clone(), true, Cancellation::new())
+        .run(
+            9_200_002,
+            9_200_003,
+            first_input.clone(),
+            true,
+            Cancellation::new(),
+        )
         .await
         .expect("start Team");
     let mut observed = Vec::new();
@@ -499,11 +515,36 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
     reply.payload[0].data = json!({"value":"批准发布。"});
     let resumed = build_team();
     let cancellation = Cancellation::new();
-    let restored = resumed
-        .run(reply, true, cancellation.clone())
+    let mut restored = resumed
+        .run(
+            9_200_002,
+            9_200_003,
+            first_input.clone(),
+            true,
+            cancellation.clone(),
+        )
         .await
         .expect("restore Team from Checkpoint");
-    futures_util::pin_mut!(restored);
+    let restored_question =
+        tokio::time::timeout(std::time::Duration::from_secs(180), restored.next())
+            .await
+            .expect("restored Team should present the saved approval")
+            .expect("restored Team should keep the approval stream open")
+            .expect("restored Team approval event");
+    assert!(matches!(
+        restored_question,
+        Event::Complete { ref message, .. }
+            if message.metadata.get("reply_id").and_then(Value::as_i64) == Some(reply_id)
+    ));
+    resumed
+        .reply(
+            9_200_002,
+            9_200_003,
+            halo::agent::Messages::from(reply),
+            cancellation.clone(),
+        )
+        .await
+        .expect("submit approval to restored Team");
     let mut tail: Vec<Result<Event, Error>> = Vec::new();
     while let Some(event) =
         tokio::time::timeout(std::time::Duration::from_secs(180), restored.next())
@@ -520,7 +561,12 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
                 .insert("reply_id".into(), json!(reply_id));
             next_reply.payload[0].data = json!({"value":"批准发布。"});
             resumed
-                .reply(next_reply, cancellation.clone())
+                .reply(
+                    9_200_002,
+                    9_200_003,
+                    halo::agent::Messages::from(next_reply),
+                    cancellation.clone(),
+                )
                 .await
                 .expect("reply to the next Team approval");
         }
@@ -576,7 +622,7 @@ async fn real_team_serializes_same_member_tasks_and_runs_other_members_concurren
     run_input.payload[0].data =
         json!({"value":"请 researcher 做两次独立研究，再让 coder 做一次编码。"});
     let mut events = team
-        .run(run_input, true, Cancellation::new())
+        .run(9_200_002, 9_200_001, run_input, true, Cancellation::new())
         .await
         .expect("start Team");
     let mut member_execs = 0usize;
@@ -622,7 +668,7 @@ async fn real_team_handoff_transfers_control_to_member() {
         .expect("build Team with Handoff");
 
     let events = team
-        .run(input(), true, Cancellation::new())
+        .run(9_200_002, 9_200_001, input(), true, Cancellation::new())
         .await
         .expect("start Team Handoff");
     let events = tokio::time::timeout(std::time::Duration::from_secs(120), async {
@@ -679,7 +725,13 @@ async fn real_team_handoff_waits_for_reply_then_finishes() {
         .metadata
         .insert("chat_id".into(), json!(9_300_101));
     let mut events = team
-        .run(first_input.clone(), true, cancellation.clone())
+        .run(
+            9_200_002,
+            9_300_101,
+            first_input.clone(),
+            true,
+            cancellation.clone(),
+        )
         .await
         .expect("start Handoff");
     let reply_id = loop {
@@ -694,12 +746,17 @@ async fn real_team_handoff_waits_for_reply_then_finishes() {
             break reply_id;
         }
     };
-    let mut reply = first_input;
+    let mut reply = first_input.clone();
     reply.metadata.insert("reply_id".into(), json!(reply_id));
     reply.payload[0].data = json!({"value":"批准。"});
-    team.reply(reply, cancellation)
-        .await
-        .expect("reply to reviewer");
+    team.reply(
+        9_200_002,
+        9_300_101,
+        halo::agent::Messages::from(reply),
+        cancellation,
+    )
+    .await
+    .expect("reply to reviewer");
     let tail = tokio::time::timeout(std::time::Duration::from_secs(180), async {
         events.collect::<Vec<_>>().await
     })
@@ -756,7 +813,13 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
     let first = build_team();
     let cancellation = Cancellation::new();
     let mut events = first
-        .run(first_input.clone(), true, cancellation)
+        .run(
+            9_200_002,
+            9_300_102,
+            first_input.clone(),
+            true,
+            cancellation,
+        )
         .await
         .expect("start Handoff with Checkpoint");
     let reply_id = loop {
@@ -778,13 +841,35 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
     assert_eq!(saved["status"], "waiting");
     drop(events);
 
-    let mut reply = first_input;
+    let mut reply = first_input.clone();
     reply.metadata.insert("reply_id".into(), json!(reply_id));
     reply.payload[0].data = json!({"value":"批准。"});
-    let restored = build_team()
-        .run(reply, true, Cancellation::new())
+    let restored_team = build_team();
+    let restored = restored_team
+        .run(9_200_002, 9_300_102, first_input, true, Cancellation::new())
         .await
         .expect("restore Handoff");
+    let mut restored = Box::pin(restored);
+    let restored_question =
+        tokio::time::timeout(std::time::Duration::from_secs(90), restored.next())
+            .await
+            .expect("restored Handoff should present the saved approval")
+            .expect("restored Handoff should keep the approval stream open")
+            .expect("restored Handoff approval event");
+    assert!(matches!(
+        restored_question,
+        Event::Complete { ref message, .. }
+            if message.metadata.get("reply_id").and_then(Value::as_i64) == Some(reply_id)
+    ));
+    restored_team
+        .reply(
+            9_200_002,
+            9_300_102,
+            halo::agent::Messages::from(reply),
+            Cancellation::new(),
+        )
+        .await
+        .expect("submit approval to restored Handoff");
     let tail = tokio::time::timeout(std::time::Duration::from_secs(90), async {
         restored.collect::<Vec<_>>().await
     })
@@ -840,7 +925,7 @@ async fn real_team_handoff_failure_returns_direct_error_and_saves_member_state()
         .metadata
         .insert("chat_id".into(), json!(9_300_103));
     let events = team
-        .run(run_input, true, Cancellation::new())
+        .run(9_200_002, 9_300_103, run_input, true, Cancellation::new())
         .await
         .expect("start Handoff failure");
     let events = tokio::time::timeout(std::time::Duration::from_secs(120), async {
@@ -906,7 +991,7 @@ async fn real_team_handoff_cancellation_closes_run_and_preserves_member_state() 
         .metadata
         .insert("chat_id".into(), json!(9_300_104));
     let mut events = team
-        .run(run_input, true, cancellation.clone())
+        .run(9_200_002, 9_300_104, run_input, true, cancellation.clone())
         .await
         .expect("start cancellable Handoff");
     let mut saw_member = false;

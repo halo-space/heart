@@ -63,7 +63,3 @@ impl<T: Checkpoint + ?Sized> Checkpoint for Arc<T> {
         self.as_ref().validate_state(state)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_components_checkpoint_tests.rs"]
-mod tests;

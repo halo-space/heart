@@ -218,6 +218,7 @@ pub struct State {
     pub execution: Option<Execution>,
 }
 
+#[allow(dead_code)]
 impl State {
     pub(crate) fn can_transition_to(&self, next: &Status) -> bool {
         matches!(
@@ -269,7 +270,6 @@ impl State {
             .ok_or_else(|| Error::new("INVALID_STATE", "agent node has no current attempt"))
     }
 
-    #[cfg(test)]
     pub(crate) fn add_attempt(&mut self) -> Result<(), Error> {
         let execution = self
             .execution
@@ -343,7 +343,3 @@ fn now_millis() -> i64 {
         .and_then(|duration| i64::try_from(duration.as_millis()).ok())
         .unwrap_or(0)
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_node_tests.rs"]
-mod tests;

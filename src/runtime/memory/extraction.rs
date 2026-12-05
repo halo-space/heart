@@ -207,13 +207,13 @@ pub(super) trait Progress {
     ) -> impl std::future::Future<Output = Result<(), Error>> + Send;
 }
 
-pub(super) async fn resume_job<L: LongMemory, P: Progress>(
+pub(super) async fn resume_job<L: LongMemory, P: Progress, F: Fn() -> i64 + Clone>(
     job: &mut Job,
     progress: &mut P,
     component: &crate::runtime::memory::extraction::Configured,
     store: &L,
     vectorizer: Option<crate::runtime::memory::Vectorizer>,
-    next_id: fn() -> i64,
+    next_id: F,
     cancellation: &Cancellation,
 ) -> Result<(), Error> {
     // Extraction is a background model call without a foreground Event. Its
@@ -271,7 +271,7 @@ pub(super) async fn resume_job<L: LongMemory, P: Progress>(
             store,
             vectorizer.as_ref(),
             &trace,
-            next_id,
+            next_id.clone(),
             cancellation,
         )
         .await;
@@ -316,7 +316,7 @@ pub(super) async fn resume_job<L: LongMemory, P: Progress>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn prepare<L: LongMemory>(
+async fn prepare<L: LongMemory, F: Fn() -> i64>(
     task: &mut Task,
     user_id: i64,
     from: i64,
@@ -325,7 +325,7 @@ async fn prepare<L: LongMemory>(
     store: &L,
     vectorizer: Option<&crate::runtime::memory::Vectorizer>,
     trace: &Root,
-    next_id: fn() -> i64,
+    next_id: F,
     cancellation: &Cancellation,
 ) -> Result<bool, Error> {
     let current = cancellable(
@@ -513,7 +513,3 @@ fn invalid() -> Error {
         "invalid long memory transformation or backend response",
     )
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_memory_extraction_tests.rs"]
-mod tests;

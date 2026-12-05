@@ -87,7 +87,3 @@ pub mod __tool {
     pub use serde;
     pub use serde_json;
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/embedded/src_lib_tests.rs"]
-mod tests;

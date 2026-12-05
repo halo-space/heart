@@ -328,13 +328,16 @@ impl Handle {
             None => Poll::Pending,
         }
     }
-    pub(crate) async fn ask(
+    pub(crate) async fn ask<F>(
         &self,
         call: &Call,
         reason: &str,
-        id_fn: fn() -> i64,
+        id_fn: F,
         cancellation: &Cancellation,
-    ) -> Result<(), Error> {
+    ) -> Result<(), Error>
+    where
+        F: Fn() -> i64,
+    {
         let chat_id = self
             .0
             .metadata
@@ -427,11 +430,3 @@ impl Handle {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_reply_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_external_reply_tests.rs"]
-mod external_reply_tests;

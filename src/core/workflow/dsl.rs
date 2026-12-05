@@ -1,7 +1,7 @@
 //! Parser and validator for the serializable Heart Native Workflow DSL.
 //!
 //! This module never creates Runtime state, executes user code, or looks up a
-//! function by name. It validates the static graph document. Core component
+//! function by name. It validates the static graph data. Core component
 //! binding and Runtime executor binding happen after parsing.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -15,43 +15,44 @@ pub const CURRENT_VERSION: u32 = 2;
 pub const START: &str = "START";
 pub const END: &str = "END";
 
-/// Parse and validate one Heart Native DSL JSON value.
-pub fn parse(value: Value) -> Result<Document, Error> {
-    Document::parse(value)
+/// Validate one Heart Native DSL JSON value.
+pub fn parse(value: &Value) -> Result<(), Error> {
+    parse_value(value.clone()).map(|_| ())
 }
 
-/// A serializable, executable-agnostic Native DSL document.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+/// Parsed DSL fields used only while constructing a Workflow Builder.
+///
+/// This is an implementation detail. Applications pass the original JSON
+/// value to `workflow::from_dsl` and never construct or receive this type.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Document {
-    pub version: u32,
-    pub definition_id: String,
-    pub nodes: BTreeMap<String, Node>,
-    pub edges: Vec<Edge>,
+pub(crate) struct Parsed {
+    pub(crate) version: u32,
+    pub(crate) definition_id: String,
+    pub(crate) nodes: BTreeMap<String, Node>,
+    pub(crate) edges: Vec<Edge>,
     #[serde(default)]
     /// Join-edge declarations. Each entry describes a relation between
     /// existing nodes, never a node.
-    pub join_edges: Vec<JoinEdge>,
+    pub(crate) join_edges: Vec<JoinEdge>,
     #[serde(default)]
-    pub conditions: Vec<Condition>,
+    pub(crate) conditions: Vec<Condition>,
     #[serde(default)]
-    pub fan_outs: Vec<FanOut>,
+    pub(crate) fan_outs: Vec<FanOut>,
     #[serde(default)]
-    pub loops: Vec<Loop>,
+    pub(crate) loops: Vec<Loop>,
     #[serde(default)]
-    pub failures: Vec<Failure>,
+    pub(crate) failures: Vec<Failure>,
 }
 
-impl Document {
-    /// Parse and validate a JSON value without creating a Runtime or binding
-    /// executable functions.
-    pub fn parse(value: Value) -> Result<Self, Error> {
-        let document: Self = serde_json::from_value(value)
-            .map_err(|error| invalid(format!("invalid workflow DSL: {error}")))?;
-        document.validate()?;
-        Ok(document)
-    }
+pub(crate) fn parse_value(value: Value) -> Result<Parsed, Error> {
+    let parsed: Parsed = serde_json::from_value(value)
+        .map_err(|error| invalid(format!("invalid workflow DSL: {error}")))?;
+    parsed.validate()?;
+    Ok(parsed)
+}
 
+impl Parsed {
     /// Validate the complete static graph and every node's local contract.
     pub fn validate(&self) -> Result<(), Error> {
         if self.version != CURRENT_VERSION {
@@ -668,7 +669,3 @@ fn validate_node_id(node_id: &str) -> Result<(), Error> {
 fn invalid(message: impl Into<String>) -> Error {
     Error::new("INVALID_ARGUMENTS", message)
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_core_workflow_dsl_tests.rs"]
-mod tests;

@@ -13,9 +13,8 @@ use halo::{
     agent::model::content::part::{self, Part},
     agent::node::{Node, Signal},
     agent::tool::{Call, Tool, ToolDefinition},
-    agent::workflow::dsl::parse,
     agent::workflow::{
-        Builder, Runtime,
+        Builder, Runtime, from_dsl,
         graph::{END, FieldSource, InputBinding, NodeAttrs, START, Schema},
         tool::ToolNode,
     },
@@ -150,11 +149,16 @@ fn document() -> serde_json::Value {
     })
 }
 
+fn dsl_node(value: &Value, node_id: &str) -> halo::agent::workflow::dsl::Node {
+    serde_json::from_value(value["nodes"][node_id].clone()).expect("valid DSL node")
+}
+
 #[tokio::test]
 async fn executes_page_function_with_real_python_and_local_sandbox() {
-    let document = parse(document()).expect("DSL should parse");
-    let node = &document.nodes["add"];
-    let executor = Code::from_dsl(Local::new(Config::default()).expect("local config"), node)
+    let value = document();
+    halo::agent::workflow::dsl::parse(&value).expect("DSL should parse");
+    let node = dsl_node(&value, "add");
+    let executor = Code::from_dsl(Local::new(Config::default()).expect("local config"), &node)
         .expect("code node should compile");
     let input = Object(BTreeMap::from([
         ("left".into(), Value::from(2)),
@@ -173,9 +177,10 @@ async fn executes_page_function_with_real_python_and_local_sandbox() {
 
 #[tokio::test]
 async fn input_schema_rejects_before_starting_page_code() {
-    let document = parse(document()).expect("DSL should parse");
-    let node = &document.nodes["add"];
-    let executor = Code::from_dsl(Local::new(Config::default()).expect("local config"), node)
+    let value = document();
+    halo::agent::workflow::dsl::parse(&value).expect("DSL should parse");
+    let node = dsl_node(&value, "add");
+    let executor = Code::from_dsl(Local::new(Config::default()).expect("local config"), &node)
         .expect("code node should compile");
     let input = Object(BTreeMap::from([("left".into(), Value::from(2))]));
 
@@ -190,9 +195,9 @@ async fn input_schema_rejects_before_starting_page_code() {
 async fn output_schema_rejects_real_page_code_results() {
     let mut value = document();
     value["nodes"]["add"]["config"]["source"] = json!("def add(value): return {'wrong': 0}");
-    let document = parse(value).expect("DSL should parse");
-    let node = &document.nodes["add"];
-    let executor = Code::from_dsl(Local::new(Config::default()).expect("local config"), node)
+    halo::agent::workflow::dsl::parse(&value).expect("DSL should parse");
+    let node = dsl_node(&value, "add");
+    let executor = Code::from_dsl(Local::new(Config::default()).expect("local config"), &node)
         .expect("code node should compile");
     let input = Object(BTreeMap::from([
         ("left".into(), Value::from(2)),
@@ -208,9 +213,10 @@ async fn output_schema_rejects_real_page_code_results() {
 
 #[test]
 fn code_executor_can_be_bound_as_a_normal_workflow_node() {
-    let document = parse(document()).expect("DSL should parse");
-    let node = &document.nodes["add"];
-    let code = Code::from_dsl(Local::new(Config::default()).expect("local config"), node)
+    let value = document();
+    halo::agent::workflow::dsl::parse(&value).expect("DSL should parse");
+    let node = dsl_node(&value, "add");
+    let code = Code::from_dsl(Local::new(Config::default()).expect("local config"), &node)
         .expect("code node should compile");
     let schema = Schema {
         input: node.schema.input.clone(),
@@ -236,9 +242,10 @@ fn code_executor_can_be_bound_as_a_normal_workflow_node() {
 
 #[tokio::test]
 async fn page_code_node_reads_a_start_field_through_workflow_runtime() {
-    let document = parse(document()).expect("DSL should parse");
-    let node = &document.nodes["add"];
-    let code = Code::from_dsl(Local::new(Config::default()).expect("local config"), node)
+    let value = document();
+    halo::agent::workflow::dsl::parse(&value).expect("DSL should parse");
+    let node = dsl_node(&value, "add");
+    let code = Code::from_dsl(Local::new(Config::default()).expect("local config"), &node)
         .expect("code executor should compile");
     let schema = Schema {
         input: node.schema.input.clone(),
@@ -278,12 +285,10 @@ async fn page_code_node_reads_a_start_field_through_workflow_runtime() {
     builder.add_edge(START, "add").expect("connect START");
     builder.add_edge("add", END).expect("connect END");
     let workflow = builder.compile().expect("compile workflow");
-    let mut runtime = Runtime::new(41, workflow)
-        .expect("create runtime")
-        .with_id_fn(|| 42);
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(|| 42);
     let input = Messages::new([Message::function(json!({"left": 2, "right": 3}))]);
     let mut events = runtime
-        .run(input, Cancellation::new())
+        .run(41, 41, input, true, Cancellation::new())
         .await
         .expect("start workflow");
     while let Some(event) = events.next().await {
@@ -301,18 +306,15 @@ async fn page_code_node_reads_a_start_field_through_workflow_runtime() {
 
 #[tokio::test]
 async fn native_dsl_binds_page_code_and_runs_without_manual_graph_rebuild() {
-    let document = parse(document()).expect("DSL should parse");
-    let mut builder = Builder::from_dsl(document).expect("create DSL builder");
+    let mut builder = from_dsl(document()).expect("create DSL builder");
     builder
         .bind_code("add", Local::new(Config::default()).expect("local sandbox"))
         .expect("bind page code");
     let workflow = builder.compile().expect("compile bound DSL");
-    let mut runtime = Runtime::new(43, workflow)
-        .expect("create runtime")
-        .with_id_fn(|| 44);
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(|| 44);
     let input = Messages::new([Message::function(json!({"left": 4, "right": 6}))]);
     let mut events = runtime
-        .run(input, Cancellation::new())
+        .run(43, 43, input, true, Cancellation::new())
         .await
         .expect("start DSL workflow");
     while let Some(event) = events.next().await {
@@ -398,8 +400,7 @@ async fn native_dsl_binds_a_page_route_and_runs_the_selected_branch() {
         "conditions": [{"from": "route", "to": ["left", "right"]}]
     });
 
-    let document = parse(value).expect("conditional DSL should parse");
-    let mut builder = Builder::from_dsl(document).expect("create DSL builder");
+    let mut builder = from_dsl(value).expect("create DSL builder");
     builder
         .bind_code(
             "route",
@@ -432,12 +433,10 @@ async fn native_dsl_binds_a_page_route_and_runs_the_selected_branch() {
         let next_id = std::sync::Arc::clone(&next_id);
         std::sync::Arc::new(move || next_id.fetch_add(1, std::sync::atomic::Ordering::AcqRel))
     };
-    let mut runtime = Runtime::new(45, workflow)
-        .expect("create runtime")
-        .with_id_fn(move || ids());
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(move || ids());
     let input = Messages::new([Message::function(json!({"route": "right"}))]);
     let mut events = runtime
-        .run(input, Cancellation::new())
+        .run(45, 45, input, true, Cancellation::new())
         .await
         .expect("start conditional DSL workflow");
     while let Some(event) = events.next().await {
@@ -576,8 +575,7 @@ async fn native_dsl_runs_fan_out_and_join_with_page_code() {
         ]
     });
 
-    let document = parse(value).expect("fan-out and Join DSL should parse");
-    let mut builder = Builder::from_dsl(document).expect("create DSL builder");
+    let mut builder = from_dsl(value).expect("create DSL builder");
     for (node_id, label) in [
         ("split", "split"),
         ("left", "left"),
@@ -597,12 +595,10 @@ async fn native_dsl_runs_fan_out_and_join_with_page_code() {
         let next_id = std::sync::Arc::clone(&next_id);
         std::sync::Arc::new(move || next_id.fetch_add(1, std::sync::atomic::Ordering::AcqRel))
     };
-    let mut runtime = Runtime::new(47, workflow)
-        .expect("create runtime")
-        .with_id_fn(move || ids());
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(move || ids());
     let input = Messages::new([Message::function(json!({"seed": 4}))]);
     let mut events = runtime
-        .run(input, Cancellation::new())
+        .run(47, 47, input, true, Cancellation::new())
         .await
         .expect("start fan-out and Join DSL workflow");
     while let Some(event) = events.next().await {
@@ -666,8 +662,7 @@ async fn native_dsl_routes_page_code_failure_to_a_handler() {
         "failures": [{"from": ["failed"], "to": ["handler"], "on": "node_failed"}]
     });
 
-    let document = parse(value).expect("failure DSL should parse");
-    let mut builder = Builder::from_dsl(document).expect("create DSL builder");
+    let mut builder = from_dsl(value).expect("create DSL builder");
     builder
         .bind_code(
             "failed",
@@ -686,12 +681,10 @@ async fn native_dsl_routes_page_code_failure_to_a_handler() {
         let next_id = std::sync::Arc::clone(&next_id);
         std::sync::Arc::new(move || next_id.fetch_add(1, std::sync::atomic::Ordering::AcqRel))
     };
-    let mut runtime = Runtime::new(51, workflow)
-        .expect("create runtime")
-        .with_id_fn(move || ids());
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(move || ids());
     let input = Messages::new([Message::function(json!({"request": "check"}))]);
     let mut events = runtime
-        .run(input, Cancellation::new())
+        .run(51, 51, input, true, Cancellation::new())
         .await
         .expect("start failure DSL workflow");
     while let Some(event) = events.next().await {
@@ -780,8 +773,7 @@ async fn native_dsl_passes_structured_values_across_a_page_code_loop() {
         "loops": [{"from": "second", "to": "first"}]
     });
 
-    let document = parse(value).expect("loop DSL should parse");
-    let mut builder = Builder::from_dsl(document).expect("create DSL builder");
+    let mut builder = from_dsl(value).expect("create DSL builder");
     builder
         .bind_code(
             "first",
@@ -807,12 +799,10 @@ async fn native_dsl_passes_structured_values_across_a_page_code_loop() {
         let next_id = std::sync::Arc::clone(&next_id);
         std::sync::Arc::new(move || next_id.fetch_add(1, std::sync::atomic::Ordering::AcqRel))
     };
-    let mut runtime = Runtime::new(53, workflow)
-        .expect("create runtime")
-        .with_id_fn(move || ids());
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(move || ids());
     let input = Messages::new([Message::function(json!({"count": 0}))]);
     let mut events = runtime
-        .run(input, Cancellation::new())
+        .run(53, 53, input, true, Cancellation::new())
         .await
         .expect("start loop DSL workflow");
     while let Some(event) = events.next().await {
@@ -839,8 +829,7 @@ async fn native_dsl_passes_structured_values_across_a_page_code_loop() {
 
 #[test]
 fn native_dsl_compile_rejects_unbound_nodes() {
-    let document = parse(document()).expect("DSL should parse");
-    let builder = Builder::from_dsl(document).expect("create DSL builder");
+    let builder = from_dsl(document()).expect("create DSL builder");
     assert_eq!(builder.compile().unwrap_err().code, "UNBOUND_NODE");
 }
 
@@ -865,17 +854,14 @@ async fn native_dsl_binds_and_executes_a_tool_node() {
         ]
     });
 
-    let document = parse(value).expect("tool DSL should parse");
-    let mut builder = Builder::from_dsl(document).expect("create tool DSL builder");
+    let mut builder = from_dsl(value).expect("create tool DSL builder");
     builder
         .bind_tool("weather", ToolNode::new(WeatherTool))
         .expect("bind the ToolNode");
     let workflow = builder.compile().expect("compile tool DSL");
-    let mut runtime = Runtime::new(61, workflow)
-        .expect("create tool runtime")
-        .with_id_fn(|| 62);
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(|| 62);
     let mut events = runtime
-        .run(tool_call_input(), Cancellation::new())
+        .run(61, 61, tool_call_input(), true, Cancellation::new())
         .await
         .expect("start tool DSL workflow");
     while let Some(event) = events.next().await {
@@ -929,8 +915,7 @@ async fn native_dsl_binds_and_executes_a_compiled_child_graph() {
         ]
     });
 
-    let document = parse(value).expect("child graph DSL should parse");
-    let mut builder = Builder::from_dsl(document).expect("create parent DSL builder");
+    let mut builder = from_dsl(value).expect("create parent DSL builder");
     builder
         .bind_graph("child", &child)
         .expect("bind compiled child graph");
@@ -944,12 +929,10 @@ async fn native_dsl_binds_and_executes_a_compiled_child_graph() {
         "child-flow"
     );
 
-    let mut runtime = Runtime::new(63, workflow)
-        .expect("create parent runtime")
-        .with_id_fn(|| 64);
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(|| 64);
     let input = Messages::new([Message::function(json!({"value": "from-parent"}))]);
     let mut events = runtime
-        .run(input, Cancellation::new())
+        .run(63, 63, input, true, Cancellation::new())
         .await
         .expect("start child graph workflow");
     while let Some(event) = events.next().await {
@@ -999,9 +982,8 @@ async fn native_dsl_retries_a_failed_node_and_keeps_both_attempts() {
         ]
     });
 
-    let document = parse(value).expect("retry DSL should parse");
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut builder = Builder::from_dsl(document).expect("create retry DSL builder");
+    let mut builder = from_dsl(value).expect("create retry DSL builder");
     builder
         .bind_node(
             "retry",
@@ -1011,12 +993,10 @@ async fn native_dsl_retries_a_failed_node_and_keeps_both_attempts() {
         )
         .expect("bind flaky node");
     let workflow = builder.compile().expect("compile retry DSL");
-    let mut runtime = Runtime::new(65, workflow)
-        .expect("create retry runtime")
-        .with_id_fn(|| 66);
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(|| 66);
     let input = Messages::new([Message::function(json!({"value": "retry-me"}))]);
     let mut events = runtime
-        .run(input, Cancellation::new())
+        .run(65, 65, input, true, Cancellation::new())
         .await
         .expect("start retry workflow");
     while let Some(event) = events.next().await {
@@ -1048,20 +1028,18 @@ async fn native_dsl_retries_a_failed_node_and_keeps_both_attempts() {
 
 #[tokio::test]
 async fn native_dsl_persists_and_restores_the_completed_state() {
-    let document = parse(document()).expect("DSL should parse");
-    let mut builder = Builder::from_dsl(document).expect("create DSL builder");
+    let mut builder = from_dsl(document()).expect("create DSL builder");
     builder
         .bind_code("add", Local::new(Config::default()).expect("local sandbox"))
         .expect("bind page code");
     let workflow = builder.compile().expect("compile DSL");
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
-    let runtime = Runtime::new(67, workflow.clone())
-        .expect("create runtime")
+    let runtime = Runtime::with_compile(workflow.clone())
         .with_checkpoint(checkpoint.clone())
         .with_id_fn(|| 68);
     let input = Messages::new([Message::function(json!({"left": 7, "right": 8}))]);
     let mut events = runtime
-        .run(input, Cancellation::new())
+        .run(67, 67, input, true, Cancellation::new())
         .await
         .expect("start checkpointed DSL workflow");
     while let Some(event) = events.next().await {
@@ -1115,8 +1093,7 @@ async fn native_dsl_records_a_waiting_node_without_activating_downstream() {
             {"from": "after", "to": "END"}
         ]
     });
-    let document = parse(value).expect("wait DSL should parse");
-    let mut builder = Builder::from_dsl(document).expect("create wait DSL builder");
+    let mut builder = from_dsl(value).expect("create wait DSL builder");
     builder
         .bind_node("review", WaitMessages)
         .expect("bind wait node");
@@ -1125,13 +1102,15 @@ async fn native_dsl_records_a_waiting_node_without_activating_downstream() {
         .expect("bind downstream node");
     let workflow = builder.compile().expect("compile wait DSL");
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
-    let mut runtime = Runtime::new(73, workflow)
-        .expect("create wait runtime")
+    let mut runtime = Runtime::with_compile(workflow)
         .with_checkpoint(checkpoint.clone())
         .with_id_fn(|| 74);
     let mut events = runtime
         .run(
+            73,
+            73,
             Messages::new([Message::function(json!({"value": "review-me"}))]),
+            true,
             Cancellation::new(),
         )
         .await
@@ -1177,15 +1156,12 @@ async fn native_dsl_cancellation_marks_the_active_node_cancelled() {
             {"from": "slow", "to": "END"}
         ]
     });
-    let document = parse(value).expect("cancel DSL should parse");
-    let mut builder = Builder::from_dsl(document).expect("create cancel DSL builder");
+    let mut builder = from_dsl(value).expect("create cancel DSL builder");
     builder
         .bind_node("slow", SlowValue)
         .expect("bind slow node");
     let workflow = builder.compile().expect("compile cancel DSL");
-    let mut runtime = Runtime::new(69, workflow)
-        .expect("create cancel runtime")
-        .with_id_fn(|| 70);
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(|| 70);
     let cancellation = Cancellation::new();
     let signal = cancellation.clone();
     tokio::spawn(async move {
@@ -1194,7 +1170,10 @@ async fn native_dsl_cancellation_marks_the_active_node_cancelled() {
     });
     let mut events = runtime
         .run(
+            69,
+            69,
             Messages::new([Message::function(json!({"value": "cancel-me"}))]),
+            true,
             cancellation,
         )
         .await

@@ -121,7 +121,7 @@ async fn run(react: bool, with_tool: bool) -> (Vec<Request>, Vec<Event>, Value) 
         builder
             .build()
             .unwrap()
-            .run(input, true, Cancellation::new())
+            .run(2001, 1001, input, true, Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -137,7 +137,7 @@ async fn run(react: bool, with_tool: bool) -> (Vec<Request>, Vec<Event>, Value) 
         builder
             .build()
             .unwrap()
-            .run(input, true, Cancellation::new())
+            .run(2001, 1001, input, true, Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()

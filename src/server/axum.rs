@@ -336,7 +336,3 @@ fn json_result<T: Serialize>(id: Value, result: Result<T, Error>) -> HttpRespons
         Err(error) => Json(Response::from_error(id, &error)).into_response(),
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_server_axum_tests.rs"]
-mod tests;

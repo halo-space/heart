@@ -162,7 +162,3 @@ fn value_to_text(value: &Value) -> Result<String, Error> {
         )),
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_components_prompt_tests.rs"]
-mod tests;

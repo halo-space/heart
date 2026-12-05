@@ -7,6 +7,7 @@
 use super::*;
 use crate::components::tool::validate_message;
 
+#[allow(dead_code)]
 impl Dispatch {
     pub async fn execute(
         &self,
@@ -23,7 +24,6 @@ impl Dispatch {
 
     /// Run validation, before and call for the internal direct-dispatch tests
     /// and callers that intentionally stop before the after hook.
-    #[cfg(test)]
     pub(crate) async fn call(
         &self,
         call: Call,
@@ -113,7 +113,6 @@ impl Dispatch {
     }
 
     /// Count currently prepared Tools, including the shared Skill reader.
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.tools.len()
     }

@@ -148,7 +148,3 @@ where
         .await
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_core_permission_tests.rs"]
-mod tests;

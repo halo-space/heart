@@ -145,7 +145,3 @@ pub mod retry {
 }
 
 pub use retry::Policy as RetryPolicy;
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_components_middleware_tests.rs"]
-mod tests;

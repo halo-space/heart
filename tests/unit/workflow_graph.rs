@@ -110,7 +110,7 @@ fn rejects_scalar_node_and_invalid_graph() {
 fn state_usage_is_recomputed_from_attempt_details() {
     let builder = single();
     let workflow = builder.compile().unwrap();
-    let mut state = State::new(1, workflow.definition());
+    let mut state = State::new(1, 1, workflow.definition());
     state.nodes.get_mut("answer").unwrap().executions.insert(
         11,
         halo::agent::workflow::node::Execution {
@@ -138,7 +138,7 @@ fn usage_recomputation_preserves_retry_details_without_double_counting_child() {
     use halo::agent::workflow::node::{Attempt, Execution};
 
     let workflow = single().compile().unwrap();
-    let mut child = State::new(1, workflow.definition());
+    let mut child = State::new(1, 1, workflow.definition());
     let make_usage = |total, private| Usage {
         input: Some(total - 2),
         output: Some(2),
@@ -171,7 +171,7 @@ fn usage_recomputation_preserves_retry_details_without_double_counting_child() {
     // Deliberately stale persisted aggregates must not become another
     // billable record after restore or another consistency commit.
     child.usage = Some(make_usage(99, "stale"));
-    let mut parent = State::new(1, workflow.definition());
+    let mut parent = State::new(1, 1, workflow.definition());
     parent.nodes.get_mut("answer").unwrap().executions.insert(
         11,
         Execution {
@@ -236,7 +236,7 @@ fn join_conflicts_with_ordinary_activation() {
 #[test]
 fn state_initializes_start_nodes_and_keeps_pause_facts_on_execution() {
     let compiled = single().compile().unwrap();
-    let mut state = State::new(1, compiled.definition());
+    let mut state = State::new(1, 1, compiled.definition());
     assert_eq!(state.step, 0);
     assert_eq!(state.status, Status::Running);
     assert_eq!(
@@ -261,7 +261,7 @@ fn state_initializes_start_nodes_and_keeps_pause_facts_on_execution() {
 #[test]
 fn state_rejects_pause_for_unknown_node_and_duplicate_node_pause() {
     let compiled = single().compile().unwrap();
-    let mut state = State::new(1, compiled.definition());
+    let mut state = State::new(1, 1, compiled.definition());
     assert_eq!(
         state
             .wait_execution("missing", 1, "wait_001".into())
@@ -290,10 +290,10 @@ fn resume_only_changes_the_current_attempt_nested_wait() {
     use halo::agent::workflow::node::{Attempt, Execution};
 
     let compiled = single().compile().unwrap();
-    let mut state = State::new(1, compiled.definition());
+    let mut state = State::new(1, 1, compiled.definition());
 
     let waiting_child = || {
-        let mut child = State::new(1, compiled.definition());
+        let mut child = State::new(1, 1, compiled.definition());
         child.nodes.get_mut("answer").unwrap().executions.insert(
             10,
             Execution {
@@ -455,7 +455,7 @@ fn state_runs_one_barrier_and_activates_ordinary_successor() {
     builder.add_edge("a", "b").unwrap();
     builder.add_edge("b", END).unwrap();
     let compiled = builder.compile().unwrap();
-    let mut state = State::new(1, compiled.definition());
+    let mut state = State::new(1, 1, compiled.definition());
 
     assert_eq!(state.ready_nodes(compiled.definition()), vec!["a"]);
     state
@@ -481,7 +481,7 @@ fn join_waits_until_all_sources_succeed() {
     builder.add_join_edge(["a", "b"], "merge").unwrap();
     builder.add_edge("merge", END).unwrap();
     let compiled = builder.compile().unwrap();
-    let mut state = State::new(1, compiled.definition());
+    let mut state = State::new(1, 1, compiled.definition());
     assert_eq!(state.ready_nodes(compiled.definition()), vec!["a", "b"]);
     state
         .start_batch(
@@ -537,7 +537,7 @@ fn start_batch_is_atomic_when_one_entry_is_invalid() {
     builder.add_edge("a", END).unwrap();
     builder.add_edge("b", END).unwrap();
     let compiled = builder.compile().unwrap();
-    let mut state = State::new(1, compiled.definition());
+    let mut state = State::new(1, 1, compiled.definition());
     let error = state
         .start_batch(
             compiled.definition(),

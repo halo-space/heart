@@ -26,7 +26,7 @@ struct Current {
     run: Option<Handle>,
     call: Call,
     saved: Step,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
 }
 
 tokio::task_local! {
@@ -54,7 +54,7 @@ pub(crate) async fn during<F: Future>(
     run: Option<Handle>,
     call: Call,
     saved: Step,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     future: F,
 ) -> F::Output {
     CURRENT

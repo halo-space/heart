@@ -53,7 +53,3 @@ where
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_core_message_transform_tests.rs"]
-mod tests;

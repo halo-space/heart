@@ -73,7 +73,7 @@ pub struct Builder<M = ()> {
     hooks: Middlewares,
     access: Access,
     memory: Memory,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     evaluator: Option<EvaluatorHandle>,
     checkpoint: Option<CheckpointSave>,
     team_mode: bool,
@@ -111,7 +111,7 @@ impl<M> Builder<M> {
             hooks: self.hooks,
             access: self.access,
             memory: self.memory,
-            id_fn: self.id_fn,
+            id_fn: self.id_fn.clone(),
             evaluator: self.evaluator,
             checkpoint: self.checkpoint,
             team_mode: self.team_mode,
@@ -232,13 +232,16 @@ impl<M> Builder<M> {
     /// Configuration and build do not invoke this function. The application
     /// owns uniqueness across concurrent runs and restored executions.
     ///
-    /// A fixed ID is not a function:
+    /// A fixed ID is not a generator:
     /// ```compile_fail
     /// use halo::agent;
     /// agent::react().with_id_fn(123_i64);
     /// ```
-    pub fn with_id_fn(mut self, id_fn: fn() -> i64) -> Self {
-        self.id_fn = Some(id_fn);
+    pub fn with_id_fn<F>(mut self, id_fn: F) -> Self
+    where
+        F: Fn() -> i64 + Send + Sync + 'static,
+    {
+        self.id_fn = Some(std::sync::Arc::new(id_fn));
         self
     }
 
@@ -309,8 +312,7 @@ pub struct Agent<M> {
     hooks: Middlewares,
     access: Access,
     memory: Memory,
-    #[doc(hidden)]
-    pub id_fn: Option<fn() -> i64>,
+    pub(crate) id_fn: Option<crate::runtime::agent::identity::IdFn>,
     evaluator: Option<EvaluatorHandle>,
     checkpoint: Option<CheckpointSave>,
     team_mode: bool,
@@ -345,17 +347,26 @@ where
 {
     type Stream = Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>;
 
-    async fn reply(&self, input: Input, cancellation: Cancellation) -> Result<(), Error> {
+    async fn reply(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        response: Messages,
+        cancellation: Cancellation,
+    ) -> Result<(), Error> {
+        let input = crate::runtime::agent::identity::response(response, session_id, chat_id);
         self.replies.submit(input, &cancellation)
     }
 
     async fn run(
         &self,
+        session_id: i64,
+        chat_id: i64,
         input: Input,
         stream: bool,
         cancellation: Cancellation,
     ) -> Result<Self::Stream, Error> {
-        self.run_with_subagents(input, stream, cancellation, None)
+        self.run_with_subagents(session_id, chat_id, input, stream, cancellation, None)
             .await
     }
 }
@@ -368,11 +379,14 @@ where
     /// Agent entry point passes `None`, which preserves all configured members.
     pub(crate) async fn run_with_subagents(
         &self,
+        session_id: i64,
+        chat_id: i64,
         input: Input,
         mut stream: bool,
         cancellation: Cancellation,
         selected_subagents: Option<&[String]>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>, Error> {
+        let input = crate::runtime::agent::identity::input(input, session_id, chat_id);
         if cancellation.is_cancelled() {
             return Err(Error::new("CANCELLED", "react agent run cancelled"));
         }
@@ -427,8 +441,10 @@ where
                     crate::runtime::agent::checkpoint::check_waits(snapshot)?;
                 }
             } else {
-                restored_approvals =
-                    crate::runtime::agent::reply::prepare_restore(snapshot, &input)?;
+                // A fresh run only rebuilds the waiting consumers. Replies are
+                // submitted through `Agent::reply`, which consumes the FIFO
+                // head without treating the run's original input as approval data.
+                restored_approvals = crate::runtime::agent::reply::prepare_pending(snapshot)?;
             }
             if let Some(result) = crate::runtime::agent::checkpoint::terminal(snapshot)? {
                 let mut result = result;
@@ -574,7 +590,7 @@ where
             // Messages, Plan or a serialized Graph. Plan execution is enabled
             // only when the caller supplied an ID function; a planning
             // confirmation or ordinary model/Tool call never allocates one.
-            id_fn: crate::runtime::agent::scope::id_fn().or(self.id_fn),
+            id_fn: crate::runtime::agent::scope::id_fn().or_else(|| self.id_fn.clone()),
             checkpoint,
             checkpoint_id,
             plan_execution: false,

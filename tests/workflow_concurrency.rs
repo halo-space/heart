@@ -6,7 +6,7 @@ use std::sync::{
 
 use futures_util::{StreamExt, poll};
 use halo::agent::workflow::{
-    Builder, CompiledWorkflow, Runtime,
+    Builder, Compile, Runtime,
     graph::{END, START},
 };
 use halo::agent::{Cancellation, Error, Message, Messages};
@@ -33,7 +33,7 @@ impl Drop for Active {
     }
 }
 
-fn compiled(probe: Arc<Probe>, branches: usize, depth: usize) -> CompiledWorkflow {
+fn compiled(probe: Arc<Probe>, branches: usize, depth: usize) -> Compile {
     gated(probe, branches, depth, None)
 }
 fn gated(
@@ -41,7 +41,7 @@ fn gated(
     branches: usize,
     depth: usize,
     gate: Option<Arc<AtomicBool>>,
-) -> CompiledWorkflow {
+) -> Compile {
     let mut builder = Builder::new("concurrency-leaves");
     for index in 0..branches {
         let probe = probe.clone();
@@ -100,13 +100,12 @@ async fn nested_graphs_use_the_outer_leaf_budget() {
     for depth in [0, 1, 3] {
         for capacity in [1, 2, 4] {
             let probe = Arc::new(Probe::default());
-            let runtime = Runtime::new(1001, compiled(probe.clone(), 8, depth))
-                .unwrap()
+            let runtime = Runtime::with_compile(compiled(probe.clone(), 8, depth))
                 .with_max_concurrency(capacity)
                 .unwrap()
                 .with_id_fn(ids());
             let events = runtime
-                .run(Messages::default(), Cancellation::new())
+                .run(1001, 1001, Messages::default(), true, Cancellation::new())
                 .await
                 .unwrap();
             let output = tokio::time::timeout(
@@ -154,13 +153,12 @@ async fn sibling_graphs_and_direct_leaves_share_one_budget() {
             .add_join_edge(["left", "right", "direct"], "merge")
             .unwrap();
         builder.add_edge("merge", END).unwrap();
-        let runtime = Runtime::new(1001, builder.compile().unwrap())
-            .unwrap()
+        let runtime = Runtime::with_compile(builder.compile().unwrap())
             .with_max_concurrency(capacity)
             .unwrap()
             .with_id_fn(ids());
         let events = runtime
-            .run(Messages::default(), Cancellation::new())
+            .run(1001, 1001, Messages::default(), true, Cancellation::new())
             .await
             .unwrap();
         let output = tokio::time::timeout(
@@ -206,14 +204,13 @@ async fn dropped_nested_run_retains_pending_executions_and_reacquires_fresh_capa
         let probe = Arc::new(Probe::default());
         let gate = Arc::new(AtomicBool::new(false));
         let graph = gated(probe.clone(), 8, depth, Some(gate.clone()));
-        let runtime = Runtime::new(1001, graph.clone())
-            .unwrap()
+        let runtime = Runtime::with_compile(graph.clone())
             .with_max_concurrency(2)
             .unwrap()
             .with_id_fn(ids());
         let mut events = Box::pin(
             runtime
-                .run(Messages::default(), Cancellation::new())
+                .run(1001, 1001, Messages::default(), true, Cancellation::new())
                 .await
                 .unwrap(),
         );
@@ -245,7 +242,7 @@ async fn dropped_nested_run_retains_pending_executions_and_reacquires_fresh_capa
             .unwrap()
             .with_id_fn(|| 80_000_000);
         let events = restored
-            .run(Messages::default(), Cancellation::new())
+            .run(1001, 1001, Messages::default(), true, Cancellation::new())
             .await
             .unwrap();
         let output = tokio::time::timeout(
@@ -276,15 +273,14 @@ async fn cancellation_and_drop_release_nested_admission_without_running_the_queu
     for cancel in [false, true] {
         let probe = Arc::new(Probe::default());
         let gate = Arc::new(AtomicBool::new(false));
-        let runtime = Runtime::new(1001, gated(probe.clone(), 8, 2, Some(gate)))
-            .unwrap()
+        let runtime = Runtime::with_compile(gated(probe.clone(), 8, 2, Some(gate)))
             .with_max_concurrency(1)
             .unwrap()
             .with_id_fn(ids());
         let cancellation = Cancellation::new();
         let mut events = Box::pin(
             runtime
-                .run(Messages::default(), cancellation.clone())
+                .run(1001, 1001, Messages::default(), true, cancellation.clone())
                 .await
                 .unwrap(),
         );
@@ -319,13 +315,12 @@ async fn cancellation_and_drop_release_nested_admission_without_running_the_queu
         if cancel {
             assert_eq!(runtime.snapshot().unwrap()["status"], "cancelled");
         }
-        let fresh = Runtime::new(2002, compiled(probe.clone(), 8, 1))
-            .unwrap()
+        let fresh = Runtime::with_compile(compiled(probe.clone(), 8, 1))
             .with_max_concurrency(2)
             .unwrap()
             .with_id_fn(ids());
         let events = fresh
-            .run(Messages::default(), Cancellation::new())
+            .run(2002, 2002, Messages::default(), true, Cancellation::new())
             .await
             .unwrap();
         assert!(events.collect::<Vec<_>>().await.iter().all(Result::is_ok));
@@ -337,22 +332,20 @@ async fn cancellation_and_drop_release_nested_admission_without_running_the_queu
 #[tokio::test]
 async fn independent_root_runs_keep_separate_limits_on_the_same_task() {
     let probe = Arc::new(Probe::default());
-    let first = Runtime::new(1001, compiled(probe.clone(), 8, 1))
-        .unwrap()
+    let first = Runtime::with_compile(compiled(probe.clone(), 8, 1))
         .with_max_concurrency(1)
         .unwrap()
         .with_id_fn(ids());
-    let second = Runtime::new(2002, compiled(probe.clone(), 8, 1))
-        .unwrap()
+    let second = Runtime::with_compile(compiled(probe.clone(), 8, 1))
         .with_max_concurrency(2)
         .unwrap()
         .with_id_fn(ids());
     let a = first
-        .run(Messages::default(), Cancellation::new())
+        .run(1001, 1001, Messages::default(), true, Cancellation::new())
         .await
         .unwrap();
     let b = second
-        .run(Messages::default(), Cancellation::new())
+        .run(2002, 2002, Messages::default(), true, Cancellation::new())
         .await
         .unwrap();
     let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -370,12 +363,30 @@ async fn independent_root_runs_keep_separate_limits_on_the_same_task() {
 fn invalid_concurrency_limits_return_errors_instead_of_panicking() {
     let graph = compiled(Default::default(), 2, 0);
     for limit in [0, usize::MAX] {
-        let result = Runtime::new(1001, graph.clone())
-            .unwrap()
-            .with_max_concurrency(limit);
+        let result = Runtime::with_compile(graph.clone()).with_max_concurrency(limit);
         assert_eq!(
             result.err().expect("invalid limit").code,
             "INVALID_ARGUMENTS"
         );
     }
+}
+
+#[tokio::test]
+async fn local_runtime_does_not_keep_multiple_chat_states() {
+    let runtime =
+        Runtime::with_compile(compiled(Arc::new(Probe::default()), 2, 0)).with_id_fn(ids());
+    let events = runtime
+        .run(1001, 1001, Messages::default(), true, Cancellation::new())
+        .await
+        .unwrap();
+    let output = events.collect::<Vec<_>>().await;
+    assert!(output.iter().all(Result::is_ok), "{output:?}");
+    let error = match runtime
+        .run(2002, 2002, Messages::default(), true, Cancellation::new())
+        .await
+    {
+        Ok(_) => panic!("one local Runtime must not own multiple chat states"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, "CONFLICT");
 }

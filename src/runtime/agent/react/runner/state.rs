@@ -34,7 +34,7 @@ pub(crate) struct ReActState<M: Chat> {
     pub(crate) graph: Option<Graph>,
     pub(crate) resume_nodes: BTreeSet<String>,
     pub(crate) external_resume_nodes: BTreeSet<String>,
-    pub(crate) id_fn: Option<fn() -> i64>,
+    pub(crate) id_fn: Option<crate::runtime::agent::identity::IdFn>,
     pub(crate) checkpoint: Option<CheckpointSave>,
     pub(crate) checkpoint_id: Option<i64>,
     pub(crate) plan_execution: bool,

@@ -53,7 +53,7 @@ async fn main() -> Result<(), Error> {
             mime_type: None,
         }],
     };
-    let mut events = agent.run(input, true, Cancellation::new()).await?;
+    let mut events = agent.run(1, 1, input, true, Cancellation::new()).await?;
     while let Some(event) = events.next().await {
         println!("{:?}", event?);
     }

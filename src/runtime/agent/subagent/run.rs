@@ -148,7 +148,7 @@ pub(crate) async fn run(
     call: &Call,
     previous: Option<Value>,
     cancellation: Cancellation,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     observer: Option<Observer>,
 ) -> Result<Progress, Box<Failure>> {
     // A descendant cannot enable progress handoff that its enclosing runtime
@@ -173,9 +173,33 @@ pub(crate) async fn run(
         )
     })?;
     let view = View::agent(subagent.name.clone(), view_input, previous.clone());
+    let session_id = input
+        .metadata
+        .get("session_id")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| {
+            failure(
+                Error::new("INVALID_ARGUMENTS", "subagent requires session_id"),
+                &scope,
+                previous.as_ref(),
+                None,
+            )
+        })?;
+    let chat_id = input
+        .metadata
+        .get("chat_id")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| {
+            failure(
+                Error::new("INVALID_ARGUMENTS", "subagent requires chat_id"),
+                &scope,
+                previous.as_ref(),
+                None,
+            )
+        })?;
     let mut stream = crate::runtime::agent::scope::run(
         scope.clone(),
-        subagent.run_with_view(input, cancellation, view),
+        subagent.run_with_view(session_id, chat_id, input, cancellation, view),
     )
     .await
     .map_err(|error| failure(error, &scope, previous.as_ref(), None))?;

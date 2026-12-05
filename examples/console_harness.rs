@@ -90,7 +90,13 @@ where
     M: chat::Chat + 'static,
 {
     let mut events = agent
-        .run(input(chat_id, value), true, Cancellation::new())
+        .run(
+            9_500_001,
+            chat_id,
+            input(chat_id, value),
+            true,
+            Cancellation::new(),
+        )
         .await?;
     while let Some(event) = events.next().await {
         match event? {
@@ -124,7 +130,12 @@ where
                             matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
                         });
                     agent
-                        .reply(reply(chat_id, reply_id, approved), Cancellation::new())
+                        .reply(
+                            9_500_001,
+                            chat_id,
+                            halo::agent::Messages::from(reply(chat_id, reply_id, approved)),
+                            Cancellation::new(),
+                        )
                         .await?;
                 } else if message.role == halo::agent::message::Role::Tool {
                     println!("\n[tool-result] {}", text(&message));

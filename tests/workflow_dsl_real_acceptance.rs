@@ -6,7 +6,7 @@
 
 use futures_util::StreamExt;
 use halo::agent::core::provider::deepseek::DeepSeek;
-use halo::agent::workflow::{Builder, Runtime, dsl::parse};
+use halo::agent::workflow::{Runtime, from_dsl};
 use halo::agent::{self, Cancellation, Message, Messages, event::Event, model::chat};
 use serde_json::{Value, json};
 
@@ -36,7 +36,7 @@ async fn native_dsl_binds_and_runs_a_real_agent_node() {
         .expect("serialize Agent input schema");
     let output_schema = serde_json::to_value(schemars::schema_for!(Messages))
         .expect("serialize Messages output schema");
-    let document = parse(json!({
+    let mut builder = from_dsl(json!({
         "version": 2,
         "definition_id": "real-agent-dsl",
         "nodes": {
@@ -51,13 +51,10 @@ async fn native_dsl_binds_and_runs_a_real_agent_node() {
             {"from": "agent", "to": "END"}
         ]
     }))
-    .expect("parse Agent DSL");
-    let mut builder = Builder::from_dsl(document).expect("create Agent DSL builder");
+    .expect("create Agent DSL builder");
     builder.bind_agent("agent", agent).expect("bind Agent node");
     let workflow = builder.compile().expect("compile Agent DSL");
-    let mut runtime = Runtime::new(71, workflow)
-        .expect("create Workflow runtime")
-        .with_id_fn(|| 72);
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(|| 72);
     let mut user = Message::new(halo::agent::message::Role::User);
     user.content.push(halo::agent::model::content::part::Part {
         r#type: "text".into(),
@@ -67,7 +64,7 @@ async fn native_dsl_binds_and_runs_a_real_agent_node() {
         mime_type: None,
     });
     let mut events = runtime
-        .run(Messages::new([user]), Cancellation::new())
+        .run(71, 71, Messages::new([user]), true, Cancellation::new())
         .await
         .expect("start real Agent DSL workflow");
     let mut final_text = String::new();

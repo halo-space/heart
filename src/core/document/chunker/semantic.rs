@@ -383,7 +383,3 @@ fn invalid(message: &str) -> Error {
 fn estimate(text: &str) -> Result<usize, Error> {
     Ok(text.len().div_ceil(4))
 }
-
-#[cfg(test)]
-#[path = "../../../../tests/unit/embedded/src_core_document_chunker_semantic_tests.rs"]
-mod tests;

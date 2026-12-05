@@ -37,7 +37,3 @@ impl Policy {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_harness_policy_tests.rs"]
-mod tests;

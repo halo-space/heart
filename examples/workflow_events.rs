@@ -27,11 +27,11 @@ async fn main() -> Result<(), Error> {
     builder.add_edge(START, "answer")?;
     builder.add_edge("answer", END)?;
     let ids = AtomicI64::new(100);
-    let mut runtime =
-        Runtime::new(1, builder.compile()?)?.with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
+    let mut runtime = Runtime::with_compile(builder.compile()?)
+        .with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
     {
         let mut events = runtime
-            .run(Messages::default(), Cancellation::new())
+            .run(1, 1, Messages::default(), true, Cancellation::new())
             .await?;
         while let Some(event) = events.next().await {
             match event? {

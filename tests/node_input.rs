@@ -62,9 +62,11 @@ fn run(builder: Builder, chat_id: i64) -> Result<Messages, Error> {
         let next = next.clone();
         Arc::new(move || next.fetch_add(1, Ordering::SeqCst))
     };
-    let mut runtime = Runtime::new(chat_id, workflow)?.with_id_fn(move || next_id());
-    block_on(workflow_support::run_workflow(
+    let mut runtime = Runtime::with_compile(workflow).with_id_fn(move || next_id());
+    block_on(workflow_support::run_workflow_for(
         &mut runtime,
+        chat_id,
+        chat_id,
         Messages::default(),
         Cancellation::new(),
     ))

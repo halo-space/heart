@@ -73,7 +73,7 @@ async fn run() -> Result<(), Error> {
         }],
         ..Default::default()
     };
-    let mut events = team.run(input, true, Cancellation::new()).await?;
+    let mut events = team.run(1, 1, input, true, Cancellation::new()).await?;
     let mut members = BTreeSet::new();
     while let Some(event) = events.next().await {
         let event = event?;

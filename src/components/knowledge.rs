@@ -91,7 +91,3 @@ pub trait Search: Send + Sync {
         cancellation: &Cancellation,
     ) -> impl std::future::Future<Output = Result<Vec<Document>, Error>> + Send;
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_components_knowledge_tests.rs"]
-mod tests;

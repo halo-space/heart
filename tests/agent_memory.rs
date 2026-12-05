@@ -394,7 +394,7 @@ fn chat_initializes_ordered_history_before_current_input() {
         .model(model.clone())
         .build()
         .unwrap();
-    let output = block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    let output = block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     block_on(output.collect::<Vec<_>>());
     assert_eq!(
         values(&model, 0),
@@ -425,7 +425,7 @@ fn react_uses_the_same_initialization_contract() {
         .model(model.clone())
         .build()
         .unwrap();
-    let events = block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    let events = block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     assert!(
         block_on(events.collect::<Vec<_>>())
             .iter()
@@ -460,7 +460,7 @@ fn summary_coverage_resolves_history_order_not_numeric_id_ranges() {
         .memory(config(s, &state))
         .build()
         .unwrap();
-    block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     assert_eq!(
         values(&model, 0),
         [
@@ -494,7 +494,7 @@ fn recall_scopes_are_exact_and_only_affect_long_memory() {
         .memory(config(session(), &state).with_scopes(["user", "agent"]))
         .build()
         .unwrap();
-    block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     assert_eq!(
         values(&model, 0),
         [
@@ -539,7 +539,7 @@ fn no_configuration_keeps_agent_independent_of_memory_identity() {
     let agent = agent::chat().model(model.clone()).build().unwrap();
     let mut question = input();
     question.metadata.clear();
-    block_on(agent.run(question, true, Cancellation::new())).unwrap();
+    block_on(agent.run(101, 999, question, true, Cancellation::new())).unwrap();
     assert_eq!(
         values(&model, 0),
         ["You are a helpful assistant.", "camping?"]
@@ -569,7 +569,7 @@ fn invalid_scopes_fail_build_without_reading_backends() {
 
 #[test]
 fn configured_memory_requires_exact_i64_business_metadata_before_io() {
-    for field in ["user_id", "agent_id", "session_id", "chat_id"] {
+    for field in ["user_id", "agent_id"] {
         for invalid in [Value::Null, json!("123"), json!(0)] {
             let state = State::default();
             let model = Model::never_called();
@@ -581,7 +581,7 @@ fn configured_memory_requires_exact_i64_business_metadata_before_io() {
             let mut question = input();
             question.metadata.insert(field.into(), invalid);
             assert_eq!(
-                block_on(agent.run(question, true, Cancellation::new()))
+                block_on(agent.run(101, 999, question, true, Cancellation::new()))
                     .err()
                     .unwrap()
                     .code,
@@ -590,6 +590,24 @@ fn configured_memory_requires_exact_i64_business_metadata_before_io() {
             assert!(state.calls.lock().unwrap().is_empty());
             assert!(model.requests.lock().unwrap().is_empty());
         }
+    }
+    for (session_id, chat_id) in [(0, 999), (101, 0), (-1, 999), (101, -1)] {
+        let state = State::default();
+        let model = Model::never_called();
+        let agent = agent::chat()
+            .model(model.clone())
+            .memory(config(session(), &state))
+            .build()
+            .unwrap();
+        assert_eq!(
+            block_on(agent.run(session_id, chat_id, input(), true, Cancellation::new()))
+                .err()
+                .unwrap()
+                .code,
+            "INVALID_ARGUMENTS"
+        );
+        assert!(state.calls.lock().unwrap().is_empty());
+        assert!(model.requests.lock().unwrap().is_empty());
     }
 }
 
@@ -610,7 +628,7 @@ fn mismatched_session_identity_stops_before_history_and_model() {
             .build()
             .unwrap();
         assert_eq!(
-            block_on(agent.run(input(), true, Cancellation::new()))
+            block_on(agent.run(101, 999, input(), true, Cancellation::new()))
                 .err()
                 .unwrap()
                 .code,
@@ -644,7 +662,7 @@ fn incorrect_backend_chat_filtering_is_not_trusted() {
             .build()
             .unwrap();
         assert_eq!(
-            block_on(agent.run(input(), true, Cancellation::new()))
+            block_on(agent.run(101, 999, input(), true, Cancellation::new()))
                 .err()
                 .unwrap()
                 .code,
@@ -667,7 +685,7 @@ fn backend_errors_are_direct_without_retries_or_prompt_injection() {
             .memory(config(session(), &state).with_scopes(["user"]))
             .build()
             .unwrap();
-        let error = block_on(agent.run(input(), true, Cancellation::new()))
+        let error = block_on(agent.run(101, 999, input(), true, Cancellation::new()))
             .err()
             .unwrap();
         assert_eq!(error.code, "BACKEND");
@@ -715,7 +733,7 @@ fn running_failed_stopped_incomplete_and_current_chats_are_not_replayed() {
         .memory(config(session(), &state))
         .build()
         .unwrap();
-    block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     assert_eq!(
         values(&model, 0),
         ["You are a helpful assistant.", "good", "answer", "camping?"]
@@ -742,7 +760,7 @@ fn original_complete_assistant_fields_are_preserved() {
         .memory(config(session(), &state))
         .build()
         .unwrap();
-    block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     let requests = model.requests.lock().unwrap();
     let messages = requests[0].messages.as_slice();
     assert_eq!(messages[2], original);
@@ -777,7 +795,7 @@ fn malformed_or_unresolved_summary_coverage_is_not_silently_replayed() {
             .build()
             .unwrap();
         assert_eq!(
-            block_on(agent.run(input(), true, Cancellation::new()))
+            block_on(agent.run(101, 999, input(), true, Cancellation::new()))
                 .err()
                 .unwrap()
                 .code,
@@ -792,7 +810,7 @@ fn malformed_or_unresolved_summary_coverage_is_not_silently_replayed() {
         .memory(config(s, &state))
         .build()
         .unwrap();
-    assert!(block_on(agent.run(input(), true, Cancellation::new())).is_err());
+    assert!(block_on(agent.run(101, 999, input(), true, Cancellation::new())).is_err());
 }
 
 #[test]
@@ -823,7 +841,7 @@ fn wrong_long_scope_or_type_never_reaches_the_model() {
         .build()
         .unwrap();
     assert_eq!(
-        block_on(agent.run(input(), true, Cancellation::new()))
+        block_on(agent.run(101, 999, input(), true, Cancellation::new()))
             .err()
             .unwrap()
             .code,
@@ -849,14 +867,14 @@ fn config_clone_shares_stores_and_each_run_reads_a_fresh_snapshot() {
         .model(model.clone())
         .build()
         .unwrap();
-    let output = block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    let output = block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     block_on(output.collect::<Vec<_>>());
     state
         .chats
         .lock()
         .unwrap()
         .push(history(202, 2, "new", "b"));
-    block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     assert_eq!(
         values(&model, 0),
         ["You are a helpful assistant.", "first", "a", "camping?"]
@@ -924,7 +942,7 @@ fn react_model_iterations_reuse_one_initial_memory_snapshot() {
         .tools(capabilities)
         .build()
         .unwrap();
-    let output = block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    let output = block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     let events = block_on(output.collect::<Vec<_>>());
     assert!(events.iter().all(Result::is_ok), "{events:?}");
     assert!(events.iter().any(|event| matches!(event, Ok(Event::Complete { message, .. }) if message.role == Role::Function)));
@@ -987,7 +1005,7 @@ fn later_memory_configuration_replaces_earlier_components() {
         .memory(config(session(), &last))
         .build()
         .unwrap();
-    block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     assert!(first.calls.lock().unwrap().is_empty());
     assert_eq!(
         values(&model, 0),
@@ -1021,7 +1039,7 @@ async fn pending_memory_reads_are_cancellable_at_every_stage() {
         };
         let (result, _) = tokio::time::timeout(
             Duration::from_secs(1),
-            futures_util::future::join(agent.run(input(), true, cancellation), cancel),
+            futures_util::future::join(agent.run(101, 999, input(), true, cancellation), cancel),
         )
         .await
         .unwrap();
@@ -1048,7 +1066,7 @@ fn synchronous_backend_cancellation_stops_later_reads_and_model() {
             .unwrap();
         let events = block_on(async {
             agent
-                .run(input(), true, Cancellation::new())
+                .run(101, 999, input(), true, Cancellation::new())
                 .await
                 .unwrap()
                 .collect::<Vec<_>>()
@@ -1085,7 +1103,7 @@ fn in_memory_backends_remain_directly_usable_through_the_config() {
         .memory(configured.clone().with_scopes(["agent"]))
         .build()
         .unwrap();
-    block_on(agent.run(input(), true, Cancellation::new())).unwrap();
+    block_on(agent.run(101, 999, input(), true, Cancellation::new())).unwrap();
     assert_eq!(
         values(&model, 0),
         ["You are a helpful assistant.", "camping?"]

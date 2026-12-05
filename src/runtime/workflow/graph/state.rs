@@ -3,7 +3,16 @@
 //! This module stores node executions, waits, replies and aggregate usage. It
 //! does not compile definitions or execute nodes.
 
-use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::Error;
+use crate::components::message::Messages;
+use crate::components::model::token::Usage;
+
+use super::definition::{Definition, Endpoint};
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -28,7 +37,7 @@ pub struct Pause {
     pub wait_id: String,
 }
 
-/// Serializable Workflow Runtime state for one `chat_id`.
+/// Serializable Workflow Runtime state for one session/chat run.
 ///
 /// Node execution data remains nested under `nodes[node_id]`; `waits` is a
 /// ordered human-feedback locator list. Ordinary Node pause facts remain in
@@ -36,6 +45,8 @@ pub struct Pause {
 /// scheduler or persist an external Checkpoint.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct State {
+    #[serde(default)]
+    pub session_id: i64,
     pub chat_id: i64,
     #[serde(rename = "type")]
     pub r#type: String,
@@ -43,6 +54,9 @@ pub struct State {
     pub version: String,
     pub step: u64,
     pub status: Status,
+    /// Outward delivery mode fixed when this run starts and restored later.
+    #[serde(default = "default_stream")]
+    pub stream: bool,
     /// Recomputed aggregate of all model calls committed in this graph state.
     /// It is a query field; routing and retry decisions never depend on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,7 +77,7 @@ pub struct ReplyExecution {
 }
 
 impl State {
-    pub fn new(chat_id: i64, definition: &Definition) -> Self {
+    pub fn new(session_id: i64, chat_id: i64, definition: &Definition) -> Self {
         let nodes = definition
             .nodes
             .keys()
@@ -78,12 +92,14 @@ impl State {
             .collect();
 
         Self {
+            session_id,
             chat_id,
             r#type: "workflow".into(),
             definition_id: definition.definition_id.clone(),
             version: definition.version.clone(),
             step: 0,
             status: Status::Running,
+            stream: true,
             usage: None,
             initial: None,
             waits: Vec::new(),
@@ -93,8 +109,8 @@ impl State {
 
     /// Child graphs share the outer run identity. Check this before any
     /// restored execution is mutated or any component is invoked.
-    pub(crate) fn check_identity(&self, chat_id: i64) -> Result<(), Error> {
-        if self.chat_id != chat_id || self.r#type != "workflow" {
+    pub(crate) fn check_identity(&self, session_id: i64, chat_id: i64) -> Result<(), Error> {
+        if self.session_id != session_id || self.chat_id != chat_id || self.r#type != "workflow" {
             return Err(Error::new(
                 "CONFLICT",
                 "checkpoint identity does not match this Workflow run",
@@ -104,7 +120,7 @@ impl State {
             for execution in node.executions.values() {
                 for attempt in &execution.attempts {
                     if let Some(child) = &attempt.graph {
-                        child.check_identity(chat_id)?;
+                        child.check_identity(session_id, chat_id)?;
                     }
                 }
             }
@@ -115,7 +131,11 @@ impl State {
     /// Embedded Agent scenes share the Workflow's top-level run identity.
     /// Normalize that existing identity before publishing or checkpointing
     /// progress, including scenes nested in child Graph attempts.
-    pub(crate) fn bind_agent_chat_id(&mut self, chat_id: i64) -> Result<(), Error> {
+    pub(crate) fn bind_agent_identity(
+        &mut self,
+        session_id: i64,
+        chat_id: i64,
+    ) -> Result<(), Error> {
         for node in self.nodes.values_mut() {
             for execution in node.executions.values_mut() {
                 for attempt in &mut execution.attempts {
@@ -123,19 +143,24 @@ impl State {
                         && let Some(scene) = scene.as_object_mut()
                     {
                         if scene
-                            .get("chat_id")
+                            .get("session_id")
                             .and_then(Value::as_i64)
-                            .is_some_and(|saved| saved != chat_id)
+                            .is_some_and(|saved| saved != session_id)
+                            || scene
+                                .get("chat_id")
+                                .and_then(Value::as_i64)
+                                .is_some_and(|saved| saved != chat_id)
                         {
                             return Err(Error::new(
                                 "CONFLICT",
-                                "embedded Agent Checkpoint has a different chat_id",
+                                "embedded Agent Checkpoint has a different session/chat identity",
                             ));
                         }
+                        scene.insert("session_id".into(), session_id.into());
                         scene.insert("chat_id".into(), chat_id.into());
                     }
                     if let Some(child) = attempt.graph.as_deref_mut() {
-                        child.bind_agent_chat_id(chat_id)?;
+                        child.bind_agent_identity(session_id, chat_id)?;
                     }
                 }
             }
@@ -983,4 +1008,8 @@ impl State {
         self.step = self.step.saturating_add(1);
         true
     }
+}
+
+fn default_stream() -> bool {
+    true
 }

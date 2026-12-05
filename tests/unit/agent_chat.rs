@@ -46,7 +46,9 @@ struct CountingSubAgent {
 impl halo::agent::Agent for WaitingSubAgent {
     async fn reply(
         &self,
-        _: halo::agent::Input,
+        _: i64,
+        _: i64,
+        _: halo::agent::Messages,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
@@ -58,6 +60,8 @@ impl halo::agent::Agent for WaitingSubAgent {
 
     async fn run(
         &self,
+        _session_id: i64,
+        _chat_id: i64,
         _input: Input,
         _stream: bool,
         _cancellation: Cancellation,
@@ -85,7 +89,9 @@ impl halo::agent::Agent for WaitingSubAgent {
 impl halo::agent::Agent for CountingSubAgent {
     async fn reply(
         &self,
-        _: halo::agent::Input,
+        _: i64,
+        _: i64,
+        _: halo::agent::Messages,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
@@ -97,6 +103,8 @@ impl halo::agent::Agent for CountingSubAgent {
 
     async fn run(
         &self,
+        _session_id: i64,
+        _chat_id: i64,
         _input: Input,
         _stream: bool,
         _cancellation: Cancellation,
@@ -217,7 +225,7 @@ fn cancelled_run_does_not_invoke_provider() {
     let agent = builder().model(chat).build().expect("agent build");
     let cancellation = Cancellation::new();
     cancellation.cancel();
-    let error = block_on(agent.run(Input::default(), true, cancellation)).unwrap_err();
+    let error = block_on(agent.run(1, 1, Input::default(), true, cancellation)).unwrap_err();
     assert_eq!(error.code, "CANCELLED");
 }
 
@@ -236,7 +244,10 @@ fn chat_subagent_waiting_scene_is_resumed_for_the_same_call() {
         };
         let failure = execute_subagent(
             vec![child.clone()],
-            Map::new(),
+            Map::from_iter([
+                ("session_id".into(), json!(1)),
+                ("chat_id".into(), json!(1)),
+            ]),
             call.clone(),
             None,
             Cancellation::new(),
@@ -250,7 +261,10 @@ fn chat_subagent_waiting_scene_is_resumed_for_the_same_call() {
 
         let progress = execute_subagent(
             vec![child],
-            Map::new(),
+            Map::from_iter([
+                ("session_id".into(), json!(1)),
+                ("chat_id".into(), json!(1)),
+            ]),
             call,
             failure.scene,
             Cancellation::new(),
@@ -309,11 +323,14 @@ fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
                 subagents: subagents.clone(),
                 access: Access::default(),
                 hooks: Middlewares::default(),
-                metadata: Map::new(),
+                metadata: Map::from_iter([
+                    ("session_id".into(), json!(1)),
+                    ("chat_id".into(), json!(1)),
+                ]),
                 cancellation: Cancellation::new(),
                 max_concurrency: 2,
                 root: root.clone(),
-                id_fn: Some(test_id),
+                id_fn: Some(std::sync::Arc::new(test_id)),
                 trace: TraceRoot::start("agent.chat.test"),
             },
             calls.clone(),
@@ -331,7 +348,10 @@ fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
                 subagents,
                 access: Access::default(),
                 hooks: Middlewares::default(),
-                metadata: Map::new(),
+                metadata: Map::from_iter([
+                    ("session_id".into(), json!(1)),
+                    ("chat_id".into(), json!(1)),
+                ]),
                 cancellation: Cancellation::new(),
                 max_concurrency: 2,
                 root,

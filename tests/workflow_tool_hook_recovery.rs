@@ -8,7 +8,7 @@ use halo::{
     agent::model::content::part::Part,
     agent::tool::{Call, Evaluation, Tool, ToolDefinition},
     agent::workflow::{
-        Builder, CompiledWorkflow, RetryPolicy, Runtime,
+        Builder, Compile, RetryPolicy, Runtime,
         graph::{END, START},
         tool::ToolNode,
     },
@@ -137,7 +137,7 @@ fn input(owners: &[&str]) -> Messages {
     }
     Messages::new([message])
 }
-fn workflow(log: Arc<Log>, parallel: bool, depth: usize, retries: u32) -> CompiledWorkflow {
+fn workflow(log: Arc<Log>, parallel: bool, depth: usize, retries: u32) -> Compile {
     let mut builder = Builder::new("native-tool-phases");
     let node = ToolNode::new(Lookup::new(log));
     builder
@@ -212,7 +212,7 @@ fn execution(snapshot: &Value) -> &Value {
 async fn run(runtime: &Runtime, input: Messages) -> Vec<Result<Event, Error>> {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         runtime
-            .run(input, Cancellation::new())
+            .run(1001, 1001, input, true, Cancellation::new())
             .await
             .unwrap()
             .collect()
@@ -227,8 +227,7 @@ async fn before_call_after_waits_resume_only_unfinished_methods() {
         for parallel in [false, true] {
             for depth in [0, 2] {
                 let log = Arc::new(Log::new(phase));
-                let runtime = Runtime::new(1001, workflow(log.clone(), parallel, depth, 0))
-                    .unwrap()
+                let runtime = Runtime::with_compile(workflow(log.clone(), parallel, depth, 0))
                     .with_id_fn(ids());
                 let events = run(&runtime, input(&["A", "B"])).await;
                 assert!(
@@ -348,9 +347,8 @@ async fn node_retry_keeps_successful_before_and_call_facts() {
                 technical: true,
                 ..Log::new(phase)
             });
-            let runtime = Runtime::new(1001, workflow(log.clone(), parallel, 0, 1))
-                .unwrap()
-                .with_id_fn(ids());
+            let runtime =
+                Runtime::with_compile(workflow(log.clone(), parallel, 0, 1)).with_id_fn(ids());
             let events = run(&runtime, input(&["A", "B"])).await;
             assert!(events.iter().all(Result::is_ok), "{phase:?}/{events:?}");
             assert_eq!(
@@ -391,9 +389,7 @@ async fn cancelled_hook_preserves_last_success_without_normal_node_output() {
             cancel: true,
             ..Log::new(phase)
         });
-        let runtime = Runtime::new(1001, workflow(log.clone(), false, 0, 0))
-            .unwrap()
-            .with_id_fn(ids());
+        let runtime = Runtime::with_compile(workflow(log.clone(), false, 0, 0)).with_id_fn(ids());
         let events = run(&runtime, input(&["A"])).await;
         assert!(matches!(events.last(),Some(Err(error)) if error.code=="CANCELLED"));
         let saved = runtime.snapshot().unwrap();
@@ -412,9 +408,7 @@ async fn cancelled_hook_preserves_last_success_without_normal_node_output() {
 #[tokio::test]
 async fn invalid_native_tool_scene_fails_before_component_work() {
     let log = Arc::new(Log::new(Phase::After));
-    let runtime = Runtime::new(1001, workflow(log.clone(), false, 0, 0))
-        .unwrap()
-        .with_id_fn(ids());
+    let runtime = Runtime::with_compile(workflow(log.clone(), false, 0, 0)).with_id_fn(ids());
     run(&runtime, input(&["A"])).await;
     let saved = runtime.snapshot().unwrap();
     let before = log.counts("A");
@@ -479,8 +473,7 @@ async fn phase_acknowledgements_do_not_add_checkpoint_writes() {
         inner: halo::agent::core::checkpoint::Memory::new(),
         saves: AtomicUsize::new(0),
     });
-    let runtime = Runtime::new(1001, workflow(log.clone(), true, 2, 0))
-        .unwrap()
+    let runtime = Runtime::with_compile(workflow(log.clone(), true, 2, 0))
         .with_checkpoint(store.clone())
         .with_id_fn(ids());
     run(&runtime, input(&["A", "B"])).await;
@@ -497,7 +490,7 @@ async fn phase_acknowledgements_do_not_add_checkpoint_writes() {
     assert_eq!(store.saves.load(Ordering::SeqCst), 2);
 }
 
-fn shared_nodes(log: Arc<Log>) -> CompiledWorkflow {
+fn shared_nodes(log: Arc<Log>) -> Compile {
     let mut builder = Builder::new("shared-tool-node-owners");
     let tool = Lookup::new(log);
     for (source, target, owner) in [("source_a", "a", "A"), ("source_b", "b", "B")] {
@@ -520,9 +513,7 @@ fn shared_nodes(log: Arc<Log>) -> CompiledWorkflow {
 #[tokio::test]
 async fn shared_component_and_call_id_keep_distinct_node_scenes() {
     let log = Arc::new(Log::new(Phase::After));
-    let runtime = Runtime::new(1001, shared_nodes(log.clone()))
-        .unwrap()
-        .with_id_fn(ids());
+    let runtime = Runtime::with_compile(shared_nodes(log.clone())).with_id_fn(ids());
     let events = run(&runtime, Messages::default()).await;
     assert!(matches!(events.last(),Some(Err(error)) if error.code=="WAITING"));
     let saved = runtime.snapshot().unwrap();
@@ -549,12 +540,10 @@ async fn dropping_stream_in_after_retains_the_acknowledged_call_result() {
         hold: true,
         ..Log::new(Phase::After)
     });
-    let runtime = Runtime::new(1001, workflow(log.clone(), false, 2, 0))
-        .unwrap()
-        .with_id_fn(ids());
+    let runtime = Runtime::with_compile(workflow(log.clone(), false, 2, 0)).with_id_fn(ids());
     let mut output = Box::pin(
         runtime
-            .run(input(&["A"]), Cancellation::new())
+            .run(1001, 1001, input(&["A"]), true, Cancellation::new())
             .await
             .unwrap(),
     );
@@ -591,9 +580,8 @@ async fn tool_hook_phase_recovers_in_a_fresh_process() {
     for parallel in [false, true] {
         for depth in [0, 2] {
             let log = Arc::new(Log::new(Phase::After));
-            let runtime = Runtime::new(1001, workflow(log, parallel, depth, 0))
-                .unwrap()
-                .with_id_fn(ids());
+            let runtime =
+                Runtime::with_compile(workflow(log, parallel, depth, 0)).with_id_fn(ids());
             run(&runtime, input(&["A", "B"])).await;
             let saved = runtime.snapshot().unwrap();
             let path = std::env::temp_dir().join(format!(
@@ -647,7 +635,7 @@ async fn tool_phase_process_worker() {
     .unwrap()
     .with_id_fn(ids());
     let output = runtime
-        .run(input(&["A", "B"]), Cancellation::new())
+        .run(1001, 1001, input(&["A", "B"]), true, Cancellation::new())
         .await
         .unwrap()
         .collect::<Vec<_>>()

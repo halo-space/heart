@@ -48,7 +48,9 @@ async fn main() -> Result<(), Error> {
         move |inbound: feishu::Inbound, reply: feishu::Reply| {
             let agent = Arc::clone(&agent);
             async move {
-                let events = agent.run(inbound.input, true, Cancellation::new()).await?;
+                let events = agent
+                    .run(1, 1, inbound.input, true, Cancellation::new())
+                    .await?;
                 reply.events(events).await
             }
         },

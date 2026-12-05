@@ -114,7 +114,3 @@ where
         item
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_harness_observe_tests.rs"]
-mod tests;

@@ -17,6 +17,7 @@ use crate::Cancellation;
 use crate::components::agent::{Error, Input};
 use crate::components::evaluation::Evaluator;
 use crate::components::goal;
+use crate::components::message::Messages;
 use crate::components::model::chat::Chat;
 use crate::components::workspace::Workspace;
 use crate::core::dispatch::Dispatch;
@@ -135,7 +136,10 @@ impl<M> Builder<M> {
         self
     }
 
-    pub fn with_id_fn(mut self, id_fn: fn() -> i64) -> Self {
+    pub fn with_id_fn<F>(mut self, id_fn: F) -> Self
+    where
+        F: Fn() -> i64 + Send + Sync + 'static,
+    {
         self.inner = self.inner.with_id_fn(id_fn);
         self
     }
@@ -193,18 +197,34 @@ where
 
     async fn run(
         &self,
+        session_id: i64,
+        chat_id: i64,
         input: Input,
         stream: bool,
         cancellation: Cancellation,
     ) -> Result<Self::Stream, Error> {
-        let chat_id = context::chat_id(&input.metadata, self.requires_chat_id)?;
-        let events =
-            context::with_chat_id(chat_id, self.inner.run(input, stream, cancellation)).await?;
-        Ok(context::Stream::new(events, chat_id))
+        if self.requires_chat_id && chat_id <= 0 {
+            return Err(Error::new("INVALID_ARGUMENTS", "chat_id must be positive"));
+        }
+        let events = self
+            .inner
+            .run(session_id, chat_id, input, stream, cancellation)
+            .await?;
+        Ok(context::Stream::new(events, Some(chat_id)))
     }
 
-    async fn reply(&self, input: Input, cancellation: Cancellation) -> Result<(), Error> {
-        let chat_id = context::chat_id(&input.metadata, self.requires_chat_id)?;
-        context::with_chat_id(chat_id, self.inner.reply(input, cancellation)).await
+    async fn reply(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        response: Messages,
+        cancellation: Cancellation,
+    ) -> Result<(), Error> {
+        if self.requires_chat_id && chat_id <= 0 {
+            return Err(Error::new("INVALID_ARGUMENTS", "chat_id must be positive"));
+        }
+        self.inner
+            .reply(session_id, chat_id, response, cancellation)
+            .await
     }
 }

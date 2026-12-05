@@ -80,7 +80,10 @@ async fn rejects_corrupt_wait<A: Agent>(agent: A, checkpoint: &core::checkpoint:
         .await
         .expect("save the deliberately corrupt checkpoint");
 
-    let error = match agent.run(input(), true, cancellation.clone()).await {
+    let error = match agent
+        .run(1001, 1001, input(), true, cancellation.clone())
+        .await
+    {
         Err(error) => error,
         Ok(_) => panic!("invalid saved wait must be rejected before model dispatch"),
     };

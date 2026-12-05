@@ -296,12 +296,12 @@ async fn real_harness_crud_and_permission_use_the_existing_tool_chain() {
             .with_max_iters(12)
             .build()
             .unwrap();
+        let chat_id = rand::random::<u32>() as i64 + 1;
         let input = Input {
-            metadata:
-                json!({"chat_id":rand::random::<u32>() as i64 + 1,"agent_id":22,"session_id":33})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
+            metadata: json!({"chat_id":chat_id,"agent_id":22,"session_id":33})
+                .as_object()
+                .unwrap()
+                .clone(),
             payload: vec![Payload {
                 r#type: "text".into(),
                 data: json!({"value":instruction}),
@@ -310,7 +310,7 @@ async fn real_harness_crud_and_permission_use_the_existing_tool_chain() {
         };
         let result = tokio::time::timeout(Duration::from_secs(30), async {
             agent
-                .run(input, false, Cancellation::new())
+                .run(33, chat_id, input, false, Cancellation::new())
                 .await?
                 .collect::<Vec<_>>()
                 .await

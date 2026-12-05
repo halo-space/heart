@@ -118,7 +118,7 @@ pub async fn tool_prepare<K, KF, P, PF>(
     hooks: &Middlewares,
     metadata: &Map<String, Value>,
     interaction: Option<&reply::Handle>,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     saved: &Step,
     call: &Call,
     mut commit: K,
@@ -156,7 +156,7 @@ where
         hooks,
         metadata,
         interaction,
-        id_fn,
+        id_fn.clone(),
         approval,
         call,
         saved.permission.as_deref().cloned(),
@@ -204,7 +204,7 @@ async fn authorize<P, PF>(
     hooks: &Middlewares,
     metadata: &Map<String, Value>,
     interaction: Option<&reply::Handle>,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     approval: Option<&Call>,
     call: &Call,
     saved: Option<crate::runtime::agent::permission::State>,
@@ -242,7 +242,7 @@ pub(super) async fn tool_call<K, KF>(
     saved: &Step,
     input: Call,
     interaction: Option<reply::Handle>,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     mut commit: K,
     cancellation: &Cancellation,
 ) -> Result<(Call, Message), Error>
@@ -261,6 +261,8 @@ where
     let output = (phase >= Phase::After)
         .then(|| saved.message.clone())
         .flatten();
+    let call_id_fn = id_fn.clone();
+    let after_id_fn = id_fn;
     let (call, output) = advance(
         phase,
         Phase::Complete,
@@ -273,6 +275,7 @@ where
                 step.call = Some(call.clone());
                 step.stage = Some("call".into());
                 let interaction = interaction.clone();
+                let id_fn = call_id_fn.clone();
                 async move {
                     reply::feedback::during(
                         interaction,
@@ -291,6 +294,7 @@ where
                 step.message = Some(message.clone());
                 step.stage = Some("after".into());
                 let interaction = interaction.clone();
+                let id_fn = after_id_fn.clone();
                 async move {
                     reply::feedback::during(
                         interaction,
@@ -327,11 +331,3 @@ where
     .await?;
     Ok((call, output.expect("complete lifecycle has a result")))
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_tool_prepare_tests.rs"]
-mod tool_prepare_tests;
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_model_partial_tests.rs"]
-mod model_partial_tests;

@@ -95,12 +95,12 @@ use crate::runtime::observation::observe_usage;
 use crate::runtime::trace::fastrace::Root;
 #[path = "compression/claim.rs"]
 mod claim;
-#[cfg(test)]
+#[allow(unused_imports)]
 pub(super) use claim::ACTIVE;
 #[path = "compression/messages.rs"]
 mod messages;
 pub(super) use claim::{Claim, tokens};
-#[cfg(test)]
+#[allow(unused_imports)]
 pub(super) use messages::MAX_TOOL_RESULT_CHARS;
 pub(super) use messages::{safe_messages, summary, truncate_tool_results};
 
@@ -234,18 +234,23 @@ pub(super) fn start<M>(
                         "pending Memory extraction requires its configured component",
                     )
                 })?;
+                let next_id = config
+                    .id_fn
+                    .as_ref()
+                    .ok_or_else(|| {
+                        Error::new(
+                            "INVALID_ARGUMENTS",
+                            "automatic extraction requires an ID function",
+                        )
+                    })?
+                    .clone();
                 extraction::resume_job(
                     &mut job,
                     &mut journal,
                     extractor,
                     config.long(),
                     config.vectorizer(),
-                    config.id_fn.ok_or_else(|| {
-                        Error::new(
-                            "INVALID_ARGUMENTS",
-                            "automatic extraction requires an ID function",
-                        )
-                    })?,
+                    move || next_id(),
                     &cancellation,
                 )
                 .await?;
@@ -265,7 +270,3 @@ pub(super) fn start<M>(
         }
     });
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_memory_compression_tests.rs"]
-mod tests;

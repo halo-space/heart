@@ -133,7 +133,3 @@ impl State {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_workflow_node_tests.rs"]
-mod tests;

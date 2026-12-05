@@ -110,11 +110,14 @@ impl Hub {
             .get("chat_id")
             .and_then(Value::as_i64)
             .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "reply requires chat_id"))?;
-        let id = input
-            .metadata
-            .get("reply_id")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "reply requires reply_id"))?;
+        let requested_id = match input.metadata.get("reply_id") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_i64()
+                    .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "reply_id must be an i64"))?,
+            ),
+        };
         let run = self
             .0
             .lock()
@@ -139,6 +142,17 @@ impl Hub {
         if run.closed.load(Ordering::Acquire) {
             return Err(Error::new("NOT_FOUND", "Agent run has ended"));
         }
+        // Without a locator, consume the first unresolved question. The
+        // runtime-maintained order is the business FIFO for all channels.
+        let id = match requested_id {
+            Some(id) => id,
+            None => *run
+                .order
+                .lock()
+                .expect("question order lock poisoned")
+                .front()
+                .ok_or_else(|| Error::new("NOT_FOUND", "reply is not in the waiting order"))?,
+        };
         let question = questions.get(&id).filter(|q| q.active).ok_or_else(|| {
             Error::new("NOT_FOUND", "reply does not identify a presented question")
         })?;

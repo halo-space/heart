@@ -14,7 +14,7 @@ fn configured_chat() -> impl chat::Chat {
 }
 
 #[tokio::test]
-async fn goal_requires_chat_id_before_model_dispatch() {
+async fn goal_requires_positive_chat_id_before_model_dispatch() {
     let agent = harness::builder()
         .model(configured_chat())
         .goal(halo::agent::core::goal::Memory::new())
@@ -25,10 +25,10 @@ async fn goal_requires_chat_id_before_model_dispatch() {
         payload: vec![Payload::text("hello")],
     };
 
-    let error = match agent.run(input, true, Cancellation::new()).await {
+    let error = match agent.run(1, 0, input, true, Cancellation::new()).await {
         Err(error) => error,
-        Ok(_) => panic!("Goal-backed Harness must require chat_id"),
+        Ok(_) => panic!("Goal-backed Harness must require a positive chat_id"),
     };
     assert_eq!(error.code, "INVALID_ARGUMENTS");
-    assert_eq!(error.message, "Harness Goal requires chat_id");
+    assert_eq!(error.message, "chat_id must be positive");
 }

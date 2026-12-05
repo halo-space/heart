@@ -7,6 +7,9 @@ use crate::Error;
 use crate::components::compression::Compressor;
 use crate::components::memory::{self, short, short::Store as _};
 use crate::components::model::embed::Embed;
+use std::sync::Arc;
+
+type IdFn = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 // Runtime memory lifecycle is split by responsibility.
 #[path = "memory/compression.rs"]
@@ -21,7 +24,7 @@ mod progress;
 mod store;
 mod vectorize;
 
-#[cfg(test)]
+#[allow(unused_imports)]
 pub(crate) use context::compression_window;
 pub(crate) use store::{Execute, Memory};
 
@@ -35,7 +38,7 @@ pub struct Config<M> {
     pub(crate) compression: Option<compression::Configured>,
     pub(crate) extraction: Option<extraction::Configured>,
     pub(crate) vectorizer: Option<Vectorizer>,
-    pub(crate) id_fn: Option<fn() -> i64>,
+    pub(crate) id_fn: Option<IdFn>,
 }
 
 impl<M> Clone for Config<M> {
@@ -46,11 +49,12 @@ impl<M> Clone for Config<M> {
             compression: self.compression.clone(),
             extraction: self.extraction.clone(),
             vectorizer: self.vectorizer.clone(),
-            id_fn: self.id_fn,
+            id_fn: self.id_fn.clone(),
         }
     }
 }
 
+#[allow(dead_code)]
 impl<M> Config<M>
 where
     M: memory::Memory,
@@ -86,7 +90,6 @@ where
         self.backend.long()
     }
 
-    #[cfg(test)]
     pub(crate) fn identity(&self) -> usize {
         std::sync::Arc::as_ptr(&self.backend) as usize
     }
@@ -199,16 +202,11 @@ where
     /// let config = Config::new(memory::Memory::new());
     /// config.with_id_fn(123_i64);
     /// ```
-    /// Capturing closures are not function pointers:
-    /// ```compile_fail
-    /// use halo::agent::{core::memory, memory::Config};
-    /// use std::sync::{Arc, atomic::{AtomicI64, Ordering}};
-    /// let config = Config::new(memory::Memory::new());
-    /// let counter = Arc::new(AtomicI64::new(1));
-    /// config.with_id_fn(move || counter.fetch_add(1, Ordering::SeqCst));
-    /// ```
-    pub fn with_id_fn(mut self, id_fn: fn() -> i64) -> Self {
-        self.id_fn = Some(id_fn);
+    pub fn with_id_fn<F>(mut self, id_fn: F) -> Self
+    where
+        F: Fn() -> i64 + Send + Sync + 'static,
+    {
+        self.id_fn = Some(Arc::new(id_fn));
         self
     }
 }

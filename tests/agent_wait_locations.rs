@@ -1,14 +1,16 @@
 //! Native waiting-position validation, not a completed live reply consumer.
+use futures_util::StreamExt;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-use halo::agent::{Cancellation, Message};
+use halo::agent::{Cancellation, Message, Messages, event::Event};
 use halo::{
     agent::checkpoint::Checkpoint,
     agent::core,
     agent::message::Role,
+    agent::model::content::part::Part,
     agent::state::State,
     agent::wait::{Node, Wait},
     agent::{self, Agent, Input},
@@ -49,6 +51,9 @@ fn input() -> Input {
 }
 
 fn step(id: &str, reply_id: i64) -> Value {
+    let mut question = Message::new(Role::Assistant);
+    question.metadata.insert("chat_id".into(), json!(1001));
+    question.metadata.insert("reply_id".into(), json!(reply_id));
     serde_json::to_value(halo::agent::state::node::Step {
         id: id.into(),
         kind: "human".into(),
@@ -59,7 +64,7 @@ fn step(id: &str, reply_id: i64) -> Value {
                 count: 1,
                 kind: "approval".into(),
                 status: halo::agent::state::node::status::wait::Status::Waiting,
-                question: Message::new(Role::Assistant),
+                question,
                 feedback: Default::default(),
             },
         )]
@@ -69,9 +74,33 @@ fn step(id: &str, reply_id: i64) -> Value {
     .unwrap()
 }
 
+fn selected_messages(steps: &[Value]) -> Value {
+    let mut system = Message::new(Role::System);
+    system.content.push(Part::text("system"));
+    let mut user = Message::new(Role::User);
+    user.content.push(Part::text("question"));
+    let Some(call) = steps.iter().find_map(|step| step.get("call")) else {
+        return serde_json::to_value(Messages::new([system, user])).unwrap();
+    };
+    let mut message = Message::new(Role::Assistant);
+    message.content.push(Part {
+        r#type: "tool_call".into(),
+        data: json!({
+            "call_id": call["call_id"],
+            "name": call["name"],
+            "arguments": call["arguments"],
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+        mime_type: None,
+    });
+    serde_json::to_value(Messages::new([system, user, message])).unwrap()
+}
+
 fn attempt(steps: Vec<Value>, nodes: Value, agent: Value) -> Value {
     json!({"idx":0,"status":"waiting","created_time":1,"finished_time":null,
-        "usage":null,"finish_reason":null,"steps":steps,"messages":[],"nodes":nodes,
+        "usage":null,"finish_reason":null,"steps":steps,"messages":selected_messages(&steps),"nodes":nodes,
         "agent":agent,"error":null})
 }
 
@@ -89,20 +118,27 @@ fn coordinate(id: &str, exec_id: i64) -> Value {
 }
 
 fn scene(steps: Vec<Value>) -> Value {
+    let parsed_steps: Vec<halo::agent::state::node::Step> = steps
+        .iter()
+        .cloned()
+        .map(|value| serde_json::from_value(value).unwrap())
+        .collect();
     serde_json::to_value(State {
         chat_id: Some(1001),
         r#type: "agent".into(),
         status: halo::agent::state::Status::Waiting,
-        steps: steps
-            .into_iter()
-            .map(|v| serde_json::from_value(v).unwrap())
-            .collect(),
+        messages: serde_json::from_value(selected_messages(&steps)).unwrap(),
+        steps: parsed_steps,
         ..Default::default()
     })
     .unwrap()
 }
 
 fn positioned(mut base: Value, nodes: Vec<Value>) -> Value {
+    let mut original = input();
+    original.metadata.insert("session_id".into(), json!(1001));
+    base["query"] = serde_json::to_value(original).unwrap();
+    base["messages"] = selected_messages(&[]);
     base["status"] = json!("waiting");
     base["final_message"] = Value::Null;
     base["final_usage"] = Value::Null;
@@ -128,17 +164,38 @@ async fn reject<A: Agent>(
         .await
         .unwrap();
     let before = calls.load(Ordering::SeqCst);
-    let error = match agent.run(input(), false, Cancellation::new()).await {
-        Ok(_) => panic!("waiting position must not fall through to inference"),
-        Err(error) => error,
+    let error = match agent
+        .run(1001, 1001, input(), false, Cancellation::new())
+        .await
+    {
+        Err(error) => Some(error),
+        Ok(events) => {
+            futures_util::pin_mut!(events);
+            match events.next().await {
+                Some(Err(error)) => Some(error),
+                Some(Ok(Event::Complete { message, .. })) if code == "WAITING" => {
+                    assert!(message.metadata.get("reply_id").is_some());
+                    None
+                }
+                Some(Ok(event)) => panic!("waiting position unexpectedly emitted {event:?}"),
+                None => panic!("waiting position unexpectedly ended without an error"),
+            }
+        }
     };
-    assert_eq!(error.code, code);
-    assert_eq!(error.message, message);
+    if let Some(error) = error {
+        assert_eq!(error.code, code);
+        assert_eq!(error.message, message);
+        assert_eq!(
+            checkpoint.load(1001, &Cancellation::new()).await.unwrap(),
+            state
+        );
+    } else {
+        assert_eq!(code, "WAITING");
+        let saved = checkpoint.load(1001, &Cancellation::new()).await.unwrap();
+        assert_eq!(saved["waits"], state["waits"]);
+        assert_eq!(saved["steps"], state["steps"]);
+    }
     assert_eq!(calls.load(Ordering::SeqCst), before);
-    assert_eq!(
-        checkpoint.load(1001, &Cancellation::new()).await.unwrap(),
-        state
-    );
 }
 
 async fn cases<A: Agent>(
@@ -155,13 +212,14 @@ async fn cases<A: Agent>(
     .unwrap();
     let mut root = positioned(base.clone(), vec![]);
     root["steps"] = json!([step("review", 5001)]);
+    root["messages"] = selected_messages(root["steps"].as_array().unwrap());
     reject(
         &agent,
         &checkpoint,
         &calls,
         root.clone(),
         "WAITING",
-        "Agent is waiting for targeted external feedback",
+        "saved wait requires its dedicated consumer",
     )
     .await;
 
@@ -189,7 +247,7 @@ async fn cases<A: Agent>(
         &calls,
         planned.clone(),
         "WAITING",
-        "Agent is waiting for targeted external feedback",
+        "saved wait requires its dedicated consumer",
     )
     .await;
 
@@ -203,7 +261,7 @@ async fn cases<A: Agent>(
         &calls,
         unrelated,
         "WAITING",
-        "Agent is waiting for targeted external feedback",
+        "saved wait requires its dedicated consumer",
     )
     .await;
 
@@ -216,7 +274,7 @@ async fn cases<A: Agent>(
         &calls,
         direct.clone(),
         "WAITING",
-        "Agent is waiting for targeted external feedback",
+        "saved wait requires its dedicated consumer",
     )
     .await;
 
@@ -232,7 +290,7 @@ async fn cases<A: Agent>(
         &calls,
         nested.clone(),
         "WAITING",
-        "Agent is waiting for targeted external feedback",
+        "saved wait requires its dedicated consumer",
     )
     .await;
 
@@ -254,7 +312,7 @@ async fn cases<A: Agent>(
         &calls,
         deep.clone(),
         "WAITING",
-        "Agent is waiting for targeted external feedback",
+        "saved wait requires its dedicated consumer",
     )
     .await;
 

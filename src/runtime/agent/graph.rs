@@ -42,8 +42,8 @@ pub struct Start {
     pub exec_id: i64,
 }
 
+#[allow(dead_code)]
 impl Graph {
-    #[cfg(test)]
     pub(crate) fn new(plan: Plan) -> Result<Self, Error> {
         plan.validate_structure()?;
         Self::initialize(plan)
@@ -141,7 +141,6 @@ impl Graph {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(crate) fn history(&self) -> &[History] {
         &self.history
     }
@@ -239,7 +238,6 @@ impl Graph {
         Ok(candidates)
     }
 
-    #[cfg(test)]
     pub(crate) fn start(&mut self, node_id: &str, exec_id: i64) -> Result<(), Error> {
         self.validate_start(node_id)?;
         if self.execution_ids().contains(&exec_id) {
@@ -330,12 +328,10 @@ impl Graph {
             .set_attempt_result(Status::Cancelled, None, None)
     }
 
-    #[cfg(test)]
     pub(crate) fn fail(&mut self, node_id: &str) -> Result<(), Error> {
         self.fail_with_usage(node_id, None, None)
     }
 
-    #[cfg(test)]
     pub(crate) fn fail_with(&mut self, node_id: &str, error: Option<Error>) -> Result<(), Error> {
         self.fail_with_usage(node_id, error, None)
     }
@@ -354,7 +350,6 @@ impl Graph {
 
     /// Retry the current logical execution with a new Attempt. The caller is
     /// responsible for deciding whether retry policy permits this operation.
-    #[cfg(test)]
     pub(crate) fn retry(&mut self, node_id: &str) -> Result<(), Error> {
         let state = self.state_mut(node_id)?;
         if state.status != Status::Failed {
@@ -506,11 +501,3 @@ impl Graph {
             .collect()
     }
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_graph_tests.rs"]
-mod tests;
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_plan_execution_tests.rs"]
-mod plan_execution_tests;

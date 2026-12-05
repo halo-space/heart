@@ -108,7 +108,3 @@ impl Builder {
 pub mod embed {
     pub use super::super::compatible::Embed;
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_core_provider_zhipu_tests.rs"]
-mod tests;

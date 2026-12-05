@@ -1,7 +1,23 @@
 //! Runtime adapters from typed Agent/Node implementations to the workflow
 //! executor's erased value boundary.
 
-use super::*;
+use std::any::Any;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use futures_core::Stream;
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+use crate::Cancellation;
+use crate::Error;
+use crate::components::agent;
+use crate::components::event::Event;
+use crate::components::message::{Messages, Role};
+use crate::components::model::token::Usage;
+use crate::components::node::{Signal, View};
+use crate::runtime::workflow::node::{Step, StepAttempt};
 
 #[doc(hidden)]
 pub type BoxFuture = Pin<Box<dyn Future<Output = Result<Signal<Value>, Error>> + Send + 'static>>;
@@ -86,12 +102,29 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                 .with_feedback(crate::runtime::workflow::events::has_parent())
                 .with_interaction(interaction);
             let observed = scope.clone();
+            let session_id = input
+                .metadata
+                .get("session_id")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let chat_id = input
+                .metadata
+                .get("chat_id")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             let mut run = crate::runtime::agent::scope::run(scope.clone(), async move {
                 let mut messages = Messages::default();
                 let mut steps = Vec::new();
                 let mut usage = None;
                 let stream = match agent
-                    .run_with_view(input, true, cancellation.clone(), &view)
+                    .run_with_view(
+                        session_id,
+                        chat_id,
+                        input,
+                        true,
+                        cancellation.clone(),
+                        &view,
+                    )
                     .await
                 {
                     Ok(stream) => stream,

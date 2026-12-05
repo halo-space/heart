@@ -141,7 +141,9 @@ async fn worker() -> Result<(), Error> {
             mime_type: None,
         }],
     };
-    let mut events = agent.run(input, false, Cancellation::new()).await?;
+    let mut events = agent
+        .run(session_id, chat_id, input, false, Cancellation::new())
+        .await?;
     while let Some(event) = events.next().await {
         event?;
     }

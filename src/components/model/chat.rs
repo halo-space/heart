@@ -385,7 +385,3 @@ pub trait Chat: Send + Sync {
         request: Request,
     ) -> impl std::future::Future<Output = Result<Self::Stream, Error>> + Send;
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_components_model_chat_tests.rs"]
-mod tests;

@@ -174,7 +174,7 @@ pub(crate) async fn check_tool<K, KF>(
     call: &crate::tool::Call,
     cancellation: &Cancellation,
     interaction: Option<&crate::runtime::agent::reply::Handle>,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     approval: Option<&crate::tool::Call>,
     saved: Option<crate::runtime::agent::permission::State>,
     commit: K,
@@ -209,7 +209,7 @@ where
                 return Ok(());
             }
             if let (Some(run), Some(id_fn)) = (interaction, id_fn) {
-                run.ask(call, &reason, id_fn, cancellation)
+                run.ask(call, &reason, move || id_fn(), cancellation)
                     .await
                     .map_err(Failure::Policy)
             } else {
@@ -263,7 +263,3 @@ pub(crate) fn validate_scene(scene: &serde_json::Value, configured: bool) -> Res
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_access_tests.rs"]
-mod tests;

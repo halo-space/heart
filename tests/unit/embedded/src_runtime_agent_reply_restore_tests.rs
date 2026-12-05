@@ -224,11 +224,22 @@ fn checkpoint_json_round_trip_restores_the_same_pending_approval() {
 }
 
 #[test]
-fn restore_rejects_missing_or_unknown_reply_identity_without_dispatching() {
+fn restore_uses_fifo_when_reply_identity_is_omitted_and_rejects_unknown_identity() {
     let scene = approval_scene(REPLY_ID, None);
     let mut untargeted = submitted(REPLY_ID, true);
     untargeted.metadata.remove("reply_id");
-    assert_eq!(prepare(&scene, &untargeted).err().unwrap().code, "WAITING");
+    let restored = prepare(&scene, &untargeted)
+        .unwrap()
+        .expect("the first waiting question is the implicit reply target");
+    assert_eq!(restored.reply_order, [REPLY_ID]);
+    assert!(
+        !restored.questions["call-1"]
+            .input
+            .as_ref()
+            .unwrap()
+            .metadata
+            .contains_key("reply_id")
+    );
 
     assert_eq!(
         prepare(&scene, &submitted(REPLY_ID + 1, true))

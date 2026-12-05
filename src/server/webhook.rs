@@ -50,7 +50,3 @@ impl Webhook {
         &self.endpoint
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_server_webhook_tests.rs"]
-mod tests;

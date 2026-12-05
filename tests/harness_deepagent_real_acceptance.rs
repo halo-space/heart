@@ -220,7 +220,13 @@ async fn real_harness_composes_core_capabilities() {
         .expect("build composed Harness");
 
     let mut events = agent
-        .run(input(81_004, 81_003), true, Cancellation::new())
+        .run(
+            81_003,
+            81_004,
+            input(81_004, 81_003),
+            true,
+            Cancellation::new(),
+        )
         .await
         .expect("run composed Harness");
     let mut answer = String::new();

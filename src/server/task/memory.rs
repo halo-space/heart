@@ -203,7 +203,3 @@ fn terminal(task: &Task) -> bool {
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> Error {
     Error::new("CONFLICT", "A2A task projection lock is poisoned")
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_server_task_memory_tests.rs"]
-mod tests;

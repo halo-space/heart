@@ -26,7 +26,7 @@ use subgraph::outgoing;
 pub(crate) use types::{Invocation, Outcome, Target};
 
 pub(super) struct Engine {
-    pub(super) workflow: CompiledWorkflow,
+    pub(super) workflow: Compile,
     pub(super) state: State,
     pub(super) max_concurrency: usize,
     pub(super) checkpoint: Option<CheckpointSave>,
@@ -44,6 +44,7 @@ pub(super) struct Engine {
     pub(super) accepts_saved_replies: bool,
 }
 
+#[allow(dead_code)]
 impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn accept_progress(
@@ -146,8 +147,9 @@ impl Engine {
                 graph::Status::Running
             };
         }
+        let session_id = self.state.session_id;
         let chat_id = self.state.chat_id;
-        self.state.bind_agent_chat_id(chat_id)?;
+        self.state.bind_agent_identity(session_id, chat_id)?;
         if !delta {
             wait::update(&mut self.state, node_id, exec_id)?;
         }
@@ -205,11 +207,17 @@ impl Engine {
             Ok(())
         }
     }
-    pub fn new(chat_id: i64, workflow: CompiledWorkflow) -> Result<Self, Error> {
+    pub fn new(session_id: i64, chat_id: i64, workflow: Compile) -> Result<Self, Error> {
+        if session_id <= 0 {
+            return Err(Error::new(
+                "INVALID_ARGUMENTS",
+                "session_id must be positive",
+            ));
+        }
         if chat_id <= 0 {
             return Err(Error::new("INVALID_ARGUMENTS", "chat_id must be positive"));
         }
-        let state = State::new(chat_id, workflow.definition());
+        let state = State::new(session_id, chat_id, workflow.definition());
         Ok(Self {
             workflow,
             state,
@@ -225,8 +233,9 @@ impl Engine {
     }
 
     pub fn from_snapshot(
+        session_id: i64,
         chat_id: i64,
-        workflow: CompiledWorkflow,
+        workflow: Compile,
         snapshot: Value,
     ) -> Result<Self, Error> {
         if chat_id <= 0 {
@@ -234,7 +243,7 @@ impl Engine {
         }
         let state: State = serde_json::from_value(snapshot)
             .map_err(|error| Error::new("INVALID_STATE", error.to_string()))?;
-        state.check_identity(chat_id)?;
+        state.check_identity(session_id, chat_id)?;
         wait::validate(&state)?;
         if state.definition_id != workflow.definition().definition_id
             || state.version != workflow.definition().version
@@ -275,6 +284,7 @@ impl Engine {
                     for attempt in &execution.attempts {
                         if let Some(state) = &attempt.graph {
                             Self::from_snapshot(
+                                self.state.session_id,
                                 self.state.chat_id,
                                 child.clone(),
                                 serde_json::to_value(state).map_err(|_| {
@@ -308,7 +318,6 @@ impl Engine {
         self.state.ready_nodes(self.definition())
     }
 
-    #[cfg(test)]
     pub(crate) fn start_batch(
         &mut self,
         executions: Vec<(String, i64, Vec<ExecutionRef>)>,
@@ -317,7 +326,6 @@ impl Engine {
         self.state.start_batch(&definition, executions)
     }
 
-    #[cfg(test)]
     pub(crate) fn complete(
         &mut self,
         node_id: &str,
@@ -334,7 +342,6 @@ impl Engine {
     /// Submits the external response for an active wait. The next `run` call
     /// resumes the same execution and Attempt; it does not allocate a new
     /// `exec_id`.
-    #[cfg(test)]
     pub(crate) fn resume(&mut self, node_id: &str, response: Messages) -> Result<(), Error> {
         self.state.resume(node_id, response)
     }
@@ -381,11 +388,19 @@ impl Engine {
                 ))
             };
         }
-        let reply_id = input
-            .metadata
-            .get("reply_id")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "reply requires reply_id"))?;
+        // `reply_id` is an internal question locator, not part of the public
+        // reply contract. When a transport preserves it, use it to validate
+        // the submitted question. Otherwise consume the saved FIFO head, the
+        // same way a live Agent/Workflow interaction does.
+        let reply_id = match input.metadata.get("reply_id") {
+            Some(value) => value
+                .as_i64()
+                .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "reply_id must be an i64"))?,
+            None => wait::ids(&self.state)?
+                .first()
+                .copied()
+                .ok_or_else(|| Error::new("NOT_FOUND", "reply is not in the waiting order"))?,
+        };
         if reply_duplicate(&self.state, &input)? {
             return Ok(());
         }
@@ -439,7 +454,6 @@ impl Engine {
         Ok(())
     }
 
-    #[cfg(test)]
     pub(crate) fn advance_step(&mut self) -> bool {
         self.state.advance_step()
     }
@@ -451,7 +465,8 @@ impl Engine {
     }
 
     pub(super) fn validate_run_input(&self, initial_messages: &Messages) -> Result<(), Error> {
-        self.state.check_identity(self.state.chat_id)?;
+        self.state
+            .check_identity(self.state.session_id, self.state.chat_id)?;
         if self
             .state
             .initial

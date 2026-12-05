@@ -242,6 +242,3 @@ fn compile_schema(parameters: &Map<String, Value>) -> Result<jsonschema::Validat
             .with_details(error.to_string())
         })
 }
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_components_tool_tests.rs"]
-mod tests;

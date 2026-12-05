@@ -354,7 +354,17 @@ where
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamResponse, Error>> + Send + 'static>>, Error>
     {
         let cancellation = self.live.cancellation(&context.task_id)?;
-        let stream = match self.agent.run(input, true, cancellation).await {
+        let stream = match self
+            .agent
+            .run(
+                context.session_id,
+                context.chat_id,
+                input,
+                true,
+                cancellation,
+            )
+            .await
+        {
             Ok(stream) => stream,
             Err(error) => {
                 self.record_error(&context, &error).await?;
@@ -440,7 +450,14 @@ where
         }
         let input = crate::core::protocol::a2a::input(&request.message, &context)?;
         self.agent
-            .reply(input, self.live.cancellation(task_id)?)
+            .reply(
+                context.session_id,
+                context.chat_id,
+                crate::components::message::Messages::new([
+                    crate::components::agent_input::user_message(input),
+                ]),
+                self.live.cancellation(task_id)?,
+            )
             .await?;
         self.store.task(task_id).await
     }
@@ -596,7 +613,3 @@ fn response_terminal(response: &StreamResponse) -> bool {
         _ => false,
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_server_a2a_tests.rs"]
-mod tests;

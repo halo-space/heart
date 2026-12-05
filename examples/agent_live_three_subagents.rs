@@ -78,7 +78,7 @@ async fn run() -> Result<(), Error> {
         ..Default::default()
     };
 
-    let mut events = parent.run(input, true, Cancellation::new()).await?;
+    let mut events = parent.run(1, 1, input, true, Cancellation::new()).await?;
     let mut child_executions = BTreeSet::new();
     while let Some(event) = events.next().await {
         match event? {

@@ -46,12 +46,14 @@ fn main() -> Result<(), Error> {
             .map_err(graph_error)?;
         builder.add_edge(START, "calculate").map_err(graph_error)?;
         builder.add_edge("calculate", END).map_err(graph_error)?;
-        let mut runtime =
-            Runtime::new(8301, builder.compile().map_err(graph_error)?)?.with_id_fn(|| 701);
+        let mut runtime = Runtime::with_compile(builder.compile()?).with_id_fn(|| 701);
         {
             let mut events = runtime
                 .run(
+                    8301,
+                    8301,
                     Messages::new([Message::function(json!({"value":41}))]),
+                    true,
                     Cancellation::new(),
                 )
                 .await?;

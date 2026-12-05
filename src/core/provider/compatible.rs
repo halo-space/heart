@@ -12,7 +12,3 @@ pub use chat::{Chat, Events};
 pub use embed::Embed;
 pub use multimodal::Multimodal;
 pub(crate) use transport::{Connection, Kind};
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_core_provider_compatible_tests.rs"]
-mod tests;

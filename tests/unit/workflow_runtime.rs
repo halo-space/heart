@@ -85,6 +85,8 @@ impl Agent for InspectAgent {
 
     async fn run(
         &self,
+        _session_id: i64,
+        _chat_id: i64,
         _input: AgentInput,
         _stream: bool,
         _cancellation: Cancellation,
@@ -98,6 +100,8 @@ impl Agent for InspectAgent {
 
     fn run_with_view(
         &self,
+        _session_id: i64,
+        _chat_id: i64,
         _input: AgentInput,
         _stream: bool,
         _cancellation: Cancellation,
@@ -122,7 +126,7 @@ impl Agent for InspectAgent {
         }
     }
 
-    async fn reply(&self, _input: AgentInput, _cancellation: Cancellation) -> Result<(), Error> {
+    async fn reply(&self, _session_id: i64, _chat_id: i64, _response: Messages, _cancellation: Cancellation) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -203,7 +207,9 @@ struct WaitingAgent;
 impl Agent for WaitingAgent {
     async fn reply(
         &self,
-        _: halo::agent::Input,
+        _: i64,
+        _: i64,
+        _: halo::agent::Messages,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
@@ -215,6 +221,8 @@ impl Agent for WaitingAgent {
 
     async fn run(
         &self,
+        _session_id: i64,
+        _chat_id: i64,
         _input: AgentInput,
         _stream: bool,
         _cancellation: Cancellation,
@@ -246,7 +254,9 @@ impl Agent for WaitingAgent {
 impl Agent for RestoringAgent {
     async fn reply(
         &self,
-        _: halo::agent::Input,
+        _: i64,
+        _: i64,
+        _: halo::agent::Messages,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
@@ -258,6 +268,8 @@ impl Agent for RestoringAgent {
 
     async fn run(
         &self,
+        _session_id: i64,
+        _chat_id: i64,
         _input: AgentInput,
         _stream: bool,
         _cancellation: Cancellation,
@@ -291,7 +303,9 @@ struct MeteredAgent {
 impl Agent for MeteredAgent {
     async fn reply(
         &self,
-        _: halo::agent::Input,
+        _: i64,
+        _: i64,
+        _: halo::agent::Messages,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
@@ -303,6 +317,8 @@ impl Agent for MeteredAgent {
 
     async fn run(
         &self,
+        _session_id: i64,
+        _chat_id: i64,
         _input: AgentInput,
         _stream: bool,
         _cancellation: Cancellation,
@@ -412,7 +428,7 @@ fn workflow_usage_counts_failed_and_successful_agent_attempts_once() {
     builder.add_edge(START, "agent").unwrap();
     builder.add_edge("agent", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(91, workflow.clone()).unwrap();
+    let mut runtime = test_runtime(91, workflow.clone());
     block_on(runtime.execute(user_input(), Arc::new(|| 12), Cancellation::new())).unwrap();
     let state = runtime.state();
     let execution = &state.nodes["agent"].executions[&12];
@@ -452,7 +468,7 @@ fn node_receives_only_its_read_only_local_view() {
     builder.add_node("inspect", InspectNode).unwrap();
     builder.add_edge(START, "inspect").unwrap();
     builder.add_edge("inspect", END).unwrap();
-    let mut runtime = Runtime::new(93, builder.compile().unwrap()).unwrap();
+    let mut runtime = test_runtime(93, builder.compile().unwrap());
     let result =
         block_on(runtime.execute(user_input(), Arc::new(|| 9300), Cancellation::new())).unwrap();
     let observed = &result.as_slice()[0].values;
@@ -471,7 +487,7 @@ fn agent_node_receives_the_same_local_view_contract() {
     builder.add_agent_node("inspect", InspectAgent).unwrap();
     builder.add_edge(START, "inspect").unwrap();
     builder.add_edge("inspect", END).unwrap();
-    let mut runtime = Runtime::new(94, builder.compile().unwrap()).unwrap();
+    let mut runtime = test_runtime(94, builder.compile().unwrap());
     let result =
         block_on(runtime.execute(user_input(), Arc::new(|| 9400), Cancellation::new())).unwrap();
     let values = &result.as_slice()[0].values;
@@ -500,7 +516,7 @@ fn nested_workflow_usage_is_included_without_billing_the_parent_twice() {
     parent.add_graph_node("child", &child).unwrap();
     parent.add_edge(START, "child").unwrap();
     parent.add_edge("child", END).unwrap();
-    let mut runtime = Runtime::new(92, parent.compile().unwrap()).unwrap();
+    let mut runtime = test_runtime(92, parent.compile().unwrap());
     let ids = Arc::new(AtomicI64::new(20));
     block_on(runtime.execute(
         user_input(),
@@ -527,7 +543,9 @@ fn nested_workflow_usage_is_included_without_billing_the_parent_twice() {
 impl Agent for FakeAgent {
     async fn reply(
         &self,
-        _: halo::agent::Input,
+        _: i64,
+        _: i64,
+        _: halo::agent::Messages,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
@@ -539,6 +557,8 @@ impl Agent for FakeAgent {
 
     async fn run(
         &self,
+        _session_id: i64,
+        _chat_id: i64,
         input: AgentInput,
         _stream: bool,
         _cancellation: Cancellation,
@@ -587,7 +607,7 @@ fn runtime_owns_one_state_and_exposes_checkpoint_json() {
     builder.add_edge(START, "answer").unwrap();
     builder.add_edge("answer", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(1, workflow.clone()).unwrap();
+    let mut runtime = test_runtime(1, workflow.clone());
     assert_eq!(runtime.ready_nodes(), vec!["answer"]);
     runtime
         .start_batch(vec![("answer".into(), 1, Vec::new())])
@@ -617,7 +637,7 @@ fn run_executes_agent_node_and_preserves_agent_steps() {
     builder.add_edge(START, "agent").unwrap();
     builder.add_edge("agent", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(31, workflow).unwrap();
+    let mut runtime = test_runtime(31, workflow);
     let mut input = halo::agent::Message::new(Role::User);
     input.content.push(halo::agent::model::content::part::Part {
         r#type: "text".into(),
@@ -645,7 +665,7 @@ fn agent_node_keeps_each_complete_as_a_step_and_commits_last_assistant() {
     builder.add_edge(START, "agent").unwrap();
     builder.add_edge("agent", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(32, workflow).unwrap();
+    let mut runtime = test_runtime(32, workflow);
     let mut input = halo::agent::Message::new(Role::User);
     input.content.push(halo::agent::model::content::part::Part {
         r#type: "text".into(),
@@ -675,7 +695,7 @@ fn cancelled_agent_does_not_activate_end() {
     builder.add_edge(START, "agent").unwrap();
     builder.add_edge("agent", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(33, workflow).unwrap();
+    let mut runtime = test_runtime(33, workflow);
     let mut input = halo::agent::Message::new(Role::User);
     input.content.push(halo::agent::model::content::part::Part {
         r#type: "text".into(),
@@ -705,7 +725,7 @@ fn failed_agent_is_recorded_without_successful_outgoing_relations() {
     builder.add_edge(START, "agent").unwrap();
     builder.add_edge("agent", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(34, workflow).unwrap();
+    let mut runtime = test_runtime(34, workflow);
     let mut input = halo::agent::Message::new(Role::User);
     input.content.push(halo::agent::model::content::part::Part {
         r#type: "text".into(),
@@ -737,7 +757,7 @@ fn run_executes_a_dag_and_commits_each_barrier() {
     builder.add_edge("a", "b").unwrap();
     builder.add_edge("b", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(11, workflow).unwrap();
+    let mut runtime = test_runtime(11, workflow);
     let initial = Messages::new([halo::agent::Message::function(serde_json::json!({
         "query": "hello"
     }))]);
@@ -785,7 +805,7 @@ fn run_persists_a_conditional_route_in_execution_to() {
     builder.add_edge("left", END).unwrap();
     builder.add_edge("right", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(14, workflow).unwrap();
+    let mut runtime = test_runtime(14, workflow);
     let initial = Messages::new([halo::agent::Message::function(serde_json::json!({
         "route": "right"
     }))]);
@@ -810,7 +830,7 @@ fn runtime_can_save_and_restore_its_single_checkpoint() {
     builder.add_edge(START, "answer").unwrap();
     builder.add_edge("answer", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(16, workflow.clone()).unwrap();
+    let mut runtime = test_runtime(16, workflow.clone());
     let ids = Arc::new(|| 600);
     block_on(runtime.execute(Messages::default(), ids, Cancellation::new())).unwrap();
     let checkpoint = halo::agent::core::checkpoint::Memory::new();
@@ -828,8 +848,7 @@ fn configured_checkpoint_saves_one_closeout_snapshot_after_success() {
     builder.add_edge("answer", END).unwrap();
     let workflow = builder.compile().unwrap();
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
-    let mut runtime = Runtime::new(160, workflow.clone())
-        .unwrap()
+    let mut runtime = test_runtime(160, workflow.clone())
         .with_checkpoint(checkpoint.clone());
 
     block_on(runtime.execute(Messages::default(), Arc::new(|| 6_000), Cancellation::new()))
@@ -848,8 +867,7 @@ fn configured_checkpoint_preserves_cancelled_state_even_when_run_is_cancelled() 
     builder.add_edge("answer", END).unwrap();
     let workflow = builder.compile().unwrap();
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
-    let mut runtime = Runtime::new(161, workflow)
-        .unwrap()
+    let mut runtime = test_runtime(161, workflow)
         .with_checkpoint(checkpoint.clone());
     let cancellation = Cancellation::new();
     cancellation.cancel();
@@ -874,8 +892,7 @@ fn workflow_memory_writes_chat_graph_and_state_only_at_closeout() {
     let workflow = builder.compile().unwrap();
     let config = workflow_memory();
     let chats = config.clone();
-    let mut runtime = Runtime::new(5, workflow.clone())
-        .unwrap()
+    let mut runtime = test_runtime(5, workflow.clone())
         .memory(config)
         .unwrap();
 
@@ -911,8 +928,7 @@ fn terminal_workflow_snapshot_is_idempotent_with_memory() {
     let workflow = builder.compile().unwrap();
     let config = workflow_memory();
     let chats = config.clone();
-    let mut first = Runtime::new(5, workflow.clone())
-        .unwrap()
+    let mut first = test_runtime(5, workflow.clone())
         .memory(config.clone())
         .unwrap();
     block_on(first.execute(workflow_input(), Arc::new(|| 5_010), Cancellation::new())).unwrap();
@@ -946,7 +962,7 @@ fn workflow_snapshot_rejects_a_different_chat_id() {
     builder.add_edge(START, "answer").unwrap();
     builder.add_edge("answer", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let runtime = Runtime::new(5, workflow.clone()).unwrap();
+    let runtime = test_runtime(5, workflow.clone());
     let error = match Runtime::from_snapshot(6, workflow, runtime.snapshot().unwrap()) {
         Ok(_) => panic!("a checkpoint for another chat_id must be rejected"),
         Err(error) => error,
@@ -967,7 +983,7 @@ fn workflow_memory_keeps_waiting_chat_open_until_resume_closeout() {
     let workflow = builder.compile().unwrap();
     let config = workflow_memory();
     let chats = config.clone();
-    let mut runtime = Runtime::new(5, workflow).unwrap().memory(config).unwrap();
+    let mut runtime = test_runtime(5, workflow).memory(config).unwrap();
     let initial = workflow_input();
 
     assert_eq!(
@@ -1035,7 +1051,7 @@ fn workflow_memory_closes_failed_and_cancelled_runs_with_state() {
         let workflow = builder.compile().unwrap();
         let config = workflow_memory();
         let chats = config.clone();
-        let mut runtime = Runtime::new(5, workflow).unwrap().memory(config).unwrap();
+        let mut runtime = test_runtime(5, workflow).memory(config).unwrap();
         let error =
             block_on(runtime.execute(workflow_input(), Arc::new(|| 5_004), Cancellation::new()))
                 .unwrap_err();
@@ -1077,7 +1093,7 @@ fn failed_node_can_activate_an_explicit_failure_relation() {
         .unwrap();
     builder.add_edge("handle", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(17, workflow).unwrap();
+    let mut runtime = test_runtime(17, workflow);
     let next = Arc::new(std::sync::atomic::AtomicI64::new(700));
     let ids = {
         let next = Arc::clone(&next);
@@ -1105,7 +1121,7 @@ fn run_executes_a_graph_node_and_keeps_child_state_on_attempt() {
     parent_builder.add_edge(START, "child").unwrap();
     parent_builder.add_edge("child", END).unwrap();
     let parent = parent_builder.compile().unwrap();
-    let mut runtime = Runtime::new(15, parent).unwrap();
+    let mut runtime = test_runtime(15, parent);
     let initial = Messages::new([halo::agent::Message::function(serde_json::json!({
         "query": "nested"
     }))]);
@@ -1139,7 +1155,7 @@ fn nested_graph_wait_resumes_through_the_parent_execution() {
     parent_builder.add_edge(START, "child").unwrap();
     parent_builder.add_edge("child", END).unwrap();
     let parent = parent_builder.compile().unwrap();
-    let mut runtime = Runtime::new(18, parent).unwrap();
+    let mut runtime = test_runtime(18, parent);
     let initial = Messages::default();
     let first = block_on(runtime.execute(initial.clone(), Arc::new(|| 1_200), Cancellation::new()));
     assert_eq!(first.unwrap_err().code, "WAITING");
@@ -1183,8 +1199,7 @@ fn nested_graph_checkpoint_restores_child_wait_before_parent_resume() {
     parent_builder.add_edge("child", END).unwrap();
     let parent = parent_builder.compile().unwrap();
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
-    let mut runtime = Runtime::new(19, parent.clone())
-        .unwrap()
+    let mut runtime = test_runtime(19, parent.clone())
         .with_checkpoint(checkpoint.clone());
 
     let initial = Messages::default();
@@ -1251,7 +1266,7 @@ fn checkpoint_recovery_retries_waiting_node_without_allocating_a_new_execution()
     builder.add_edge("answer", END).unwrap();
     let workflow = builder.compile().unwrap();
 
-    let mut runtime = Runtime::new(1_700, workflow.clone()).unwrap();
+    let mut runtime = test_runtime(1_700, workflow.clone());
     runtime.state_mut().initial = Some(Messages::default());
     runtime
         .start_batch(vec![("answer".into(), 17_001, Vec::new())])
@@ -1299,7 +1314,7 @@ fn checkpoint_recovery_resumes_agent_attempt_without_allocating_new_identity() {
     builder.add_edge("agent", END).unwrap();
     let workflow = builder.compile().unwrap();
 
-    let mut runtime = Runtime::new(1_701, workflow.clone()).unwrap();
+    let mut runtime = test_runtime(1_701, workflow.clone());
     runtime.state_mut().initial = Some(user_input());
     runtime
         .start_batch(vec![("agent".into(), 17_011, Vec::new())])
@@ -1332,7 +1347,7 @@ fn embedded_agent_wait_uses_workflow_wait_and_resumes_same_execution() {
     builder.add_edge("agent", END).unwrap();
     let workflow = builder.compile().unwrap();
 
-    let mut runtime = Runtime::new(1_704, workflow).unwrap();
+    let mut runtime = test_runtime(1_704, workflow);
     let first = block_on(runtime.execute(user_input(), Arc::new(|| 17_041), Cancellation::new()));
     assert_eq!(first.unwrap_err().code, "WAITING");
     assert_eq!(runtime.state().status, Status::Paused);
@@ -1371,7 +1386,7 @@ fn checkpoint_recovery_passes_embedded_agent_scene_to_the_same_attempt() {
     builder.add_edge("agent", END).unwrap();
     let workflow = builder.compile().unwrap();
 
-    let mut runtime = Runtime::new(1_703, workflow.clone()).unwrap();
+    let mut runtime = test_runtime(1_703, workflow.clone());
     runtime.state_mut().initial = Some(user_input());
     runtime
         .start_batch(vec![("agent".into(), 17_031, Vec::new())])
@@ -1421,7 +1436,7 @@ fn checkpoint_recovery_resumes_running_node_without_retry_budget() {
     builder.add_edge("answer", END).unwrap();
     let workflow = builder.compile().unwrap();
 
-    let mut runtime = Runtime::new(1_702, workflow.clone()).unwrap();
+    let mut runtime = test_runtime(1_702, workflow.clone());
     runtime.state_mut().initial = Some(Messages::default());
     runtime
         .start_batch(vec![("answer".into(), 17_021, Vec::new())])
@@ -1455,7 +1470,7 @@ fn run_waits_at_a_barrier_instead_of_activating_downstream() {
     builder.add_edge("a", "b").unwrap();
     builder.add_edge("b", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(12, workflow).unwrap();
+    let mut runtime = test_runtime(12, workflow);
     let cancellation = Cancellation::new();
     cancellation.cancel();
     let ids = Arc::new(|| 201);
@@ -1477,7 +1492,7 @@ fn resolved_wait_reuses_the_same_execution_id_and_attempt() {
     builder.add_edge(START, "approval").unwrap();
     builder.add_edge("approval", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(13, workflow).unwrap();
+    let mut runtime = test_runtime(13, workflow);
     let mut request = halo::agent::Message::new(halo::agent::message::Role::User);
     request
         .content
@@ -1558,7 +1573,7 @@ fn fan_out_relation_activates_one_target_execution() {
     builder.add_fan_out_edges("source", "target").unwrap();
     builder.add_edge("target", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(14, workflow).unwrap();
+    let mut runtime = test_runtime(14, workflow);
     let ids = Arc::new(AtomicI64::new(800));
     block_on(runtime.execute(
         Messages::default(),
@@ -1592,7 +1607,7 @@ fn loop_relation_uses_the_declared_condition_and_new_execution_ids() {
         })
         .unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(15, workflow).unwrap();
+    let mut runtime = test_runtime(15, workflow);
     let ids = Arc::new(AtomicI64::new(900));
     block_on(runtime.execute(
         Messages::default(),
@@ -1629,7 +1644,7 @@ fn join_failure_waits_for_all_sources_and_activates_handler() {
         .unwrap();
     builder.add_edge("handler", END).unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(16, workflow).unwrap();
+    let mut runtime = test_runtime(16, workflow);
     let ids = Arc::new(AtomicI64::new(1_000));
     block_on(runtime.execute(
         Messages::default(),
@@ -1668,7 +1683,7 @@ fn runtime_retries_only_transient_node_errors() {
         )
         .unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(17, workflow).unwrap();
+    let mut runtime = test_runtime(17, workflow);
     block_on(runtime.execute(Messages::default(), Arc::new(|| 1_100), Cancellation::new()))
         .unwrap();
     let execution = &runtime.state().nodes["retry"].executions[&1_100];
@@ -1710,7 +1725,7 @@ fn runtime_tool_retry_skips_successful_call_ids() {
         )
         .unwrap();
     let workflow = builder.compile().unwrap();
-    let mut runtime = Runtime::new(18, workflow).unwrap();
+    let mut runtime = test_runtime(18, workflow);
     block_on(runtime.execute(
         workflow_tool_input(),
         Arc::new(|| 1_200),
@@ -1726,7 +1741,7 @@ fn runtime_tool_retry_skips_successful_call_ids() {
     assert_eq!(execution.attempts[1].messages.as_slice().len(), 2);
 }
 
-fn retry_workflow(calls: Arc<AtomicI64>, policy: RetryPolicy) -> CompiledWorkflow {
+fn retry_workflow(calls: Arc<AtomicI64>, policy: RetryPolicy) -> Compile {
     let mut builder = Builder::new("async-retry");
     builder
         .add_node("retry", move |input: Messages, _: Cancellation| {
@@ -1757,7 +1772,7 @@ async fn runtime_waits_for_backoff_before_starting_the_next_attempt() {
             max_delay_ms: 100,
         },
     );
-    let mut runtime = Runtime::new(90, workflow).unwrap();
+    let mut runtime = test_runtime(90, workflow);
     let mut run =
         Box::pin(runtime.execute(Messages::default(), Arc::new(|| 900), Cancellation::new()));
     assert!(futures_util::poll!(run.as_mut()).is_pending());
@@ -1788,7 +1803,7 @@ async fn cancellation_during_backoff_preserves_the_failed_attempt() {
             max_delay_ms: 100,
         },
     );
-    let mut runtime = Runtime::new(90, workflow).unwrap();
+    let mut runtime = test_runtime(90, workflow);
     let cancellation = Cancellation::new();
     let mut run =
         Box::pin(runtime.execute(Messages::default(), Arc::new(|| 900), cancellation.clone()));
@@ -1818,7 +1833,7 @@ fn retry_without_a_timer_returns_an_error_without_replaying_the_node() {
             max_delay_ms: 100,
         },
     );
-    let mut runtime = Runtime::new(90, workflow).unwrap();
+    let mut runtime = test_runtime(90, workflow);
     let error =
         block_on(runtime.execute(Messages::default(), Arc::new(|| 900), Cancellation::new()))
             .unwrap_err();
@@ -1849,6 +1864,7 @@ fn resumed_attempt_does_not_reset_the_execution_retry_budget() {
         policy,
         Arc::new(|| 900),
         90,
+        1,
         1,
         node::Attempt::default(),
         None,
@@ -1899,6 +1915,7 @@ fn checkpoint_recovery_toolnode_reuses_committed_call_ids() {
         Arc::new(|| 1_300),
         19,
         0,
+        0,
         node::Attempt {
             messages: Messages::new([committed]),
             ..Default::default()
@@ -1931,7 +1948,7 @@ fn recovery_tools(calls: &[Arc<AtomicI64>; 3], parallel: bool, fail_first: bool)
     if parallel { node.parallel() } else { node }
 }
 
-fn recovery_workflow(node: tool::ToolNode) -> CompiledWorkflow {
+fn recovery_workflow(node: tool::ToolNode) -> Compile {
     let mut builder = Builder::new("tool-process-recovery");
     builder.add_node("tools", node).unwrap();
     builder.add_edge(START, "tools").unwrap();
@@ -2036,7 +2053,7 @@ fn tool_checkpoint_recovers_in_a_fresh_process_without_replaying_successes() {
         .unwrap_err();
         assert_eq!(partial.error.code, "TIMEOUT");
         assert_eq!(partial.completed.0.len(), if parallel { 2 } else { 1 });
-        let mut runtime = Runtime::new(19, recovery_workflow(tools)).unwrap();
+        let mut runtime = test_runtime(19, recovery_workflow(tools));
         runtime.state_mut().initial = Some(input);
         runtime
             .start_batch(vec![("tools".into(), 1_300, vec![])])

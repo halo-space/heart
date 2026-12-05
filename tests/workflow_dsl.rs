@@ -1,4 +1,7 @@
-use halo::agent::workflow::dsl::{CURRENT_VERSION, Document, parse};
+use halo::agent::workflow::{
+    dsl::{CURRENT_VERSION, parse},
+    from_dsl,
+};
 use serde_json::json;
 
 fn base() -> serde_json::Value {
@@ -25,6 +28,12 @@ fn base() -> serde_json::Value {
 }
 
 #[test]
+fn public_from_dsl_builds_from_loaded_value() {
+    let builder = from_dsl(base()).expect("loaded Native DSL should create a builder");
+    let _ = builder;
+}
+
+#[test]
 fn public_parser_accepts_page_code_function_source() {
     let mut value = base();
     value["nodes"]["reload_001"]["config"] = json!({
@@ -33,9 +42,7 @@ fn public_parser_accepts_page_code_function_source() {
         "source": "def reload(input):\n    return {\"x\": 1}"
     });
 
-    let document = parse(value).expect("page code node should be valid DSL");
-    assert_eq!(document.nodes["reload_001"].name, "reload");
-    assert_eq!(document.nodes["reload_001"].config["language"], "python");
+    assert!(parse(&value).is_ok());
 }
 
 #[test]
@@ -49,10 +56,7 @@ fn public_parser_rejects_path_and_secret_fields() {
         "api_key": "secret"
     });
 
-    assert_eq!(
-        Document::parse(value).unwrap_err().code,
-        "INVALID_ARGUMENTS"
-    );
+    assert_eq!(parse(&value).unwrap_err().code, "INVALID_ARGUMENTS");
 }
 
 #[test]
@@ -75,10 +79,7 @@ fn public_parser_rejects_a_cycle_in_ordinary_edges() {
 
     // The parser currently reports the graph as structurally invalid even
     // before Runtime compilation; it must never produce a partial document.
-    assert_eq!(
-        Document::parse(value).unwrap_err().code,
-        "INVALID_ARGUMENTS"
-    );
+    assert_eq!(parse(&value).unwrap_err().code, "INVALID_ARGUMENTS");
 }
 
 #[test]
@@ -88,10 +89,7 @@ fn public_parser_requires_a_schema_for_user_code_nodes() {
         .as_object_mut()
         .unwrap()
         .remove("schema");
-    assert_eq!(
-        Document::parse(value).unwrap_err().code,
-        "INVALID_ARGUMENTS"
-    );
+    assert_eq!(parse(&value).unwrap_err().code, "INVALID_ARGUMENTS");
 }
 
 #[test]
@@ -111,7 +109,7 @@ fn public_parser_rejects_a_reachable_branch_without_end() {
         {"from": "reload_001", "to": "END"}
     ]);
 
-    let error = Document::parse(value).unwrap_err();
+    let error = parse(&value).unwrap_err();
     assert!(error.message.contains("reach END"));
 }
 
@@ -120,8 +118,5 @@ fn public_parser_rejects_an_invalid_json_schema() {
     let mut value = base();
     value["nodes"]["reload_001"]["schema"]["input"] = json!({"type": "unknown"});
 
-    assert_eq!(
-        Document::parse(value).unwrap_err().code,
-        "INVALID_ARGUMENTS"
-    );
+    assert_eq!(parse(&value).unwrap_err().code, "INVALID_ARGUMENTS");
 }

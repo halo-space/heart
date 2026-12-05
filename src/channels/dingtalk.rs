@@ -278,7 +278,3 @@ where
             .map_err(|error| Error::new("TRANSPORT", error.to_string()))
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_channels_dingtalk_tests.rs"]
-mod tests;

@@ -359,7 +359,3 @@ fn value_id(value: &Value) -> String {
         .or_else(|| value.as_i64().map(|id| id.to_string()))
         .unwrap_or_else(|| value.to_string())
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_core_protocol_ag_ui_tests.rs"]
-mod tests;

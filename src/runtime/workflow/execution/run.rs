@@ -12,6 +12,7 @@ impl Engine {
         next_exec_id: Arc<dyn Fn() -> i64 + Send + Sync>,
         cancellation: crate::Cancellation,
     ) -> Result<Messages, Error> {
+        let session_id = self.state.session_id;
         if let Some(existing) = &self.state.initial {
             if existing != &initial_messages {
                 return Err(Error::new(
@@ -81,6 +82,7 @@ impl Engine {
                         cancellation.clone(),
                         retry,
                         next_exec_id.clone(),
+                        session_id,
                         self.state.chat_id,
                         start_idx,
                         committed_tool_facts(&self.state.nodes[&node_id].executions[&exec_id]),
@@ -269,6 +271,7 @@ impl Engine {
                                         cancellation,
                                         retry,
                                         next_exec_id,
+                                        session_id,
                                         chat_id,
                                         0,
                                         node::Attempt::default(),
@@ -417,6 +420,7 @@ impl Engine {
         next_exec_id: &Arc<dyn Fn() -> i64 + Send + Sync>,
         cancellation: &crate::Cancellation,
     ) -> Result<bool, Error> {
+        let session_id = self.state.session_id;
         let mut recovery_reply = self.recovery_reply.take();
         if let Some(reply) = &recovery_reply {
             let current = reply
@@ -591,6 +595,7 @@ impl Engine {
                                                 cancellation,
                                                 retry,
                                                 next_exec_id,
+                                                session_id,
                                                 chat_id,
                                                 idx,
                                                 messages,

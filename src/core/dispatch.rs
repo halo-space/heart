@@ -20,7 +20,7 @@ use crate::components::agent::Error;
 use crate::components::mcp::Server;
 use crate::components::message::Message;
 use crate::components::skill::{Definition as SkillDefinition, Loader, Skill};
-#[cfg(test)]
+#[allow(unused_imports)]
 use crate::components::tool::Tool;
 use crate::components::tool::{Call, Evaluation, ToolDefinition, validate_call};
 use crate::core::skill::{load, reader};
@@ -359,7 +359,3 @@ fn escape_prompt_text(value: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_core_dispatch_tests.rs"]
-mod tests;

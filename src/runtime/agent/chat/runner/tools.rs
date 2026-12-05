@@ -37,6 +37,7 @@ pub async fn execute_tool_batch(
         let root = root.clone();
         let relay = relay.clone();
         let trace = trace.clone();
+        let id_fn = id_fn.clone();
         async move {
             let slot = crate::runtime::agent::reply::Slot::waiting(slots, Default::default());
             if let Err(error) = slot.acquire(&cancellation).await {
@@ -65,7 +66,7 @@ pub async fn execute_tool_batch(
                     let prepared = root.prepare(
                         &mut steps.lock().expect("Tool steps lock poisoned"),
                         &call,
-                        id_fn,
+                        id_fn.clone(),
                     );
                     let restore = match prepared {
                         Ok(restore) => restore,
@@ -113,7 +114,7 @@ pub async fn execute_tool_batch(
                         call.clone(),
                         restore,
                         cancellation,
-                        id_fn,
+                        id_fn.clone(),
                         observer,
                     )
                     .await;
@@ -220,7 +221,7 @@ pub async fn execute_subagent(
     call: Call,
     restore: Option<Value>,
     cancellation: Cancellation,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     observer: Option<crate::runtime::agent::subagent::Observer>,
 ) -> Result<SubAgentProgress, Box<SubAgentFailure>> {
     let name = call
@@ -343,7 +344,7 @@ pub(super) async fn execute_tool(
             &hooks,
             &metadata,
             interaction.as_ref(),
-            id_fn,
+            id_fn.clone(),
             &saved,
             &call,
             |effective| {

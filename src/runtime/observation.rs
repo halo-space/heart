@@ -114,7 +114,3 @@ pub(crate) fn associate(event: &mut Event, chat_id: Option<i64>, source: Option<
         message.metadata.insert("exec_id".into(), exec_id.into());
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_runtime_observation_tests.rs"]
-mod tests;

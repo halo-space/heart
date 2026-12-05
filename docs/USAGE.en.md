@@ -53,13 +53,13 @@ let input = Input {
     metadata: Default::default(),
     payload: vec![Payload::text("Introduce Heart in one sentence")],
 };
-let mut events = agent.run(input, true, Cancellation::new()).await?;
+let mut events = agent.run(2001, 1001, input, true, Cancellation::new()).await?;
 while let Some(event) = futures_util::StreamExt::next(&mut events).await {
     println!("{:?}", event?);
 }
 ```
 
-The `stream` argument is fixed per invocation: `true` exposes `Delta` and `Complete`, while `false` exposes complete results only. A run is finite; a waiting run receives later user input through `reply`.
+`session_id` scopes the conversation and `chat_id` identifies the run. The `stream` argument is fixed per invocation: `true` exposes `Delta` and `Complete`, while `false` exposes complete results only. A run is finite; a waiting run receives later user input through `reply`.
 
 Real provider examples: [`provider_deepseek.rs`](../examples/provider_deepseek.rs) and [`provider_vllm.rs`](../examples/provider_vllm.rs).
 
@@ -67,12 +67,14 @@ Real provider examples: [`provider_deepseek.rs`](../examples/provider_deepseek.r
 
 ## Runtime and Agent
 
-The application-owned top-level identity is `chat_id`. `Cancellation` belongs to one run; create a fresh value for every independent run and clone it only for work in that run.
+The application supplies both `session_id` and `chat_id` explicitly. `Cancellation` belongs to one run; create a fresh value for every independent run and clone it only for work in that run. `with_id_fn` accepts a thread-safe stateful closure when IDs need application context.
 
-Agent and Workflow both have a Runtime, but their public control surfaces differ. Agent keeps its execution scene
-inside the Agent object and exposes `agent.run(...)` and `agent.reply(...)`. Workflow exposes
-`workflow::Runtime` because applications need to manage graph State, Checkpoint, and waiting recovery. In the
-examples below, `workflow` refers to a Runtime instance; `CompiledWorkflow` is only the immutable graph definition.
+Agent and Workflow both have a Runtime, while their ownership surfaces differ. Agent keeps its execution scene
+inside the Agent object and exposes `agent.run(session_id, chat_id, input, stream, ...)` and
+`agent.reply(session_id, chat_id, messages, ...)`. Workflow exposes a `workflow::Runtime` handle because applications
+manage graph State, Checkpoint, and waiting recovery. In the examples below, `workflow` is the local execution
+handle, while `Compile` is only the immutable graph definition. Both `run` methods fix the stream mode
+for that invocation. `reply` keeps the saved mode and does not receive a stream flag.
 
 ```text
 Event Stream -> external observation
@@ -101,39 +103,30 @@ let agent = halo::agent::chat()
 
 ### Waiting and reply
 
-When a run asks for external feedback, `reply_id` comes from the waiting `Complete` message.
-Return the original `chat_id` and that `reply_id` in the next `Input.metadata`, then keep
-consuming the same run's Event Stream. Do not start a parallel run for the reply. After a
-process restart, call `run` with the same Agent, Checkpoint, and original input first so the
-Runtime restores the saved scene, then submit the reply.
+When a run asks for external feedback, pass the original `session_id` and `chat_id` explicitly to `reply`.
+Both Agent and Workflow use the shared `Messages` response value. `session_id` may remain in
+the response Message metadata when Memory scope or identity validation requires it. The
+framework does not require an application-generated or returned `reply_id`. Runtime selects
+the first item in the waiting queue for that `session_id` and `chat_id` and delivers the response to its saved waiting Step.
+
+Keep consuming the same run's Event Stream after submitting the reply. Do not start a parallel
+run for the reply. After a process restart, call `run` with the same Agent, Checkpoint, and
+original input first so the Runtime restores the saved scene by `session_id` and `chat_id`, then submit the reply.
 
 ```rust,no_run
 use futures_util::StreamExt;
-use halo::agent::{Agent, Cancellation, Input, Payload, event::Event};
-use serde_json::{Map, Value, json};
+use halo::agent::{Agent, Cancellation, Message, Messages, Role, event::Event};
+use halo::agent::model::content::part::Part;
 
-let mut events = agent.run(input, true, Cancellation::new()).await?;
+let mut events = agent.run(2001, 1001, input, true, Cancellation::new()).await?;
 while let Some(event) = events.next().await {
-    let Event::Complete { message, .. } = event? else {
+    let Event::Complete { .. } = event? else {
         continue;
     };
-    let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64) else {
-        continue;
-    };
-    agent.reply(
-        Input {
-            metadata: Map::from_iter([
-                ("chat_id".into(), 1001.into()),
-                ("reply_id".into(), reply_id.into()),
-            ]),
-            payload: vec![Payload {
-                r#type: "json".into(),
-                data: json!({"value": {"approved": true}}),
-                mime_type: None,
-            }],
-        },
-        Cancellation::new(),
-    ).await?;
+    let mut response = Message::new(Role::User);
+    response.content.push(Part::text("approved"));
+    let response_messages = Messages::new([response]);
+    agent.reply(2001, 1001, response_messages, Cancellation::new()).await?;
 }
 ```
 
@@ -210,12 +203,21 @@ let checkpoint_root = std::env::var("HEART_CHECKPOINT_DIR")
 let checkpoint = std::sync::Arc::new(
     halo::agent::core::checkpoint::file::File::new(checkpoint_root)?,
 );
-let runtime = halo::agent::workflow::Runtime::new(chat_id, workflow.clone())?
+let workflow = halo::agent::workflow::Runtime::with_compile(workflow_builder()?.compile()?)
     .with_checkpoint(checkpoint.clone())
     .with_id_fn(next_exec_id);
-runtime.save_checkpoint(&*checkpoint, &Cancellation::new()).await?;
-let snapshot = checkpoint.load(chat_id, &Cancellation::new()).await?;
-let restored = halo::agent::workflow::Runtime::from_snapshot(chat_id, workflow, snapshot)?
+let mut events = workflow
+    .run(session_id, chat_id, Messages::default(), true, Cancellation::new())
+    .await?;
+while let Some(event) = events.next().await {
+    handle(event?);
+}
+drop(events);
+
+// A new local Workflow handle loads the current State by chat_id. The application
+// does not read or pass a snapshot to the execution handle.
+let restored = halo::agent::workflow::Runtime::with_compile(workflow_builder()?.compile()?)
+    .with_checkpoint(checkpoint)
     .with_id_fn(next_exec_id);
 ```
 
@@ -245,8 +247,7 @@ builder.add_node("answer", |_: Messages, _: Cancellation| async {
 })?;
 builder.add_edge(START, "answer")?;
 builder.add_edge("answer", END)?;
-let workflow = builder.compile()?;
-let mut runtime = halo::agent::workflow::Runtime::new(1001, workflow)?
+let mut workflow = halo::agent::workflow::Runtime::with_compile(builder.compile()?)
     .with_id_fn(next_exec_id);
 ```
 
@@ -265,16 +266,31 @@ An ordinary edge activates after a successful source; a Join edge waits for all 
 Run and observe the shared event stream:
 
 ```rust
-let mut events = runtime
-    .run(Messages::default(), Cancellation::new())
+let mut user = halo::agent::Message::new(halo::agent::message::Role::User);
+user.metadata.extend(serde_json::Map::from_iter([
+    ("user_id".into(), serde_json::json!(10)),
+    ("agent_id".into(), serde_json::json!(20)),
+    ("session_id".into(), serde_json::json!(2001)),
+]));
+user.content.push(halo::agent::model::content::part::Part::text(
+    "Continue planning the Tianshui trip",
+));
+let stream = true;
+let mut events = workflow
+    .run(2001, 3002, Messages::new([user]), stream, Cancellation::new())
     .await?;
 while let Some(event) = futures_util::StreamExt::next(&mut events).await {
     println!("{:?}", event?);
 }
-println!("state = {:?}", runtime.state());
+println!("state = {:?}", workflow.state());
 ```
 
-Workflow State contains graph, node status, executions, attempts, values, waiting items, and recovery data. The compiled graph is immutable; the Runtime owns one mutable State for one `chat_id`.
+Workflow business metadata can remain on the last user `Message.metadata`. Runtime receives `session_id` and `chat_id` as explicit arguments, writes them onto that message, and preserves the other metadata in the initial State, Checkpoint, Memory, and embedded Agent input. There is no second identity argument hidden in the input envelope.
+
+`Workflow.run` fixes the `stream` mode for the invocation. `true` exposes `Delta` and `Complete`, while `false`
+exposes `Complete` only. A later `reply` keeps the mode saved for that run. Workflow State contains graph, node
+status, executions, attempts, values, waiting items, and recovery data. The compiled graph is immutable; the
+Workflow handle owns one mutable State for one `session_id` and `chat_id`.
 
 ---
 
@@ -285,9 +301,9 @@ Heart takes useful boundaries from LangGraph (`START/END`, conditional edges, su
 An external Dify, Coze, or application DSL should be translated at the outer boundary:
 
 ```text
-DSL JSON -> agent::workflow::dsl parse, validate, and normalize
+DSL JSON -> agent::workflow::from_dsl parse, validate, and normalize
          -> Core binds Core components
-         -> Runtime binds Agent, Workflow, and CompiledWorkflow executors
+         -> Runtime binds Agent, Workflow, and Compile executors
          -> Builder::compile() -> Runtime
 ```
 
@@ -300,14 +316,11 @@ and target nodes; it never declares a Join node.
 Page-authored function nodes are created by Core from the DSL and then used like ordinary Nodes. Heart does not look up a local function by `name`, and the DSL does not contain a local path or closure:
 
 ```rust
-use halo::agent::Cancellation;
 use halo::agent::core::sandbox::{Config, Local};
-use halo::agent::core::workflow::{code::{Code, Object}, dsl::parse};
-use halo::agent::node::Node;
+use halo::agent::workflow::dsl::parse;
 use serde_json::json;
-use std::collections::BTreeMap;
 
-let document = parse(json!({
+let value = json!({
     "version": 2,
     "definition_id": "reload-flow",
     "nodes": {
@@ -329,28 +342,17 @@ let document = parse(json!({
         {"from": "START", "to": "reload"},
         {"from": "reload", "to": "END"}
     ]
-}))?;
-let code = Code::from_dsl(Local::new(Config::default())?, &document.nodes["reload"])?;
-let output = code.call(
-    Object(BTreeMap::from([(String::from("value"), json!(1))])),
-    &Cancellation::new(),
-).await?;
-```
-
-To place it in a Workflow, use `builder.add_node_with_schema("reload", code, Schema { input: node.schema.input.clone(), output: node.schema.output.clone() })`. This preserves the DSL Schema in the Definition while the executor and Runtime keep the existing validation and error contract; page code receives and returns JSON objects.
-
-To use a complete Native DSL document, load its static graph and bind executable capabilities explicitly:
-
-```rust
-let document = halo::agent::workflow::dsl::parse(dsl_json)?;
-let mut builder = halo::agent::workflow::builder::from_dsl(document)?;
+});
+parse(&value)?;
+let mut builder = halo::agent::workflow::from_dsl(value)?;
 builder.bind_code("reload", halo::agent::core::sandbox::Local::new(
     halo::agent::core::sandbox::Config::default(),
 )?)?;
-let workflow = builder.compile()?;
-let runtime = halo::agent::workflow::Runtime::new(1001, workflow)?
+let workflow = halo::agent::workflow::Runtime::with_compile(builder.compile()?)
     .with_id_fn(next_exec_id);
 ```
+
+`from_dsl` returns a Builder, preserving the DSL Schema in the Definition. Bind the concrete capability with `bind_node`, `bind_agent`, `bind_tool`, or `bind_code`.
 
 Use `bind_node`, `bind_agent`, `bind_tool`, `bind_graph`, `bind_condition`, and `bind_loop` for Rust Nodes, Agents, ToolNodes, child Workflows, and application-owned route functions. The DSL describes the static graph; an unbound node, condition, or loop fails during `compile` instead of failing halfway through a run.
 
@@ -668,7 +670,7 @@ async fn main() -> Result<(), Error> {
 }
 ```
 
-See [`channel_dingtalk.rs`](../examples/channel_dingtalk.rs) for a live DeepSeek Agent example. `Inbound::input` uses Heart's shared `agent::Input`, while `Reply::events` consumes the shared `Event` stream and sends visible Assistant text on `Complete`. The application supplies `chat_id`, `session_id`, and `reply_id` routing metadata. The channel does not duplicate Runtime State or Checkpoint data.
+See [`channel_dingtalk.rs`](../examples/channel_dingtalk.rs) for a live DeepSeek Agent example. `Inbound::input` uses Heart's shared `agent::Input`, while `Reply::events` consumes the shared `Event` stream and sends visible Assistant text on `Complete`. The application supplies `chat_id` and `session_id`, then passes `chat_id` explicitly to `reply`. The channel does not duplicate Runtime State or Checkpoint data.
 
 ## Feishu channel
 
@@ -696,7 +698,7 @@ async fn main() -> Result<(), Error> {
 }
 ```
 
-See [`channel_feishu.rs`](../examples/channel_feishu.rs) for a live DeepSeek Agent example. `Inbound::input` uses Heart's shared `agent::Input`, while `Reply::events` consumes the shared `Event` stream and sends visible Assistant text on `Complete`. The application supplies `chat_id`, `session_id`, and `reply_id` routing metadata. The channel does not duplicate Runtime State or Checkpoint data.
+See [`channel_feishu.rs`](../examples/channel_feishu.rs) for a live DeepSeek Agent example. `Inbound::input` uses Heart's shared `agent::Input`, while `Reply::events` consumes the shared `Event` stream and sends visible Assistant text on `Complete`. The application supplies `chat_id` and `session_id`, then passes `chat_id` explicitly to `reply`. The channel does not duplicate Runtime State or Checkpoint data.
 
 ---
 

@@ -48,7 +48,3 @@ impl Checkpoint for Memory {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_core_checkpoint_tests.rs"]
-mod tests;

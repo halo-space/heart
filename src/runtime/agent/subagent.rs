@@ -35,7 +35,14 @@ impl futures_core::Stream for SerializedStream {
 }
 
 trait ErasedAgent: Send + Sync {
-    fn run(&self, input: Input, cancellation: Cancellation, view: View) -> RunFuture;
+    fn run(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        input: Input,
+        cancellation: Cancellation,
+        view: View,
+    ) -> RunFuture;
 }
 
 mod adapter {
@@ -48,12 +55,19 @@ impl<A> ErasedAgent for adapter::Agent<A>
 where
     A: Agent + 'static,
 {
-    fn run(&self, input: Input, cancellation: Cancellation, view: View) -> RunFuture {
+    fn run(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        input: Input,
+        cancellation: Cancellation,
+        view: View,
+    ) -> RunFuture {
         let agent = Arc::clone(&self.0);
         Box::pin(async move {
             // Parent run owns outward mode filtering for delegated events.
             let stream = agent
-                .run_with_view(input, true, cancellation, &view)
+                .run_with_view(session_id, chat_id, input, true, cancellation, &view)
                 .await?;
             Ok(Box::pin(stream) as ErasedStream)
         })
@@ -190,6 +204,8 @@ impl SubAgent {
 
     pub(crate) fn run_with_view(
         &self,
+        session_id: i64,
+        chat_id: i64,
         input: Input,
         cancellation: Cancellation,
         view: View,
@@ -198,7 +214,9 @@ impl SubAgent {
         let serial = Arc::clone(&self.serial);
         Box::pin(async move {
             let guard = serial.lock_owned().await;
-            let stream = runner.run(input, cancellation, view).await?;
+            let stream = runner
+                .run(session_id, chat_id, input, cancellation, view)
+                .await?;
             Ok(Box::pin(SerializedStream {
                 inner: stream,
                 _guard: guard,
@@ -231,23 +249,3 @@ pub(crate) use root::{
     cancel_pending, complete, message, observe, prepare, resume_calls, source, sync_waits,
 };
 pub(crate) use run::{Failure, inherit_identity, run};
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_subagent_result_message_tests.rs"]
-mod result_message_tests;
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_subagent_observation_tests.rs"]
-mod observation_tests;
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_subagent_relay_tests.rs"]
-mod relay_tests;
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_subagent_definition_tests.rs"]
-mod definition_tests;
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_subagent_progress_tests.rs"]
-mod progress_tests;

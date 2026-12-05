@@ -20,7 +20,7 @@ use halo::{
     agent::middleware::Middleware,
     agent::model::chat::{self as model_chat, Chat, Request},
     agent::workflow::{
-        Builder, CompiledWorkflow, Runtime,
+        Builder, Compile, Runtime,
         graph::{END, START},
     },
     agent::{self, Agent, Input, Payload},
@@ -255,7 +255,7 @@ where
             .checkpoint(checkpoint)
             .build()?;
         Ok(agent
-            .run(input, true, Cancellation::new())
+            .run(4, 1001, input, true, Cancellation::new())
             .await?
             .collect()
             .await)
@@ -269,7 +269,7 @@ where
             .checkpoint(checkpoint)
             .build()?;
         Ok(agent
-            .run(input, true, Cancellation::new())
+            .run(4, 1001, input, true, Cancellation::new())
             .await?
             .collect()
             .await)
@@ -587,8 +587,8 @@ fn native_run_futures_do_not_inline_the_execution_closeout_machine() {
     let model = Model::never_called();
     let chat = agent::chat().model(model.clone()).build().unwrap();
     let react = agent::react().model(model.clone()).build().unwrap();
-    let chat_run = chat.run(input(), true, Cancellation::new());
-    let react_run = react.run(input(), true, Cancellation::new());
+    let chat_run = chat.run(4, 1001, input(), true, Cancellation::new());
+    let react_run = react.run(4, 1001, input(), true, Cancellation::new());
     let chat_bytes = std::mem::size_of_val(&chat_run);
     let react_bytes = std::mem::size_of_val(&react_run);
     assert!(
@@ -636,7 +636,7 @@ impl Middleware for Isolated {
         Ok(())
     }
 }
-fn graph(react: bool, hooks: Isolated, model: Model) -> CompiledWorkflow {
+fn graph(react: bool, hooks: Isolated, model: Model) -> Compile {
     let mut builder = Builder::new("preparation-owner-isolation");
     for (node, prompt) in [("a", "A"), ("b", "B")] {
         if react {
@@ -709,11 +709,10 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
     for react in [false, true] {
         let hooks = Isolated::default();
         let model = Model::live();
-        let runtime = Runtime::new(1001, graph(react, hooks.clone(), model.clone()))
-            .unwrap()
+        let runtime = super::tests::test_runtime(1001, graph(react, hooks.clone(), model.clone()))
             .with_id_fn(ids);
         let events = runtime
-            .run(workflow_input(), Cancellation::new())
+            .run(1001, 1001, workflow_input(), true, Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -744,7 +743,7 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
         .with_id_fn(ids);
         restored.resume("child", Messages::default()).unwrap();
         let events = restored
-            .run(workflow_input(), Cancellation::new())
+            .run(1001, 1001, workflow_input(), true, Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -752,7 +751,30 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
         assert!(events.iter().all(Result::is_ok), "{events:?}");
         let done = restored.snapshot().unwrap();
         assert_eq!(done["status"], "succeeded");
-        assert_eq!(attempt(&done, "child")["graph"]["nodes"]["b"], b);
+        let done_b = &attempt(&done, "child")["graph"]["nodes"]["b"];
+        let saved_execution = b["executions"]
+            .as_object()
+            .and_then(|executions| executions.values().next())
+            .expect("saved B execution");
+        let done_execution = done_b["executions"]
+            .as_object()
+            .and_then(|executions| executions.values().next())
+            .expect("restored B execution");
+        assert_eq!(done_b["status"], "succeeded");
+        assert_eq!(done_execution["exec_id"], saved_execution["exec_id"]);
+        assert_eq!(
+            done_execution["attempts"].as_array().map(Vec::len),
+            saved_execution["attempts"].as_array().map(Vec::len)
+        );
+        assert_eq!(done_execution["attempts"][0]["status"], "succeeded");
+        assert_eq!(
+            done_execution["attempts"][0]["agent"]["status"],
+            "succeeded"
+        );
+        assert_eq!(
+            done_execution["attempts"][0]["agent"]["preparation"]["stage"],
+            "complete"
+        );
         assert_eq!(
             hooks.0.execute.load(Ordering::SeqCst),
             2,

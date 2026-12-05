@@ -7,6 +7,7 @@
 
 pub(crate) mod access;
 pub mod chat;
+pub(crate) mod identity;
 pub(crate) mod lifecycle;
 pub mod memory;
 pub mod react;

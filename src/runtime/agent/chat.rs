@@ -48,7 +48,7 @@ pub struct Builder<M = ()> {
     memory: Memory,
     #[doc(hidden)]
     pub max_concurrency: usize,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
 }
 
 pub fn builder() -> Builder {
@@ -80,7 +80,7 @@ impl<M> Builder<M> {
             checkpoint: self.checkpoint,
             memory: self.memory,
             max_concurrency: self.max_concurrency,
-            id_fn: self.id_fn,
+            id_fn: self.id_fn.clone(),
         }
     }
 
@@ -175,8 +175,11 @@ impl<M> Builder<M> {
 
     /// Application-owned execution/question identity function, independent of Memory.
     /// Construction does not invoke it; embedded children inherit their owner.
-    pub fn with_id_fn(mut self, id_fn: fn() -> i64) -> Self {
-        self.id_fn = Some(id_fn);
+    pub fn with_id_fn<F>(mut self, id_fn: F) -> Self
+    where
+        F: Fn() -> i64 + Send + Sync + 'static,
+    {
+        self.id_fn = Some(std::sync::Arc::new(id_fn));
         self
     }
 }
@@ -226,7 +229,7 @@ pub struct Agent<M> {
     checkpoint: Option<CheckpointSave>,
     memory: Memory,
     max_concurrency: usize,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
 }
 
 fn validate_subagents(subagents: &[SubAgent]) -> Result<(), Error> {
@@ -265,16 +268,26 @@ where
 {
     type Stream = Events<M::Stream>;
 
-    async fn reply(&self, input: Input, cancellation: Cancellation) -> Result<(), Error> {
+    async fn reply(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        response: Messages,
+        cancellation: Cancellation,
+    ) -> Result<(), Error> {
+        let input = crate::runtime::agent::identity::response(response, session_id, chat_id);
         self.replies.submit(input, &cancellation)
     }
 
     async fn run(
         &self,
+        session_id: i64,
+        chat_id: i64,
         input: Input,
         mut stream: bool,
         cancellation: Cancellation,
     ) -> Result<Self::Stream, Error> {
+        let input = crate::runtime::agent::identity::input(input, session_id, chat_id);
         if cancellation.is_cancelled() {
             return Err(Error::new("CANCELLED", "agent run cancelled"));
         }
@@ -290,7 +303,7 @@ where
         if !embedded {
             self.replies.ensure_idle(&input.metadata)?;
         }
-        let id_fn = crate::runtime::agent::scope::id_fn().or(self.id_fn);
+        let id_fn = crate::runtime::agent::scope::id_fn().or_else(|| self.id_fn.clone());
         let checkpoint = self.checkpoint.clone().filter(|_| !embedded);
         let memory = if embedded {
             Memory::default()
@@ -364,7 +377,10 @@ where
                     "checkpoint belongs to a different Agent identity",
                 ));
             }
-            restored_approvals = crate::runtime::agent::reply::prepare_restore(&snapshot, &input)?;
+            // A fresh run only rebuilds the waiting consumers. Replies are
+            // submitted through `Agent::reply`, which consumes the FIFO head
+            // without treating the run's original input as approval data.
+            restored_approvals = crate::runtime::agent::reply::prepare_pending(&snapshot)?;
             restored_waiting = is_waiting_snapshot(&snapshot);
             if !restored_waiting
                 && snapshot
@@ -627,7 +643,7 @@ where
                 max_concurrency: self.max_concurrency,
                 pending_subagents: restored_pending_subagents.clone(),
                 root: restored_root.clone(),
-                id_fn,
+                id_fn: id_fn.clone(),
                 trace: trace.clone(),
             });
             events.stream = stream;
@@ -753,6 +769,3 @@ where
         }
     }
 }
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_agent_chat_tests.rs"]
-mod tests;

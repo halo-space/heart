@@ -26,21 +26,29 @@ pub(super) struct Consumer {
 // older executions. Child scenes are not copied into another recovery store.
 pub(super) fn steps(scene: &Value) -> Result<Vec<Step>, Error> {
     wait::validate(scene)?;
-    let mut steps: Vec<Step> = serde_json::from_value(
-        scene
-            .get("steps")
-            .cloned()
-            .unwrap_or_else(|| serde_json::json!([])),
-    )
-    .map_err(|_| Error::new("INVALID_STATE", "invalid saved Tool Steps"))?;
-    node_steps(scene.get("nodes"), &mut steps)?;
+    let mut steps = Vec::new();
+    collect_steps(scene, &mut steps)?;
+    Ok(steps)
+}
+
+// The root scene owns the global waiting locators. Nested Agent scenes are
+// reached through those locators and therefore must only contribute their
+// current Steps, without being validated as independent roots.
+fn collect_steps(scene: &Value, result: &mut Vec<Step>) -> Result<(), Error> {
+    result.extend(parse_steps(scene.get("steps"), "saved Tool Steps")?);
+    node_steps(scene.get("nodes"), result)?;
     if let Some(attempt) = scene["execution"]["attempts"]
         .as_array()
         .and_then(|attempts| attempts.last())
     {
-        node_steps(attempt.get("nodes"), &mut steps)?;
+        node_steps(attempt.get("nodes"), result)?;
     }
-    Ok(steps)
+    Ok(())
+}
+
+fn parse_steps(value: Option<&Value>, label: &str) -> Result<Vec<Step>, Error> {
+    serde_json::from_value(value.cloned().unwrap_or_else(|| serde_json::json!([])))
+        .map_err(|_| Error::new("INVALID_STATE", format!("invalid {label}")))
 }
 
 fn node_steps(nodes: Option<&Value>, result: &mut Vec<Step>) -> Result<(), Error> {
@@ -54,16 +62,9 @@ fn node_steps(nodes: Option<&Value>, result: &mut Vec<Step>) -> Result<(), Error
             .and_then(|attempts| attempts.last())
         {
             if let Some(scene) = attempt.get("agent").filter(|scene| !scene.is_null()) {
-                result.extend(steps(scene)?);
+                collect_steps(scene, result)?;
             } else {
-                let current: Vec<Step> = serde_json::from_value(
-                    attempt
-                        .get("steps")
-                        .cloned()
-                        .unwrap_or_else(|| serde_json::json!([])),
-                )
-                .map_err(|_| Error::new("INVALID_STATE", "invalid saved task Tool Steps"))?;
-                result.extend(current);
+                result.extend(parse_steps(attempt.get("steps"), "saved task Tool Steps")?);
             }
             node_steps(attempt.get("nodes"), result)?;
         }
@@ -183,12 +184,6 @@ fn prepare_input(scene: &Value, input: Option<&Input>) -> Result<Option<Restore>
     let waits: Vec<wait::Wait> = serde_json::from_value(scene["waits"].clone())
         .map_err(|_| Error::new("INVALID_STATE", "invalid saved waits"))?;
     let id = match input.and_then(|input| input.metadata.get("reply_id")) {
-        None if input.is_some() => {
-            return Err(Error::new(
-                "WAITING",
-                "Agent is waiting for targeted external feedback",
-            ));
-        }
         Some(value) => Some(
             value
                 .as_i64()
@@ -314,8 +309,11 @@ fn prepare_input(scene: &Value, input: Option<&Input>) -> Result<Option<Restore>
                 "saved approval question identity is invalid",
             ));
         }
+        let selected = match id {
+            Some(id) => reply_id == id,
+            None => reply_order.is_empty() && input.is_some(),
+        };
         reply_order.push(reply_id);
-        let selected = Some(reply_id) == id;
         targeted |= selected;
         if record.kind == "input" {
             let mut destination = &mut feedback;
@@ -387,7 +385,11 @@ fn prepare_input(scene: &Value, input: Option<&Input>) -> Result<Option<Restore>
             "reply does not identify a saved waiting question",
         ));
     }
-    if input.is_some() && !duplicate && reply_order.first().is_some_and(|first| id != Some(*first))
+    if input.is_some()
+        && !duplicate
+        && reply_order
+            .first()
+            .is_some_and(|first| id.is_some_and(|id| id != *first))
     {
         return Err(Error::new(
             "CONFLICT",
@@ -431,7 +433,10 @@ impl Handle {
             directory.insert(
                 id,
                 super::Question {
-                    active: feedback.submitted.len() == feedback.count,
+                    // A partially collected question remains routable after
+                    // recovery. The restored consumer installs its sender
+                    // when the run is first polled.
+                    active: feedback.submitted.len() < feedback.count,
                     owner: Arc::downgrade(&self.0),
                     sender: None,
                     submitted: None,
@@ -654,7 +659,3 @@ pub(crate) async fn consume(
         .await
         .map(Some)
 }
-
-#[cfg(test)]
-#[path = "../../../../tests/unit/embedded/src_runtime_agent_reply_restore_tests.rs"]
-mod tests;

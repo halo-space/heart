@@ -1,5 +1,6 @@
 use super::*;
 use futures_util::stream::{self, Empty};
+use halo::agent::Messages;
 
 struct EmptyAgent;
 
@@ -8,6 +9,8 @@ impl Agent for EmptyAgent {
 
     async fn run(
         &self,
+        _session_id: i64,
+        _chat_id: i64,
         _input: Input,
         _stream: bool,
         _cancellation: Cancellation,
@@ -15,7 +18,13 @@ impl Agent for EmptyAgent {
         Ok(stream::empty())
     }
 
-    async fn reply(&self, _input: Input, _cancellation: Cancellation) -> Result<(), Error> {
+    async fn reply(
+        &self,
+        _session_id: i64,
+        _chat_id: i64,
+        _response: Messages,
+        _cancellation: Cancellation,
+    ) -> Result<(), Error> {
         Ok(())
     }
 }

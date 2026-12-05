@@ -84,7 +84,7 @@ async fn real_model_stream_mode_emits_deltas_and_complete() {
         .build()
         .expect("build Agent");
     let mut events = agent
-        .run(input(813_501), true, Cancellation::new())
+        .run(813_500, 813_501, input(813_501), true, Cancellation::new())
         .await
         .expect("start streaming run");
     let mut saw_delta = false;
@@ -123,7 +123,7 @@ async fn real_model_nonstream_mode_emits_complete_without_deltas() {
         .build()
         .expect("build Agent");
     let mut events = agent
-        .run(input(813_502), false, Cancellation::new())
+        .run(813_500, 813_502, input(813_502), false, Cancellation::new())
         .await
         .expect("start non-streaming run");
     let mut count = 0;
@@ -155,7 +155,13 @@ async fn real_react_agent_honors_the_run_stream_mode() {
             .build()
             .expect("build ReAct Agent");
         let mut events = agent
-            .run(input(chat_id), stream, Cancellation::new())
+            .run(
+                813_500,
+                chat_id,
+                input(chat_id),
+                stream,
+                Cancellation::new(),
+            )
             .await
             .expect("start real ReAct run");
         let mut deltas = 0;
@@ -207,6 +213,8 @@ async fn real_stream_cancellation_closes_with_the_received_partial_message() {
     let cancellation = Cancellation::new();
     let mut events = agent
         .run(
+            813_500,
+            chat_id,
             Input {
                 metadata: json!({"chat_id":chat_id,"session_id":813_500})
                     .as_object()
@@ -292,7 +300,7 @@ async fn real_model_result_is_not_replayed_when_its_after_hook_resumes() {
         .expect("build Agent with a real Provider");
 
     let first = agent
-        .run(input(chat_id), true, Cancellation::new())
+        .run(813_500, chat_id, input(chat_id), true, Cancellation::new())
         .await
         .expect("start real model call")
         .collect::<Vec<_>>()
@@ -310,7 +318,7 @@ async fn real_model_result_is_not_replayed_when_its_after_hook_resumes() {
 
     allow_after.store(true, Ordering::SeqCst);
     let resumed = agent
-        .run(input(chat_id), true, Cancellation::new())
+        .run(813_500, chat_id, input(chat_id), true, Cancellation::new())
         .await
         .expect("resume the saved hook stage")
         .collect::<Vec<_>>()

@@ -138,7 +138,3 @@ impl<T: Store + ?Sized> Store for std::sync::Arc<T> {
         self.as_ref().update(chat_id, goal, cancellation)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_components_goal_tests.rs"]
-mod tests;

@@ -93,7 +93,3 @@ impl<C: Chat> plan::Planner for Planner<C> {
         Ok(plan)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/embedded/src_core_plan_tests.rs"]
-mod tests;

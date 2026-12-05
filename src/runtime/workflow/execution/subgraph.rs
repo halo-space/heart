@@ -10,10 +10,7 @@ pub(super) struct SubgraphFailure {
 // Derive the next outer Attempt's child scene from existing graph facts. The
 // failed Attempt keeps its full unmodified scene; only complete, unaffected
 // successful child executions are inherited into this new scene.
-pub(super) fn retry_graph_state(
-    workflow: &CompiledWorkflow,
-    previous: &graph::State,
-) -> graph::State {
+pub(super) fn retry_graph_state(workflow: &Compile, previous: &graph::State) -> graph::State {
     let definition = workflow.definition();
     let mut affected = previous
         .nodes
@@ -59,7 +56,7 @@ pub(super) fn retry_graph_state(
             }
         }
     }
-    let mut state = graph::State::new(previous.chat_id, definition);
+    let mut state = graph::State::new(previous.session_id, previous.chat_id, definition);
     state.initial = previous.initial.clone();
     state.step = previous
         .nodes
@@ -107,10 +104,11 @@ pub(super) struct SubgraphScenes {
 }
 
 pub(super) fn run_subgraph(
-    workflow: Arc<CompiledWorkflow>,
+    workflow: Arc<Compile>,
     input: Value,
     cancellation: crate::Cancellation,
     next_exec_id: Arc<dyn Fn() -> i64 + Send + Sync>,
+    session_id: i64,
     chat_id: i64,
     scenes: SubgraphScenes,
 ) -> SubgraphFuture {
@@ -132,7 +130,8 @@ pub(super) fn run_subgraph(
             .and_then(|scene| scene.initial.as_ref())
             .unwrap_or(&messages);
         let history = history.filter(|previous| {
-            previous.chat_id == chat_id
+            previous.session_id == session_id
+                && previous.chat_id == chat_id
                 && previous.definition_id == workflow.definition().definition_id
                 && previous.version == workflow.definition().version
                 && previous.initial.as_ref() == Some(stable_input)
@@ -144,6 +143,7 @@ pub(super) fn run_subgraph(
         });
         let mut runtime = match snapshot {
             Some(snapshot) => Engine::from_snapshot(
+                session_id,
                 chat_id,
                 (*workflow).clone(),
                 serde_json::to_value(*snapshot).map_err(|error| SubgraphFailure {
@@ -152,7 +152,7 @@ pub(super) fn run_subgraph(
                 })?,
             )
             .map_err(|error| SubgraphFailure { error, state: None })?,
-            None => Engine::new(chat_id, (*workflow).clone())
+            None => Engine::new(session_id, chat_id, (*workflow).clone())
                 .map_err(|error| SubgraphFailure { error, state: None })?,
         };
         runtime.retry_source = history;

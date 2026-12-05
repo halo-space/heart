@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use crate::Cancellation;
 use crate::components::event::Event;
+use crate::components::message::Messages;
 
 pub type Error = crate::Error;
 
@@ -154,6 +155,8 @@ pub trait Agent: Send + Sync {
     /// run and share its cancellation state.
     fn run(
         &self,
+        session_id: i64,
+        chat_id: i64,
         input: Input,
         stream: bool,
         cancellation: Cancellation,
@@ -166,19 +169,23 @@ pub trait Agent: Send + Sync {
     /// still retains sole ownership of State, execution and checkpoint facts.
     fn run_with_view(
         &self,
+        session_id: i64,
+        chat_id: i64,
         input: Input,
         stream: bool,
         cancellation: Cancellation,
         _view: &View,
     ) -> impl Future<Output = Result<Self::Stream, Error>> + Send {
-        self.run(input, stream, cancellation)
+        self.run(session_id, chat_id, input, stream, cancellation)
     }
 
     /// Submit feedback to a live question. Business events stay on run's stream.
     /// The cancellation value scopes this reply submission, not other runs.
     fn reply(
         &self,
-        input: Input,
+        session_id: i64,
+        chat_id: i64,
+        response: Messages,
         cancellation: Cancellation,
     ) -> impl Future<Output = Result<(), Error>> + Send;
 }

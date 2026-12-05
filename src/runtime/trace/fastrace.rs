@@ -190,7 +190,3 @@ where
 {
     ::fastrace::set_reporter(reporter, config);
 }
-
-#[cfg(test)]
-#[path = "../../../tests/unit/embedded/src_runtime_trace_fastrace_tests.rs"]
-mod tests;

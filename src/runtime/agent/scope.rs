@@ -9,7 +9,7 @@ use serde_json::Value;
 pub(crate) struct Scope {
     restore: Arc<Mutex<Option<Value>>>,
     latest: Arc<Mutex<Option<Arc<Value>>>>,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     interaction: Option<crate::runtime::agent::reply::Handle>,
     feedback: bool,
 }
@@ -25,7 +25,10 @@ impl Scope {
         }
     }
 
-    pub(crate) fn with_id_fn(mut self, id_fn: Option<fn() -> i64>) -> Self {
+    pub(crate) fn with_id_fn(
+        mut self,
+        id_fn: Option<crate::runtime::agent::identity::IdFn>,
+    ) -> Self {
         self.id_fn = self.id_fn.or(id_fn);
         self
     }
@@ -77,8 +80,8 @@ pub fn restore() -> Option<Value> {
 }
 
 /// Run configuration inherited by children, never a serialized generator.
-pub(crate) fn id_fn() -> Option<fn() -> i64> {
-    CURRENT.try_with(|scope| scope.id_fn).ok().flatten()
+pub(crate) fn id_fn() -> Option<crate::runtime::agent::identity::IdFn> {
+    CURRENT.try_with(|scope| scope.id_fn.clone()).ok().flatten()
 }
 
 pub(crate) fn interaction() -> Option<crate::runtime::agent::reply::Handle> {

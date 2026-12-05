@@ -11,6 +11,7 @@ use futures_core::Stream;
 use crate::Cancellation;
 use crate::components::agent::{Error, Input};
 use crate::components::event::Event;
+use crate::components::message::Messages;
 use crate::components::model::chat::Chat;
 use crate::runtime::agent::react;
 use crate::runtime::agent::subagent::SubAgent;
@@ -34,7 +35,7 @@ pub struct Builder<M = ()> {
     members: Vec<SubAgent>,
     handoffs: Vec<(String, String)>,
     max_concurrency: Option<usize>,
-    id_fn: Option<fn() -> i64>,
+    id_fn: Option<crate::runtime::agent::identity::IdFn>,
 }
 
 impl<M> Builder<M> {
@@ -45,7 +46,7 @@ impl<M> Builder<M> {
             members: self.members,
             handoffs: self.handoffs,
             max_concurrency: self.max_concurrency,
-            id_fn: self.id_fn,
+            id_fn: self.id_fn.clone(),
         }
     }
 
@@ -71,8 +72,11 @@ impl<M> Builder<M> {
         self
     }
 
-    pub fn with_id_fn(mut self, id_fn: fn() -> i64) -> Self {
-        self.id_fn = Some(id_fn);
+    pub fn with_id_fn<F>(mut self, id_fn: F) -> Self
+    where
+        F: Fn() -> i64 + Send + Sync + 'static,
+    {
+        self.id_fn = Some(std::sync::Arc::new(id_fn));
         self
     }
 }
@@ -90,7 +94,7 @@ where
             leader = leader.with_max_concurrency(max_concurrency);
         }
         if let Some(id_fn) = self.id_fn {
-            leader = leader.with_id_fn(id_fn);
+            leader = leader.with_id_fn(move || id_fn());
         }
         let targets = validate_handoffs(&self.members, &self.handoffs)?;
         let leader = leader
@@ -154,14 +158,26 @@ where
 
     async fn run(
         &self,
+        session_id: i64,
+        chat_id: i64,
         input: Input,
         stream: bool,
         cancellation: Cancellation,
     ) -> Result<Self::Stream, Error> {
-        self.inner.run(input, stream, cancellation).await
+        self.inner
+            .run(session_id, chat_id, input, stream, cancellation)
+            .await
     }
 
-    async fn reply(&self, input: Input, cancellation: Cancellation) -> Result<(), Error> {
-        self.inner.reply(input, cancellation).await
+    async fn reply(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        response: Messages,
+        cancellation: Cancellation,
+    ) -> Result<(), Error> {
+        self.inner
+            .reply(session_id, chat_id, response, cancellation)
+            .await
     }
 }

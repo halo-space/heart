@@ -78,7 +78,7 @@ async fn real_model_writes_user_content_through_local_workspace_tool() {
         }],
     };
     let events: Vec<_> = agent
-        .run(input, false, Cancellation::new())
+        .run(9_100_003, 9_100_001, input, false, Cancellation::new())
         .await
         .expect("run live Agent")
         .collect()

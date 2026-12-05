@@ -5,7 +5,7 @@ use super::workflow_support::run_workflow;
 use futures_executor::block_on;
 use futures_util::{StreamExt, stream};
 use halo::agent::workflow::{
-    Builder, CompiledWorkflow, FieldSource, InputBinding, NodeAttrs, RetryPolicy, Runtime, graph,
+    Builder, Compile, FieldSource, InputBinding, NodeAttrs, RetryPolicy, Runtime, graph,
     node::{self, ExecutionRef},
 };
 use halo::agent::{Cancellation, Error, Message, Messages};
@@ -153,8 +153,7 @@ fn ordinary_batch_node_retries_only_failed_items_and_submits_once() {
             .unwrap();
         let ids = Arc::new(AtomicI64::new(1000));
         let ids_for_run = ids.clone();
-        let mut runtime = Runtime::new(901, builder.compile().unwrap())
-            .unwrap()
+        let mut runtime = super::tests::test_runtime(901, builder.compile().unwrap())
             .with_id_fn(move || ids_for_run.fetch_add(1, Ordering::SeqCst));
         let result = block_on(run_workflow(
             &mut runtime,
@@ -222,7 +221,7 @@ async fn source_tasks(source_calls: &AtomicUsize) -> Tasks {
 fn stateless_batch_workflow(
     source_calls: Arc<AtomicUsize>,
     item_calls: Arc<Mutex<Vec<i64>>>,
-) -> CompiledWorkflow {
+) -> Compile {
     let mut builder = Builder::new("batch-snapshot-fallback");
     builder
         .add_node("source", move |_: Messages, _: Cancellation| {
@@ -258,7 +257,7 @@ fn restoring_full_runtime_reuses_successful_nodes_and_does_not_guess_internal_ba
     block_on(async {
         let original_calls = Arc::new(AtomicUsize::new(0));
         let workflow = stateless_batch_workflow(original_calls.clone(), Default::default());
-        let mut original = Runtime::new(902, workflow).unwrap();
+        let mut original = super::tests::test_runtime(902, workflow);
         original.state_mut().initial = Some(Messages::default());
         original
             .start_batch(vec![("source".into(), 2000, vec![])])
@@ -333,7 +332,7 @@ fn failing_batch_workflow(
     source_calls: Arc<AtomicUsize>,
     item_calls: Arc<Mutex<Vec<i64>>>,
     downstream: Arc<AtomicUsize>,
-) -> CompiledWorkflow {
+) -> Compile {
     let mut builder = Builder::new("batch-recovery-retry-budget");
     builder
         .add_node("source", move |_: Messages, _: Cancellation| {
@@ -411,8 +410,7 @@ fn failed_batch_checkpoint_is_terminal_and_never_replays_completed_or_failed_nod
             failing_batch_workflow(source_calls.clone(), item_calls.clone(), downstream.clone());
         let ids = Arc::new(AtomicI64::new(3000));
         let ids_for_run = ids.clone();
-        let mut original = Runtime::new(903, workflow)
-            .unwrap()
+        let mut original = super::tests::test_runtime(903, workflow)
             .with_checkpoint(checkpoint.clone())
             .with_id_fn(move || ids_for_run.fetch_add(1, Ordering::SeqCst));
         let error = run_workflow(&mut original, Messages::default(), Cancellation::new())
@@ -466,15 +464,11 @@ fn unfinished_batch_restore_preserves_failed_attempt_history_and_remaining_retry
     use halo::agent::checkpoint::Checkpoint as _;
     block_on(async {
         let original_calls = Arc::new(AtomicUsize::new(0));
-        let mut original = Runtime::new(
-            904,
-            failing_batch_workflow(
+        let mut original = super::tests::test_runtime(904, failing_batch_workflow(
                 original_calls.clone(),
                 Default::default(),
                 Default::default(),
-            ),
-        )
-        .unwrap();
+            ),);
         original.state_mut().initial = Some(Messages::default());
         original
             .start_batch(vec![("source".into(), 4000, vec![])])
