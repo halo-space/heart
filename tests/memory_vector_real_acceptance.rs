@@ -5,7 +5,10 @@
 //! application components that preserve the actual historical input so this
 //! acceptance isolates vector preparation from model output formatting drift.
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use futures_util::StreamExt;
 use halo::agent::{self, Agent, Cancellation, Error, Input, Message, Payload};
@@ -15,6 +18,7 @@ use halo::agent::{
     memory::short::{self, chat, session},
     memory::{self, long::Store as _},
     message::Role,
+    middleware::Middleware,
     model::{self, embed::Embed as _},
 };
 use serde_json::{Map, Value, json};
@@ -52,6 +56,24 @@ fn deepseek() -> Result<DeepSeek, Error> {
 }
 
 struct InputCompressor;
+
+#[derive(Clone)]
+struct CompressionProbe(Arc<Mutex<Vec<&'static str>>>);
+
+impl Middleware for CompressionProbe {
+    async fn before_compress_context(&self, _: &mut Value, _: &Cancellation) -> Result<(), Error> {
+        self.0
+            .lock()
+            .expect("compression probe lock")
+            .push("before");
+        Ok(())
+    }
+
+    async fn after_compress_context(&self, _: &mut Value, _: &Cancellation) -> Result<(), Error> {
+        self.0.lock().expect("compression probe lock").push("after");
+        Ok(())
+    }
+}
 
 impl halo::agent::compression::Compressor for InputCompressor {
     fn size(&self) -> Option<u64> {
@@ -153,6 +175,7 @@ async fn real_long_memory_writeback_prepares_and_stores_vector() -> Result<(), E
         .with_extractor(InputExtractor)
         .with_id_fn(next_id)
         .with_embed(embed);
+    let compression_phases = Arc::new(Mutex::new(Vec::new()));
     let cancellation = Cancellation::new();
     memory
         .session()
@@ -217,6 +240,7 @@ async fn real_long_memory_writeback_prepares_and_stores_vector() -> Result<(), E
     let agent = agent::chat()
         .model(model)
         .system_prompt("只回复 VECTOR_MEMORY_OK")
+        .middleware(CompressionProbe(Arc::clone(&compression_phases)))
         .memory(memory.clone())
         .build()?;
     let input = Input {
@@ -257,6 +281,8 @@ async fn real_long_memory_writeback_prepares_and_stores_vector() -> Result<(), E
                 )
                 .await?;
             if !result.is_empty() {
+                let phases = compression_phases.lock().expect("compression probe lock");
+                assert_eq!(phases.as_slice(), ["before", "after"]);
                 println!("LIVE_MEMORY_VECTOR_CONTENT={}", result[0].content);
                 return Ok(());
             }
