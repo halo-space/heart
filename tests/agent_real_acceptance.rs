@@ -29,6 +29,23 @@ impl Middleware for CountFinalExecution {
     }
 }
 
+struct CountedChat<C> {
+    inner: C,
+    calls: Arc<AtomicUsize>,
+}
+
+impl<C> chat::Chat for CountedChat<C>
+where
+    C: chat::Chat,
+{
+    type Stream = C::Stream;
+
+    async fn stream(&self, request: chat::Request) -> Result<Self::Stream, Error> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.inner.stream(request).await
+    }
+}
+
 #[path = "../examples/agent_live_tool.rs"]
 mod agent_live_tool;
 
@@ -376,6 +393,95 @@ async fn real_react_agent_uses_a_live_tool_result() {
 
 #[tokio::test]
 #[ignore = "requires real HEART_VLLM_BASE_URL, HEART_VLLM_API_KEY and HEART_VLLM_MODEL"]
+async fn real_react_max_iters_is_saved_and_restored_without_replaying_work() {
+    use halo::agent::checkpoint::Checkpoint as _;
+
+    let session_id = 8_139_102;
+    let chat_id = 8_139_103;
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+    let model_calls = Arc::new(AtomicUsize::new(0));
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let input: Input = serde_json::from_value(json!({
+        "metadata":{"chat_id":chat_id,"session_id":session_id},
+        "payload":[{"type":"text","data":{"value":"必须调用 current_time 读取真实 Unix 时间，然后再回答。"}}]
+    }))
+    .expect("valid ReAct input");
+
+    let build = || {
+        agent::react()
+            .model(CountedChat {
+                inner: live_vllm_chat(),
+                calls: Arc::clone(&model_calls),
+            })
+            .system_prompt(
+                "必须先调用 current_time 获取真实 Unix 时间戳。工具调用成功后还要继续回答，不能直接猜测。",
+            )
+            .tools(live_clock(Arc::clone(&tool_calls)))
+            .checkpoint(Arc::clone(&checkpoint))
+            .with_max_iters(1)
+            .build()
+            .expect("build ReAct Agent with a real Provider")
+    };
+
+    let first = build()
+        .run(
+            session_id,
+            chat_id,
+            input.clone(),
+            false,
+            Cancellation::new(),
+        )
+        .await
+        .expect("start the live ReAct run")
+        .collect::<Vec<_>>()
+        .await;
+    assert!(
+        first
+            .iter()
+            .any(|event| matches!(event, Err(error) if error.code == "MAX_ITERS")),
+        "the real ReAct run must stop at max_iters: {first:?}"
+    );
+    assert_eq!(model_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+
+    let saved = checkpoint
+        .load(chat_id, &Cancellation::new())
+        .await
+        .expect("save the capped ReAct Checkpoint");
+    assert_eq!(saved["status"], "failed");
+    assert_eq!(saved["iteration"], 1);
+    assert!(
+        saved["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|step| { step["kind"] == "tool" && step["status"] == "succeeded" })
+    );
+
+    let restored = build()
+        .run(session_id, chat_id, input, false, Cancellation::new())
+        .await
+        .expect("restore the capped ReAct run")
+        .collect::<Vec<_>>()
+        .await;
+    assert!(
+        restored
+            .iter()
+            .any(|event| matches!(event, Err(error) if error.code == "MAX_ITERS")),
+        "the restored run must keep the exhausted budget: {restored:?}"
+    );
+    assert_eq!(model_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
+    let restored_state = checkpoint
+        .load(chat_id, &Cancellation::new())
+        .await
+        .expect("retain the exhausted ReAct Checkpoint");
+    assert_eq!(restored_state["iteration"], 1);
+    println!("LIVE_REACT_MAX_ITERS_CHECKPOINT={restored_state:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires real HEART_VLLM_BASE_URL, HEART_VLLM_API_KEY and HEART_VLLM_MODEL"]
 async fn real_model_emits_and_executes_a_multi_tool_batch() {
     let provider = Vllm::new(Config {
         base_url: std::env::var("HEART_VLLM_BASE_URL").expect("set HEART_VLLM_BASE_URL"),
@@ -510,6 +616,12 @@ async fn real_react_agent_uses_its_builtin_plan_for_independent_live_tasks() {
         .await
         .expect("complete Agent Checkpoint");
     assert_eq!(saved["status"], "succeeded");
+    assert!(
+        saved["iteration"]
+            .as_u64()
+            .is_some_and(|iteration| iteration > 1),
+        "planning and its task models must share the ReAct iteration budget"
+    );
     let plan = &saved["graph"]["plan"];
     let planned_nodes = plan["nodes"].as_object().expect("static plan graph");
     let nodes = saved["nodes"].as_object().expect("executed plan state");

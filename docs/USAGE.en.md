@@ -150,6 +150,7 @@ let agent = halo::agent::react()
 ```
 
 The model chooses configured tools and arguments. Heart's internal dispatch layer exposes configured Tool, MCP, and Skill descriptions and executes the selected capability. Tool `before`, `call`, `after`, and `eval` are one optional lifecycle. Tool errors are returned directly to the next model context; Heart does not invent an extra `tool_result(error)` envelope.
+ReAct persists its iteration count in the Checkpoint and restores it on a rebuilt Agent. The Planner, plan tasks, and final aggregation model share the same budget, and successful Tools are not replayed when an exhausted run is restored.
 
 SubAgents are already-built Agents passed through `.subagents(...)`. Team members are fixed at build time; dynamic member creation is outside the current scope. See [`agent_live_subagent.rs`](../examples/agent_live_subagent.rs) and [`agent_live_team.rs`](../examples/agent_live_team.rs).
 

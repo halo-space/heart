@@ -232,6 +232,7 @@ let agent = agent::react()
 ```
 
 ReAct 运行由 `max_iters` 限制模型循环次数，工具批次由 `max_concurrency` 限制并发。工具自己的 `before / call / after / eval` 是同一契约的可选 Hook；重试和状态归 Runtime/中间件控制，Tool 不自行创建 Attempt。
+ReAct 的计数写入 Checkpoint 并在恢复时继续使用，Planner、计划节点和最终汇总模型共享同一个预算；已成功的工具不会因为预算耗尽后的恢复而重复执行。
 
 ### 3.3 Agent 输入和返回
 
