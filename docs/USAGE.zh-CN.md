@@ -163,6 +163,10 @@ Runtime 会把这两个参数校验为当前运行身份，并把它们写入继
 先用相同的 Agent、相同的 Checkpoint 和原始输入重新调用 `run`，让 Runtime 按 `session_id + chat_id`
 加载现场，再提交同一条回复。
 
+恢复后的 `run` 可能重新交付一次已保存的等待问题，用来建立新的进程内事件流；这不会重新生成业务问题，
+也不会重复已经完成的节点或工具。`reply` 成功提交后继续消费这条恢复后的事件流。重复提交同一等待内容时，
+Runtime 只接受与当前等待事实一致的输入；已收口的运行没有可提交的等待问题，会返回相应错误，不会重新执行终态结果。
+
 ```rust,no_run
 use futures_util::StreamExt;
 use halo::agent::{Agent, Cancellation, Message, Messages, Role, event::Event};

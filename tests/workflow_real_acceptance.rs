@@ -398,7 +398,8 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
     let session_id = 8_273_002;
     let chat_id = 8_273_001;
-    let runtime = Runtime::with_compile(builder.compile().expect("compile Workflow"))
+    let workflow = builder.compile().expect("compile Workflow");
+    let runtime = Runtime::with_compile(workflow.clone())
         .with_checkpoint(checkpoint.clone())
         .with_id_fn(|| 8_273_003);
 
@@ -413,26 +414,24 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
             .clone(),
         mime_type: None,
     });
+    let initial = Messages::new([user]);
     let mut events = runtime
         .run(
             session_id,
             chat_id,
-            Messages::new([user]),
+            initial.clone(),
             true,
             Cancellation::new(),
         )
         .await
         .expect("start Workflow");
-    let reply_id = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             let event = events.next().await.expect("Workflow remains active")?;
             if let Event::Complete { message, .. } = event
-                && let Some(id) = message
-                    .metadata
-                    .get("reply_id")
-                    .and_then(serde_json::Value::as_i64)
+                && message.metadata.get("reply_id").is_some()
             {
-                return Ok::<_, Error>(id);
+                return Ok::<_, Error>(());
             }
         }
     })
@@ -441,12 +440,40 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
     .expect("approval question event");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "approval gates the Tool");
 
+    // Rebuild the Workflow handle before submitting the response. This is the
+    // same sequence used after a process restart: run restores the waiting
+    // scene and reattaches the Event Stream, then reply delivers FIFO input.
+    drop(events);
+    drop(runtime);
+    let restored = Runtime::with_compile(workflow)
+        .with_checkpoint(checkpoint.clone())
+        .with_id_fn(|| 8_273_004);
+    let mut events = restored
+        .run(session_id, chat_id, initial, true, Cancellation::new())
+        .await
+        .expect("restore Workflow waiting state");
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let event = events
+                .next()
+                .await
+                .expect("restored Workflow remains active")?;
+            if let Event::Complete { message, .. } = event
+                && message.metadata.get("reply_id").is_some()
+            {
+                return Ok::<_, Error>(());
+            }
+        }
+    })
+    .await
+    .expect("restored Workflow should reattach its waiting question")
+    .expect("restored Workflow question event");
+
     let mut approval = Message::new(Role::User);
-    approval.metadata.insert("chat_id".into(), json!(8_273_001));
+    approval.metadata.insert("chat_id".into(), json!(chat_id));
     approval
         .metadata
-        .insert("session_id".into(), json!(8_273_002));
-    approval.metadata.insert("reply_id".into(), json!(reply_id));
+        .insert("session_id".into(), json!(session_id));
     approval.content.push(Part {
         r#type: "json".into(),
         data: json!({"value":{"approved":true}})
@@ -455,10 +482,10 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
             .clone(),
         mime_type: None,
     });
-    runtime
+    restored
         .reply(
-            8_273_002,
-            8_273_001,
+            session_id,
+            chat_id,
             Messages::new([approval]),
             Cancellation::new(),
         )

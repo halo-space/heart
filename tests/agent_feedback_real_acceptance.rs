@@ -133,7 +133,7 @@ async fn real_agent_waits_for_feedback_then_continues(count: usize, chat_id: i64
         .expect("start real Agent run");
 
     let mut observed = Vec::new();
-    let reply_id = loop {
+    loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(60), events.next())
             .await
             .expect("real model must reach the approval request in time")
@@ -141,18 +141,15 @@ async fn real_agent_waits_for_feedback_then_continues(count: usize, chat_id: i64
             .expect("Agent event succeeds");
         observed.push(event.clone());
         if let Event::Complete { message, .. } = event
-            && let Some(reply_id) = message
-                .metadata
-                .get("reply_id")
-                .and_then(|value| value.as_i64())
+            && message.metadata.get("reply_id").is_some()
         {
-            break reply_id;
+            break;
         }
-    };
+    }
 
     for index in 0..count {
         let reply: Input = serde_json::from_value(json!({
-            "metadata":{"chat_id":chat_id,"session_id":813002,"reply_id":reply_id},
+            "metadata":{"chat_id":chat_id,"session_id":813002},
             "payload":[{"type":"text","data":{"value":format!("批准部署，补充反馈 {}", index + 1)}}]
         }))
         .unwrap();
@@ -244,7 +241,7 @@ async fn real_parent_delegates_feedback_to_child_and_continues_after_reply() {
         .await
         .expect("start live parent Agent");
     let mut observed = Vec::new();
-    let reply_id = loop {
+    loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(90), events.next())
             .await
             .expect("live parent/child must reach the approval request")
@@ -252,17 +249,14 @@ async fn real_parent_delegates_feedback_to_child_and_continues_after_reply() {
             .expect("parent/child execution succeeds while asking");
         observed.push(event.clone());
         if let Event::Complete { message, .. } = event
-            && let Some(id) = message
-                .metadata
-                .get("reply_id")
-                .and_then(|value| value.as_i64())
+            && message.metadata.get("reply_id").is_some()
         {
-            break id;
+            break;
         }
-    };
+    }
 
     let reply: Input = serde_json::from_value(json!({
-        "metadata":{"chat_id":813004,"session_id":813002,"reply_id":reply_id},
+        "metadata":{"chat_id":813004,"session_id":813002},
         "payload":[{"type":"text","data":{"value":"批准发布版本 2.1。"}}]
     }))
     .expect("valid child feedback");
@@ -370,7 +364,7 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
     };
 
     let first_reply: Input = serde_json::from_value(json!({
-        "metadata":{"chat_id":813005,"session_id":813002,"reply_id":reply_id},
+        "metadata":{"chat_id":813005,"session_id":813002},
         "payload":[{"type":"text","data":{"value":"第一份反馈：批准。"}}]
     }))
     .expect("valid first feedback");
@@ -396,9 +390,6 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
     // first contribution remains part of the same FIFO feedback record.
     let resumed = make_parent();
     let mut second_reply = input.clone();
-    second_reply
-        .metadata
-        .insert("reply_id".into(), json!(reply_id));
     second_reply.payload[0].data = json!({"value":"第二份反馈：仍然批准。"});
     let mut restored_events = Box::pin(
         resumed

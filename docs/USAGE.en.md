@@ -117,6 +117,12 @@ Keep consuming the same run's Event Stream after submitting the reply. Do not st
 run for the reply. After a process restart, call `run` with the same Agent, Checkpoint, and
 original input first so the Runtime restores the saved scene by `session_id` and `chat_id`, then submit the reply.
 
+The restored `run` may deliver the saved waiting question once again to establish a new
+process-local Event Stream. It does not allocate a new business question or repeat completed
+nodes or tools. After `reply` succeeds, keep consuming that restored stream. A duplicate reply
+is accepted only when it still matches the current waiting fact. A terminal run has no waiting
+question to consume and returns the corresponding error without executing the terminal result again.
+
 ```rust,no_run
 use futures_util::StreamExt;
 use halo::agent::{Agent, Cancellation, Message, Messages, Role, event::Event};
