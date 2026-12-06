@@ -1,4 +1,4 @@
-//! Runtime dispatch of configured component middleware.
+//! Runtime dispatch of configured Agent middleware.
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -113,7 +113,7 @@ impl Middlewares {
         Box::pin(self.apply_from(stage, before, value, 0, |_, _| Ok(()), cancellation)).await
     }
 
-    /// The owner acknowledges only successful, typed transformations. An
+    /// The owner submits only successful, typed transformations. An
     /// unfinished method's local mutation never overwrites the saved input.
     pub(crate) async fn apply_from<T: Clone + Serialize + DeserializeOwned>(
         &self,
@@ -121,7 +121,7 @@ impl Middlewares {
         before: bool,
         value: T,
         idx: usize,
-        mut commit: impl FnMut(usize, T) -> Result<(), Error>,
+        mut submit: impl FnMut(usize, T) -> Result<(), Error>,
         cancellation: &Cancellation,
     ) -> Result<T, Error> {
         self.apply_from_async(
@@ -129,13 +129,13 @@ impl Middlewares {
             before,
             value,
             idx,
-            |idx, value| std::future::ready(commit(idx, value)),
+            |idx, value| std::future::ready(submit(idx, value)),
             cancellation,
         )
         .await
     }
 
-    /// Same driver, with an asynchronous native-owner acknowledgement. This
+    /// Same driver, with an asynchronous native-owner submission. This
     /// permits parallel Tool work to yield facts before the next method runs.
     pub(crate) async fn apply_from_async<T, K, KF>(
         &self,
@@ -143,7 +143,7 @@ impl Middlewares {
         before: bool,
         mut value: T,
         idx: usize,
-        mut commit: K,
+        mut submit: K,
         cancellation: &Cancellation,
     ) -> Result<T, Error>
     where
@@ -189,7 +189,7 @@ impl Middlewares {
                         )
                     })
                 },
-                |value| commit(offset + 1, value),
+                |value| submit(offset + 1, value),
                 cancellation,
             ))
             .await?;
@@ -202,7 +202,7 @@ impl Middlewares {
         stage: Stage,
         message: crate::Message,
         idx: usize,
-        mut commit: impl FnMut(usize, crate::Message) -> Result<(), Error>,
+        mut submit: impl FnMut(usize, crate::Message) -> Result<(), Error>,
         cancellation: &Cancellation,
     ) -> Result<crate::Message, Error> {
         let usage = message.usage.clone();
@@ -213,7 +213,7 @@ impl Middlewares {
             idx,
             |idx, mut message: crate::Message| {
                 message.usage = usage.clone();
-                commit(idx, message)
+                submit(idx, message)
             },
             cancellation,
         ))

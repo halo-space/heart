@@ -58,6 +58,8 @@ pub mod document {
 }
 
 pub mod middleware {
+    //! Agent-only lifecycle middleware. Workflow Nodes and Tools keep their
+    //! own execution contracts.
     pub use crate::components::middleware::*;
     pub use crate::core::middleware::Retry;
 }

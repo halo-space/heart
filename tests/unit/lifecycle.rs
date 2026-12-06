@@ -68,7 +68,7 @@ async fn run(
                     Ok(output)
                 }
             },
-            commit: move |phase, input: &i32, output: Option<&String>| {
+            submit: move |phase, input: &i32, output: Option<&String>| {
                 *owner.borrow_mut() = Scene {
                     phase,
                     input: *input,
@@ -227,7 +227,7 @@ fn shared_methods_do_not_share_progress_between_executions() {
 #[test]
 fn default_hooks_preserve_business_values_and_native_types() {
     #[derive(Debug, PartialEq)]
-    struct Native(usize); // Deliberately not Clone: a no-op commit copies nothing.
+    struct Native(usize); // Deliberately not Clone: a no-op submit copies nothing.
     futures_executor::block_on(async {
         let result: Result<_, Error> = advance(
             Phase::Before,
@@ -238,7 +238,7 @@ fn default_hooks_preserve_business_values_and_native_types() {
                 before: |input| async move { Ok(input) },
                 call: |input: Vec<i32>| async move { Ok(Native(input.len())) },
                 after: |_, output| async move { Ok(output) },
-                commit: |_: Phase, _: &Vec<i32>, _: Option<&Native>| async { Ok(()) },
+                submit: |_: Phase, _: &Vec<i32>, _: Option<&Native>| async { Ok(()) },
             },
             &Cancellation::new(),
         )
@@ -248,7 +248,7 @@ fn default_hooks_preserve_business_values_and_native_types() {
 }
 
 #[test]
-fn invalid_phase_facts_do_not_invoke_any_method_or_commit() {
+fn invalid_phase_facts_do_not_invoke_any_method_or_submit() {
     futures_executor::block_on(async {
         for (from, until, output) in [
             (Phase::Before, Phase::Complete, Some("unexpected".into())),
@@ -270,8 +270,8 @@ fn invalid_phase_facts_do_not_invoke_any_method_or_commit() {
                     after: |_, _: String| async {
                         panic!("invalid scene entered after");
                     },
-                    commit: |_: Phase, _: &i32, _: Option<&String>| async {
-                        panic!("invalid scene committed");
+                    submit: |_: Phase, _: &i32, _: Option<&String>| async {
+                        panic!("invalid scene submitted");
                     },
                 },
                 &Cancellation::new(),
@@ -296,7 +296,7 @@ fn failed_acknowledgment_prevents_the_next_business_method() {
                     panic!("unacknowledged before entered call");
                 },
                 after: |_, output: String| async move { Ok(output) },
-                commit: |_: Phase, _: &i32, _: Option<&String>| async {
+                submit: |_: Phase, _: &i32, _: Option<&String>| async {
                     Err(Error::new("BACKEND", "owner rejected facts"))
                 },
             },
@@ -311,7 +311,7 @@ fn failed_acknowledgment_prevents_the_next_business_method() {
 }
 
 #[test]
-fn cancellation_wakes_a_noncooperative_hook_without_committing_its_mutations() {
+fn cancellation_wakes_a_noncooperative_hook_without_submitting_its_mutations() {
     futures_executor::block_on(async {
         let c = Cancellation::new();
         let result: Result<_, Error> = advance(
@@ -331,8 +331,8 @@ fn cancellation_wakes_a_noncooperative_hook_without_committing_its_mutations() {
                     panic!("cancelled before entered call");
                 },
                 after: |_, output: String| async move { Ok(output) },
-                commit: |_: Phase, _: &i32, _: Option<&String>| async {
-                    panic!("cancelled hook committed");
+                submit: |_: Phase, _: &i32, _: Option<&String>| async {
+                    panic!("cancelled hook submitted");
                 },
             },
             &c,
@@ -363,7 +363,7 @@ fn a_large_business_future_does_not_enlarge_the_shared_driver_frame() {
             before: |input| async move { Ok::<_, Error>(input) },
             call: |_| business(),
             after: |_, value| async move { Ok(value) },
-            commit: |_: Phase, _: &i32, _: Option<&u8>| async { Ok(()) },
+            submit: |_: Phase, _: &i32, _: Option<&u8>| async { Ok(()) },
         },
         &c,
     );

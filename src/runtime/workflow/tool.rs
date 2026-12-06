@@ -40,7 +40,7 @@ async fn call_from<T, K, KF>(
     phase: Phase,
     call: Call,
     message: Option<Message>,
-    commit: K,
+    submit: K,
     cancellation: &Cancellation,
 ) -> Result<(Call, Message), Error>
 where
@@ -61,7 +61,7 @@ where
                 validate_message(&message)?;
                 Ok(message)
             },
-            commit,
+            submit,
         },
         cancellation,
     )

@@ -1,6 +1,6 @@
 //! Shared, stateless advancement of an owner's native lifecycle facts.
 //!
-//! Inputs below are working copies read from the actual execution. `commit`
+//! Inputs below are working copies read from the actual execution. `submit`
 //! hands successful facts back to that same owner before the next method is
 //! entered. This module owns no execution identities, storage, retries or
 //! global progress. Ranges permit admission/authorization between phases.
@@ -23,13 +23,14 @@ pub struct Methods<B, C, A, K> {
     pub before: B,
     pub call: C,
     pub after: A,
-    pub commit: K,
+    pub submit: K,
 }
 
 /// Advance only the unfinished methods in `[from, until)`. Business input and
-/// output types remain native; omitted Middlewares are ordinary identity methods.
-/// Commit borrows successful values; the owner copies only what its native
-/// scene needs. A stateless caller need not clone large outputs for a no-op ack.
+/// output types remain native; omitted methods are ordinary identity methods.
+/// Submission borrows successful values; the owner copies only what its native
+/// scene needs. A stateless caller need not clone large outputs for a no-op
+/// submission.
 #[doc(hidden)]
 pub async fn advance<I, O, E, B, BF, C, CF, A, AF, K, KF>(
     from: Phase,
@@ -88,7 +89,7 @@ where
             Phase::Complete => unreachable!("complete is the last phase"),
         }
         cancellable(
-            Box::pin((methods.commit)(phase, &input, output.as_ref())),
+            Box::pin((methods.submit)(phase, &input, output.as_ref())),
             cancellation,
         )
         .await?;
@@ -97,13 +98,14 @@ where
 }
 
 /// Stop at the authorization/admission boundary while using the same driver.
-/// A restored Call phase skips before and does not send another completion ack.
+/// A restored Call phase skips before and does not submit another completion
+/// fact.
 #[doc(hidden)]
 pub async fn prepare<I, E, B, BF, K, KF>(
     from: Phase,
     input: I,
     before: B,
-    mut commit: K,
+    mut submit: K,
     cancellation: &Cancellation,
 ) -> Result<I, E>
 where
@@ -123,7 +125,7 @@ where
             before,
             call: |_| async { Ok(()) },
             after: |_, ()| async { Ok(()) },
-            commit: move |_: Phase, input: &I, _: Option<&()>| commit(input.clone()),
+            submit: move |_: Phase, input: &I, _: Option<&()>| submit(input.clone()),
         },
         cancellation,
     )

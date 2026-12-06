@@ -96,6 +96,9 @@ impl<M> Builder<M> {
         self
     }
 
+    /// Register Agent middleware on the wrapped Agent.
+    ///
+    /// Workflow Nodes and Tools keep their own execution contracts.
     pub fn middleware<H: crate::middleware::Middleware + 'static>(mut self, middleware: H) -> Self {
         self.inner = self.inner.middleware(middleware);
         self

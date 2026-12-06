@@ -6,8 +6,12 @@ use serde_json::Value;
 use crate::Cancellation;
 use crate::Error;
 
-/// Lifecycle extension contract shared by Node and Agent owners. Runtime
-/// remains responsible for execution identity, attempts and state commits.
+/// Agent lifecycle extension contract.
+///
+/// This contract is mounted on Chat, ReAct and embedded Agent executions. A
+/// Workflow Node keeps its own `call`/`call_with_view` contract, and a Tool
+/// keeps its own `before`/`call`/`after`/`eval` lifecycle. Runtime remains
+/// responsible for execution identity, attempts and state submission.
 pub trait Middleware: Send + Sync {
     fn before_execute(
         &self,

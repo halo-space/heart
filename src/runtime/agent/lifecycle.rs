@@ -43,12 +43,12 @@ pub fn model_unfinished(
     Some(usage)
 }
 
-/// Bind actual Model input to the same method driver used for all Middlewares.
-/// Only acknowledged transformations enter the actual owning Step.
+/// Bind actual Model input to the same method driver used for all Agent
+/// middleware stages. Only submitted transformations enter the owning Step.
 pub(super) async fn model_prepare(
     hooks: &Middlewares,
     mut saved: Step,
-    mut commit: impl FnMut(Step) -> Result<(), Error>,
+    mut submit: impl FnMut(Step) -> Result<(), Error>,
     cancellation: &Cancellation,
 ) -> Result<crate::model::chat::Request, Error> {
     let request = saved
@@ -68,7 +68,7 @@ pub(super) async fn model_prepare(
             request.validate_fields()?;
             saved.idx = Some(idx);
             saved.request = Some(Box::new(request));
-            commit(saved.clone())
+            submit(saved.clone())
         },
         cancellation,
     ))
@@ -80,12 +80,12 @@ pub(super) async fn model_prepare(
             saved.stage = Some("call".into());
             saved.status = crate::runtime::agent::node::status::step::Status::Running;
             saved.error = None;
-            commit(saved)?;
+            submit(saved)?;
             Ok(request)
         }
         Err(error) => {
             crate::runtime::agent::model_steps::stopped(std::slice::from_mut(&mut saved), &error);
-            commit(saved)?;
+            submit(saved)?;
             Err(error)
         }
     }
@@ -108,7 +108,7 @@ impl From<Error> for Failure {
 }
 
 /// Shared by Chat/ReAct and their planned/delegated executions. Only native
-/// successful facts are supplied/acknowledged; this binding owns no State,
+/// successful facts are supplied and submitted; this binding owns no State,
 /// storage, slots, retry loop or public Context.
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
@@ -121,8 +121,8 @@ pub async fn tool_prepare<K, KF, P, PF>(
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
     saved: &Step,
     call: &Call,
-    mut commit: K,
-    mut permission_commit: P,
+    mut submit: K,
+    mut permission_submit: P,
     cancellation: &Cancellation,
 ) -> Result<Call, Failure>
 where
@@ -160,7 +160,7 @@ where
         approval,
         call,
         saved.permission.as_deref().cloned(),
-        &mut permission_commit,
+        &mut permission_submit,
         cancellation,
     )
     .await?;
@@ -174,8 +174,8 @@ where
                 .map_err(Failure::Tool)
         },
         |effective| {
-            let acknowledged = commit(effective);
-            async move { acknowledged.await.map_err(Failure::Middleware) }
+            let submitted = submit(effective);
+            async move { submitted.await.map_err(Failure::Middleware) }
         },
         cancellation,
     )
@@ -190,7 +190,7 @@ where
             approval,
             &effective,
             None,
-            &mut permission_commit,
+            &mut permission_submit,
             cancellation,
         )
         .await?;
@@ -208,7 +208,7 @@ async fn authorize<P, PF>(
     approval: Option<&Call>,
     call: &Call,
     saved: Option<crate::runtime::agent::permission::State>,
-    commit: &mut P,
+    submit: &mut P,
     cancellation: &Cancellation,
 ) -> Result<(), Failure>
 where
@@ -228,7 +228,7 @@ where
         id_fn,
         approval,
         saved,
-        commit,
+        submit,
     ))
     .await
     .map_err(|failure| match failure {
@@ -243,7 +243,7 @@ pub(super) async fn tool_call<K, KF>(
     input: Call,
     interaction: Option<reply::Handle>,
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
-    mut commit: K,
+    mut submit: K,
     cancellation: &Cancellation,
 ) -> Result<(Call, Message), Error>
 where
@@ -251,7 +251,7 @@ where
     KF: Future<Output = Result<(), Error>>,
 {
     let phase = match saved.stage.as_deref() {
-        // Before has been prepared and acknowledged by the caller before
+        // Before has been prepared and submitted by the caller before
         // admission/permission; this range starts at the actual invocation.
         Some("before" | "call") => Phase::Call,
         Some("after") => Phase::After,
@@ -307,14 +307,14 @@ where
                     .map(|(_, message)| message)
                 }
             },
-            commit: move |phase, call: &Call, message: Option<&Message>| {
+            submit: move |phase, call: &Call, message: Option<&Message>| {
                 let pending = if phase == Phase::After {
-                    Some(commit(
+                    Some(submit(
                         call.clone(),
                         message.expect("successful call has a result").clone(),
                     ))
                 } else {
-                    // The existing owner loop commits the completed after result
+                    // The existing owner loop submits the completed after result
                     // before evaluation; it must not receive a second phase ack.
                     None
                 };
