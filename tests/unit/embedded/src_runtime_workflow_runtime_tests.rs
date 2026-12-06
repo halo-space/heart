@@ -19,8 +19,8 @@ pub(crate) fn test_runtime(chat_id: i64, workflow: Compile) -> Runtime {
     let mut engine = super::Engine::new(chat_id, chat_id, runtime.workflow.clone())
         .expect("construct test Workflow engine");
     runtime.configure(&mut engine);
-    *runtime
-        .engine
+    *Arc::get_mut(&mut runtime.engine)
+        .expect("Workflow execution is unexpectedly shared")
         .get_mut()
         .expect("Workflow execution lock poisoned") = Some(super::Slot {
         session_id: chat_id,

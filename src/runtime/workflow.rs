@@ -84,7 +84,7 @@ type CheckpointLoad = Arc<
 /// cannot accidentally maintain a second execution model.
 pub struct Runtime {
     workflow: Compile,
-    engine: Mutex<Option<Slot>>,
+    engine: Arc<Mutex<Option<Slot>>>,
     replies: crate::runtime::agent::reply::Hub,
     next_exec_id: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
     max_concurrency: usize,
@@ -109,24 +109,24 @@ pub(crate) struct RecoveryReply {
 
 /// Moves the one execution into its original stream and returns it on drop.
 /// No mutex guard crosses await, no cloned live State or public handle exists.
-struct ExecutionOwner<'a> {
+struct ExecutionOwner {
     engine: Option<Engine>,
     session_id: i64,
     chat_id: i64,
-    home: &'a Mutex<Option<Slot>>,
+    home: Arc<Mutex<Option<Slot>>>,
 }
-impl std::ops::Deref for ExecutionOwner<'_> {
+impl std::ops::Deref for ExecutionOwner {
     type Target = Engine;
     fn deref(&self) -> &Engine {
         self.engine.as_ref().expect("owned Workflow execution")
     }
 }
-impl std::ops::DerefMut for ExecutionOwner<'_> {
+impl std::ops::DerefMut for ExecutionOwner {
     fn deref_mut(&mut self) -> &mut Engine {
         self.engine.as_mut().expect("owned Workflow execution")
     }
 }
-impl Drop for ExecutionOwner<'_> {
+impl Drop for ExecutionOwner {
     fn drop(&mut self) {
         if let Some(engine) = self.engine.as_mut()
             && !matches!(
@@ -174,7 +174,7 @@ impl Runtime {
     pub fn with_compile(workflow: Compile) -> Self {
         Self {
             workflow,
-            engine: Mutex::new(None),
+            engine: Arc::new(Mutex::new(None)),
             replies: Default::default(),
             next_exec_id: None,
             max_concurrency: 100,
@@ -194,12 +194,12 @@ impl Runtime {
         let engine = Engine::from_snapshot(chat_id, chat_id, workflow.clone(), snapshot)?;
         let runtime = Self {
             workflow,
-            engine: Mutex::new(Some(Slot {
+            engine: Arc::new(Mutex::new(Some(Slot {
                 session_id: chat_id,
                 chat_id,
                 engine: Some(engine),
                 active: false,
-            })),
+            }))),
             replies: Default::default(),
             next_exec_id: None,
             max_concurrency: 100,
@@ -223,7 +223,8 @@ impl Runtime {
         self
     }
     fn engine_mut(&mut self) -> &mut Engine {
-        self.engine
+        Arc::get_mut(&mut self.engine)
+            .expect("workflow execution is owned by an active stream")
             .get_mut()
             .expect("workflow execution lock poisoned")
             .as_mut()
@@ -238,8 +239,8 @@ impl Runtime {
             ));
         }
         self.max_concurrency = max_concurrency;
-        let slot = self
-            .engine
+        let slot = Arc::get_mut(&mut self.engine)
+            .expect("workflow configuration is owned by an active stream")
             .get_mut()
             .expect("workflow execution lock poisoned");
         if let Some(engine) = slot.as_mut().and_then(|slot| slot.engine.as_mut()) {
@@ -255,8 +256,8 @@ impl Runtime {
         let mut memory = Memory::default();
         memory.set(config);
         self.memory = memory.clone();
-        let slot = self
-            .engine
+        let slot = Arc::get_mut(&mut self.engine)
+            .expect("workflow configuration is owned by an active stream")
             .get_mut()
             .expect("workflow execution lock poisoned");
         if let Some(engine) = slot.as_mut().and_then(|slot| slot.engine.as_mut()) {
@@ -283,8 +284,8 @@ impl Runtime {
         });
         self.checkpoint_load = Some(load);
         self.checkpoint_save = Some(save.clone());
-        let slot = self
-            .engine
+        let slot = Arc::get_mut(&mut self.engine)
+            .expect("workflow configuration is owned by an active stream")
             .get_mut()
             .expect("workflow execution lock poisoned");
         if let Some(engine) = slot.as_mut().and_then(|slot| slot.engine.as_mut()) {
@@ -523,7 +524,13 @@ impl Runtime {
         stream: bool,
         cancellation: crate::Cancellation,
     ) -> Result<
-        Pin<Box<dyn futures_core::Stream<Item = Result<crate::event::Event, Error>> + Send + '_>>,
+        Pin<
+            Box<
+                dyn futures_core::Stream<Item = Result<crate::event::Event, Error>>
+                    + Send
+                    + 'static,
+            >,
+        >,
         Error,
     > {
         let next_exec_id = self.next_exec_id.clone().ok_or_else(|| {
@@ -562,7 +569,7 @@ impl Runtime {
                 engine: slot.engine.take(),
                 session_id,
                 chat_id,
-                home: &self.engine,
+                home: Arc::clone(&self.engine),
             }
         };
         let mut metadata = messages_to_agent_input(&initial_messages).metadata;

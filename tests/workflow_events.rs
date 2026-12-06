@@ -640,6 +640,26 @@ fn new_runtime_loads_the_current_checkpoint_by_chat_id() {
     });
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn workflow_events_can_move_to_an_independent_task() {
+    let mut builder = Builder::new("owned-workflow-events");
+    builder.add_node("echo", halo::agent::node::Echo).unwrap();
+    builder.add_edge(START, "echo").unwrap();
+    builder.add_edge("echo", END).unwrap();
+
+    let mut runtime = Runtime::with_compile(builder.compile().unwrap()).with_id_fn(|| 16_101);
+    let events = runtime
+        .run(1013, 1013, Messages::default(), true, Cancellation::new())
+        .await
+        .unwrap();
+    let observed = tokio::spawn(async move { events.collect::<Vec<_>>().await })
+        .await
+        .unwrap();
+
+    assert!(observed.iter().all(Result::is_ok));
+    assert_eq!(runtime.state().status, graph::Status::Succeeded);
+}
+
 #[test]
 fn terminal_run_observes_cached_results_without_calls_or_new_ids() {
     block_on(async {

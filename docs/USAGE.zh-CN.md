@@ -456,6 +456,8 @@ while let Some(event) = events.next().await {
 let state = workflow.state();
 ```
 
+`Workflow.run` 返回的是拥有式事件流，不借用 `Runtime`，因此可以直接交给独立的 Tokio 任务消费。Runtime 内部仍只有一个 State 所有者；事件流消费完成或被丢弃后，应用再读取 `state()` 或 `snapshot()`。
+
 `Workflow.run` 显式接收 `session_id`、`chat_id` 和 `stream`。`stream` 在本次 run 启动时确定。`stream = true` 对外交付 `Delta` 和 `Complete`，`stream = false` 只交付 `Complete`。Runtime 会把这两个身份写入最后一条 User `Message.metadata`，并将其余业务 metadata 保留到初始 State、Checkpoint、Memory 和嵌入的 Agent。应用不需要再通过输入消息重复传递运行身份。
 
 Workflow 一次按当前可执行前沿推进。一个 Step 内可以并发执行多个节点，但 Join 边必须等待全部来源完成；`State` 保存图、节点状态、执行实例、Attempt、结果和等待队列。子图通过 `add_graph_node` 作为一个明确的图边界嵌入父图，不会变成父图的普通节点集合。

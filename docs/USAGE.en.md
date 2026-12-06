@@ -290,6 +290,8 @@ while let Some(event) = futures_util::StreamExt::next(&mut events).await {
 println!("state = {:?}", workflow.state());
 ```
 
+`Workflow.run` returns an owned Event Stream that does not borrow `Runtime`, so the stream can be moved directly into an independent Tokio task. Runtime still has one State owner. Read `state()` or `snapshot()` after the stream has finished or been dropped.
+
 Workflow business metadata can remain on the last user `Message.metadata`. Runtime receives `session_id` and `chat_id` as explicit arguments, writes them onto that message, and preserves the other metadata in the initial State, Checkpoint, Memory, and embedded Agent input. There is no second identity argument hidden in the input envelope.
 
 `Workflow.run` fixes the `stream` mode for the invocation. `true` exposes `Delta` and `Complete`, while `false`
