@@ -138,6 +138,7 @@ fn next_now<S: Stream<Item = Result<Event, Error>> + Unpin>(
 #[test]
 fn builder_uses_the_frozen_defaults_and_maps_payload_parts() {
     let config = builder();
+    assert_eq!(config.max_iters, 20);
     assert_eq!(config.max_concurrency, 100);
 
     let message = crate::components::agent_input::user_message(Input {
@@ -156,6 +157,23 @@ fn builder_uses_the_frozen_defaults_and_maps_payload_parts() {
     assert_eq!(message.content[0].r#type, "text");
     assert_eq!(message.content[0].data["value"], "hello");
     assert_eq!(message.content[0].mime_type.as_deref(), Some("text/plain"));
+}
+
+#[test]
+fn chat_rejects_zero_max_iters() {
+    let provider = halo::agent::core::provider::vllm::Vllm::builder()
+        .api_key("compile-only")
+        .build()
+        .expect("construct provider without sending a request");
+    let chat = provider
+        .chat(halo::agent::model::chat::Config::new("compile-only"))
+        .expect("construct real Provider Chat");
+    let error = match builder().model(chat).with_max_iters(0).build() {
+        Ok(_) => panic!("zero max_iters must be rejected"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.message, "chat max_iters must be positive");
 }
 
 #[test]

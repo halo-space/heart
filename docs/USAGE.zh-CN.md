@@ -201,10 +201,14 @@ let agent = agent::chat()
     .middleware(retry)
     .checkpoint(checkpoint)
     .memory(memory)
+    .with_max_iters(20)
     .evaluator(evaluator)
     .with_max_concurrency(100)
     .build()?;
 ```
+
+Chat 的 `max_iters` 限制一次运行的模型—工具完整轮次。一次轮次包含一次模型决策和随后整批工具执行，工具生命周期不会单独增加计数；预算只存在于当前运行内存，不写入 Checkpoint。
+Provider 在产生完整 `Complete` 前返回 `WAITING` 时，当前轮次暂停且不消耗预算；模型已经产生 `Complete` 后，工具或后置阶段等待仍属于已完成的当前轮次。恢复只继续未完成阶段，新的 `run` 从新的内存预算开始。
 
 Chat 使用 [`agent_live_tool.rs`](../examples/agent_live_tool.rs) 可验证真实工具调用。
 

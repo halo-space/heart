@@ -58,6 +58,8 @@ pub struct Events<S> {
     pub(in crate::runtime::agent::chat) polling: bool,
     pub(in crate::runtime::agent::chat) settled: bool,
     pub(in crate::runtime::agent::chat) closing: bool,
+    pub(in crate::runtime::agent::chat) rounds: Arc<AtomicUsize>,
+    pub(in crate::runtime::agent::chat) max_iters: usize,
 }
 
 impl<S> std::fmt::Debug for Events<S> {
@@ -156,6 +158,8 @@ impl<S> Events<S> {
             polling: false,
             settled: false,
             closing: false,
+            rounds: Arc::new(AtomicUsize::new(0)),
+            max_iters: 20,
         }
     }
 
@@ -192,6 +196,8 @@ impl<S> Events<S> {
         self.id_fn = config.id_fn;
         self.pending_subagents = config.pending_subagents;
         self.root = config.root;
+        self.rounds = config.rounds;
+        self.max_iters = config.max_iters;
         self
     }
 
@@ -1016,6 +1022,13 @@ impl<S: Stream<Item = Result<Event, Error>> + 'static> Events<S> {
                 usage,
                 finish_reason,
             }))) => {
+                if let Err(error) =
+                    crate::runtime::agent::chat::claim_round(&this.rounds, this.max_iters)
+                {
+                    this.model_span = None;
+                    this.close(Err(error));
+                    return Pin::new(this).poll_next(cx);
+                }
                 if let Some(model_span) = this.model_span.as_ref() {
                     model_span.property_json("model.output", &message);
                     model_span.property_json("model.usage", &usage);

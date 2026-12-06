@@ -111,6 +111,57 @@ fn input() -> Input {
     .expect("valid Team input")
 }
 
+fn reply(input: &Input, value: &str) -> Input {
+    let mut reply = input.clone();
+    reply.payload[0].data = json!({"value": value});
+    reply
+}
+
+fn is_waiting_question(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Complete {
+            message,
+            finish_reason: None,
+            ..
+        } if message.role == Role::Assistant
+            && message.content.iter().any(|part| {
+                part.r#type == "text"
+                    && part
+                        .data
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| value.contains("Tool: ask_for_approval"))
+            })
+    )
+}
+
+fn is_final_assistant(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Complete { message, .. }
+            if message.role == Role::Assistant && !is_waiting_question(event)
+    )
+}
+
+fn saved_member<'a>(snapshot: &'a Value, name: &str) -> &'a Value {
+    let step = snapshot["steps"]
+        .as_array()
+        .and_then(|steps| {
+            steps.iter().find(|step| {
+                step["kind"] == "agent"
+                    && step["call"]["arguments"]["name"] == Value::String(name.into())
+            })
+        })
+        .unwrap_or_else(|| panic!("missing saved Team member step: {name}"));
+    let node_id = step["to"][0]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing saved Team member node: {name}"));
+    snapshot["execution"]["attempts"][0]["nodes"]
+        .get(node_id)
+        .unwrap_or_else(|| panic!("missing saved Team member node state: {name}"))
+}
+
 struct AskForApproval;
 
 impl Tool for AskForApproval {
@@ -170,6 +221,7 @@ impl Tool for CountedApproval {
         let question = call.arguments["question"]
             .as_str()
             .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "question is required"))?;
+        self.0.fetch_add(1, Ordering::SeqCst);
         let mut prompt = Message::new(Role::Assistant);
         prompt
             .content
@@ -179,7 +231,6 @@ impl Tool for CountedApproval {
                 mime_type: None,
             });
         let feedback = halo::agent::wait::ask(prompt, 1, cancellation).await?;
-        self.0.fetch_add(1, Ordering::SeqCst);
         Ok(Message::function(json!({"user_feedback": feedback.0})))
     }
 }
@@ -376,7 +427,7 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
         .await
         .expect("start Team");
     let mut observed = Vec::new();
-    let reply_id = loop {
+    loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(90), events.next())
             .await
             .expect("Team must reach member waiting")
@@ -385,19 +436,14 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
                 panic!("Team failed before waiting: {error:?}; events={observed:?}")
             });
         observed.push(event.clone());
-        if let Event::Complete { message, .. } = event
-            && let Some(reply_id) = message.metadata.get("reply_id").and_then(|v| v.as_i64())
-        {
-            break reply_id;
+        if is_waiting_question(&event) {
+            break;
         }
-    };
-    let mut reply = input();
-    reply.metadata.insert("reply_id".into(), json!(reply_id));
-    reply.payload[0].data = json!({"value":"批准发布。"});
+    }
     team.reply(
         9_200_002,
         9_200_001,
-        halo::agent::Messages::from(reply),
+        halo::agent::Messages::from(reply(&input(), "批准发布。")),
         cancellation.clone(),
     )
     .await
@@ -408,18 +454,11 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
         .expect("Team must continue after member reply")
     {
         let event = event.expect("Team failed after reply");
-        if let Event::Complete { message, .. } = &event
-            && let Some(reply_id) = message.metadata.get("reply_id").and_then(|v| v.as_i64())
-        {
-            let mut next_reply = input();
-            next_reply
-                .metadata
-                .insert("reply_id".into(), json!(reply_id));
-            next_reply.payload[0].data = json!({"value":"批准发布。"});
+        if is_waiting_question(&event) {
             team.reply(
                 9_200_002,
                 9_200_001,
-                halo::agent::Messages::from(next_reply),
+                halo::agent::Messages::from(reply(&input(), "批准发布。")),
                 cancellation.clone(),
             )
             .await
@@ -431,10 +470,10 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
         tail.iter().all(Result::is_ok),
         "Team failed after reply: {tail:?}"
     );
-    assert!(tail.iter().any(|event| matches!(event.as_ref().unwrap(),
-        Event::Complete { message, .. }
-            if message.role == Role::Assistant && !message.metadata.contains_key("reply_id")
-    )));
+    assert!(
+        tail.iter()
+            .any(|event| is_final_assistant(event.as_ref().unwrap()))
+    );
 }
 
 #[tokio::test]
@@ -488,7 +527,7 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
         .await
         .expect("start Team");
     let mut observed = Vec::new();
-    let reply_id = loop {
+    loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(90), events.next())
             .await
             .expect("Team must reach waiting")
@@ -497,12 +536,10 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
                 panic!("Team failed before waiting: {error:?}; events={observed:?}")
             });
         observed.push(event.clone());
-        if let Event::Complete { message, .. } = event
-            && let Some(reply_id) = message.metadata.get("reply_id").and_then(|v| v.as_i64())
-        {
-            break reply_id;
+        if is_waiting_question(&event) {
+            break;
         }
-    };
+    }
     let saved = checkpoint
         .load(9200003, &Cancellation::new())
         .await
@@ -510,9 +547,6 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
     assert_eq!(saved["status"], "waiting");
     drop(events);
 
-    let mut reply = first_input.clone();
-    reply.metadata.insert("reply_id".into(), json!(reply_id));
-    reply.payload[0].data = json!({"value":"批准发布。"});
     let resumed = build_team();
     let cancellation = Cancellation::new();
     let mut restored = resumed
@@ -531,16 +565,12 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
             .expect("restored Team should present the saved approval")
             .expect("restored Team should keep the approval stream open")
             .expect("restored Team approval event");
-    assert!(matches!(
-        restored_question,
-        Event::Complete { ref message, .. }
-            if message.metadata.get("reply_id").and_then(Value::as_i64) == Some(reply_id)
-    ));
+    assert!(is_waiting_question(&restored_question));
     resumed
         .reply(
             9_200_002,
             9_200_003,
-            halo::agent::Messages::from(reply),
+            halo::agent::Messages::from(reply(&first_input, "批准发布。")),
             cancellation.clone(),
         )
         .await
@@ -552,19 +582,12 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
             .expect("restored Team must finish")
     {
         let event = event.expect("restored Team must not fail");
-        if let Event::Complete { message, .. } = &event
-            && let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64)
-        {
-            let mut next_reply = first_input.clone();
-            next_reply
-                .metadata
-                .insert("reply_id".into(), json!(reply_id));
-            next_reply.payload[0].data = json!({"value":"批准发布。"});
+        if is_waiting_question(&event) {
             resumed
                 .reply(
                     9_200_002,
                     9_200_003,
-                    halo::agent::Messages::from(next_reply),
+                    halo::agent::Messages::from(reply(&first_input, "批准发布。")),
                     cancellation.clone(),
                 )
                 .await
@@ -576,11 +599,203 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
         tail.iter().all(Result::is_ok),
         "restored Team failed: {tail:?}"
     );
-    assert!(tail.iter().any(|event| matches!(event.as_ref().unwrap(),
-        Event::Complete { message, .. }
-            if message.role == Role::Assistant && !message.metadata.contains_key("reply_id")
-    )));
+    assert!(
+        tail.iter()
+            .any(|event| is_final_assistant(event.as_ref().unwrap()))
+    );
     let _ = calls;
+}
+
+#[tokio::test]
+#[ignore = "requires HEART_VLLM_BASE_URL, HEART_VLLM_API_KEY and HEART_VLLM_MODEL"]
+async fn real_team_restores_mixed_members() {
+    let provider = provider().expect("construct real VLLM provider");
+    let checkpoint_root = tempfile::tempdir().expect("create Team checkpoint directory");
+    let checkpoint = Arc::new(
+        halo::agent::core::checkpoint::file::File::new(checkpoint_root.path())
+            .expect("build File Checkpoint"),
+    );
+    let success_probe = Probe {
+        active: Arc::new(AtomicUsize::new(0)),
+        peak: Arc::new(AtomicUsize::new(0)),
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let failure_probe = Probe {
+        active: Arc::new(AtomicUsize::new(0)),
+        peak: Arc::new(AtomicUsize::new(0)),
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let waiting_calls = Arc::new(AtomicUsize::new(0));
+    let build_team = || {
+        let success = agent::chat()
+            .model(chat(&provider).expect("success model"))
+            .system_prompt("你是 success 成员。收到任务后只回复 SUCCESS_OK，不调用工具。")
+            .middleware(success_probe.clone())
+            .build()
+            .expect("build success member");
+        let waiting = agent::react()
+            .model(chat(&provider).expect("waiting model"))
+            .system_prompt(
+                "你是 waiting 成员。必须调用 ask_for_approval 询问用户是否批准；收到批准后只回复 WAITING_OK。",
+            )
+            .tools([CountedApproval(Arc::clone(&waiting_calls))])
+            .build()
+            .expect("build waiting member");
+        let failure = agent::chat()
+            .model(chat(&provider).expect("failure model"))
+            .system_prompt("你是 failure 成员。收到任务后只回复 FAILURE_INPUT，不调用工具。")
+            .middleware(failure_probe.clone())
+            .middleware(FailAfter)
+            .build()
+            .expect("build failure member");
+        agent::team()
+            .leader(
+                agent::react()
+                    .model(chat(&provider).expect("leader model"))
+                    .system_prompt(
+                        "你是 Team Leader。必须在同一次模型响应中调用 team_assign 三次，且顺序固定为 success、waiting、failure。每次 input 都必须是完整 agent::Input，payload 只有一个 text。等待三个成员都有结果后，只回复一句汇总，不要再次分配任务。",
+                    )
+                    .checkpoint(checkpoint.clone())
+                    .with_id_fn(next_id),
+            )
+            .member(SubAgent::new("success", success).expect("register success"))
+            .member(SubAgent::new("waiting", waiting).expect("register waiting"))
+            .member(SubAgent::new("failure", failure).expect("register failure"))
+            .with_max_concurrency(3)
+            .with_id_fn(next_id)
+            .build()
+            .expect("build mixed Team")
+    };
+
+    let session_id = 9_200_002;
+    let chat_id = 9_300_105;
+    let first_input = Input {
+        metadata: serde_json::from_value(json!({
+            "session_id": session_id,
+            "chat_id": chat_id,
+        }))
+        .expect("input metadata"),
+        payload: vec![halo::agent::Payload::text(
+            "请让三个成员分别完成成功、审批和失败任务。",
+        )],
+    };
+    let first = build_team();
+    let cancellation = Cancellation::new();
+    let mut events = first
+        .run(
+            session_id,
+            chat_id,
+            first_input.clone(),
+            true,
+            cancellation.clone(),
+        )
+        .await
+        .expect("start mixed Team");
+    let mut observed = Vec::new();
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(120), events.next())
+            .await
+            .expect("mixed Team must reach waiting")
+            .unwrap_or_else(|| panic!("mixed Team ended before waiting: {observed:?}"))
+            .unwrap_or_else(|error| panic!("mixed Team failed before waiting: {error:?}"));
+        let waiting = is_waiting_question(&event);
+        observed.push(event);
+        if waiting {
+            break;
+        }
+    }
+
+    let saved = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let snapshot = checkpoint
+                .load(chat_id, &Cancellation::new())
+                .await
+                .expect("mixed Team checkpoint must exist");
+            let success = saved_member(&snapshot, "success");
+            let waiting = saved_member(&snapshot, "waiting");
+            let failure = saved_member(&snapshot, "failure");
+            if success["status"] == "succeeded"
+                && waiting["status"] == "waiting"
+                && failure["status"] == "failed"
+            {
+                break snapshot;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("mixed Team members must settle before checkpoint inspection");
+    assert_eq!(saved["status"], "waiting");
+    assert_eq!(
+        saved_member(&saved, "failure")["execution"]["attempts"][0]["error"]["code"],
+        "FAILED"
+    );
+    assert_eq!(success_probe.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(failure_probe.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(waiting_calls.load(Ordering::SeqCst), 0);
+    drop(events);
+    drop(first);
+
+    let restored_team = build_team();
+    let mut restored = restored_team
+        .run(
+            session_id,
+            chat_id,
+            first_input.clone(),
+            true,
+            Cancellation::new(),
+        )
+        .await
+        .expect("restore mixed Team");
+    let restored_question =
+        tokio::time::timeout(std::time::Duration::from_secs(120), restored.next())
+            .await
+            .expect("restored mixed Team must present waiting question")
+            .expect("restored mixed Team stream must remain open")
+            .expect("restored mixed Team waiting event");
+    assert!(is_waiting_question(&restored_question));
+    restored_team
+        .reply(
+            session_id,
+            chat_id,
+            halo::agent::Messages::from(reply(&first_input, "批准。")),
+            Cancellation::new(),
+        )
+        .await
+        .expect("reply to restored waiting member");
+
+    let mut tail = Vec::new();
+    while let Some(event) =
+        tokio::time::timeout(std::time::Duration::from_secs(180), restored.next())
+            .await
+            .expect("restored mixed Team must finish")
+    {
+        let event = event.expect("restored mixed Team must not fail");
+        if is_waiting_question(&event) {
+            restored_team
+                .reply(
+                    session_id,
+                    chat_id,
+                    halo::agent::Messages::from(reply(&first_input, "批准。")),
+                    Cancellation::new(),
+                )
+                .await
+                .expect("reply to next FIFO waiting member");
+        }
+        tail.push(event);
+    }
+    assert!(tail.iter().any(is_final_assistant));
+    assert_eq!(success_probe.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(failure_probe.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(waiting_calls.load(Ordering::SeqCst), 1);
+    let final_state = checkpoint
+        .load(chat_id, &Cancellation::new())
+        .await
+        .expect("final mixed Team checkpoint");
+    assert_eq!(final_state["status"], "succeeded");
+    assert_eq!(saved_member(&final_state, "success")["status"], "succeeded");
+    assert_eq!(saved_member(&final_state, "waiting")["status"], "succeeded");
+    assert_eq!(saved_member(&final_state, "failure")["status"], "failed");
 }
 
 #[tokio::test]
@@ -734,25 +949,20 @@ async fn real_team_handoff_waits_for_reply_then_finishes() {
         )
         .await
         .expect("start Handoff");
-    let reply_id = loop {
+    loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(90), events.next())
             .await
             .expect("Handoff must reach waiting")
             .unwrap_or_else(|| panic!("Handoff ended before waiting"))
             .expect("Handoff event before waiting");
-        if let Event::Complete { message, .. } = event
-            && let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64)
-        {
-            break reply_id;
+        if is_waiting_question(&event) {
+            break;
         }
-    };
-    let mut reply = first_input.clone();
-    reply.metadata.insert("reply_id".into(), json!(reply_id));
-    reply.payload[0].data = json!({"value":"批准。"});
+    }
     team.reply(
         9_200_002,
         9_300_101,
-        halo::agent::Messages::from(reply),
+        halo::agent::Messages::from(reply(&first_input, "批准。")),
         cancellation,
     )
     .await
@@ -822,18 +1032,16 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
         )
         .await
         .expect("start Handoff with Checkpoint");
-    let reply_id = loop {
+    loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(90), events.next())
             .await
             .expect("Handoff must reach waiting")
             .unwrap_or_else(|| panic!("Handoff ended before waiting"))
             .expect("Handoff event before waiting");
-        if let Event::Complete { message, .. } = event
-            && let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64)
-        {
-            break reply_id;
+        if is_waiting_question(&event) {
+            break;
         }
-    };
+    }
     let saved = checkpoint
         .load(9_300_102, &Cancellation::new())
         .await
@@ -841,12 +1049,15 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
     assert_eq!(saved["status"], "waiting");
     drop(events);
 
-    let mut reply = first_input.clone();
-    reply.metadata.insert("reply_id".into(), json!(reply_id));
-    reply.payload[0].data = json!({"value":"批准。"});
     let restored_team = build_team();
     let restored = restored_team
-        .run(9_200_002, 9_300_102, first_input, true, Cancellation::new())
+        .run(
+            9_200_002,
+            9_300_102,
+            first_input.clone(),
+            true,
+            Cancellation::new(),
+        )
         .await
         .expect("restore Handoff");
     let mut restored = Box::pin(restored);
@@ -856,16 +1067,12 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
             .expect("restored Handoff should present the saved approval")
             .expect("restored Handoff should keep the approval stream open")
             .expect("restored Handoff approval event");
-    assert!(matches!(
-        restored_question,
-        Event::Complete { ref message, .. }
-            if message.metadata.get("reply_id").and_then(Value::as_i64) == Some(reply_id)
-    ));
+    assert!(is_waiting_question(&restored_question));
     restored_team
         .reply(
             9_200_002,
             9_300_102,
-            halo::agent::Messages::from(reply),
+            halo::agent::Messages::from(reply(&first_input, "批准。")),
             Cancellation::new(),
         )
         .await

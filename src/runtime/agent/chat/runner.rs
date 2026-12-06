@@ -93,6 +93,8 @@ pub(crate) struct EventsConfig<S> {
     pub(super) root: Root,
     pub(super) id_fn: Option<crate::runtime::agent::identity::IdFn>,
     pub(super) trace: TraceRoot,
+    pub(super) rounds: Arc<AtomicUsize>,
+    pub(super) max_iters: usize,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

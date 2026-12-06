@@ -3,7 +3,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 use std::task::{Context, Poll};
 
@@ -46,6 +46,7 @@ pub struct Builder<M = ()> {
     evaluator: Option<EvaluatorHandle>,
     checkpoint: Option<CheckpointSave>,
     memory: Memory,
+    max_iters: usize,
     #[doc(hidden)]
     pub max_concurrency: usize,
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
@@ -62,6 +63,7 @@ pub fn builder() -> Builder {
         evaluator: None,
         checkpoint: None,
         memory: Memory::default(),
+        max_iters: 20,
         max_concurrency: 100,
         id_fn: None,
     }
@@ -79,6 +81,7 @@ impl<M> Builder<M> {
             evaluator: self.evaluator,
             checkpoint: self.checkpoint,
             memory: self.memory,
+            max_iters: self.max_iters,
             max_concurrency: self.max_concurrency,
             id_fn: self.id_fn.clone(),
         }
@@ -173,6 +176,17 @@ impl<M> Builder<M> {
         self
     }
 
+    /// Limit the number of model-and-tool rounds made during one Chat run.
+    ///
+    /// A round contains one model decision and the selected Tool batch. Tool
+    /// lifecycle stages do not consume additional rounds. The budget is kept
+    /// only for the current run and is intentionally absent from checkpoints
+    /// and the public Agent state.
+    pub fn with_max_iters(mut self, max_iters: usize) -> Self {
+        self.max_iters = max_iters;
+        self
+    }
+
     /// Application-owned execution/question identity function, independent of Memory.
     /// Construction does not invoke it; embedded children inherit their owner.
     pub fn with_id_fn<F>(mut self, id_fn: F) -> Self
@@ -198,6 +212,12 @@ where
                 "agent limits must be positive",
             ));
         }
+        if self.max_iters == 0 {
+            return Err(Error::new(
+                "INVALID_ARGUMENTS",
+                "chat max_iters must be positive",
+            ));
+        }
         self.memory.validate()?;
         validate_subagents(&self.subagents)?;
         Ok(Agent {
@@ -211,6 +231,7 @@ where
             evaluator: self.evaluator,
             checkpoint: self.checkpoint,
             memory: self.memory,
+            max_iters: self.max_iters,
             max_concurrency: self.max_concurrency,
             id_fn: self.id_fn,
         })
@@ -228,6 +249,7 @@ pub struct Agent<M> {
     evaluator: Option<EvaluatorHandle>,
     checkpoint: Option<CheckpointSave>,
     memory: Memory,
+    max_iters: usize,
     max_concurrency: usize,
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
 }
@@ -257,8 +279,37 @@ pub(crate) use runner::{
 };
 
 impl<M> Agent<M> {
+    pub fn max_iters(&self) -> usize {
+        self.max_iters
+    }
+
     pub fn max_concurrency(&self) -> usize {
         self.max_concurrency
+    }
+}
+
+fn claim_round(counter: &AtomicUsize, max_iters: usize) -> Result<(), Error> {
+    counter
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+            (used < max_iters).then_some(used + 1)
+        })
+        .map(|_| ())
+        .map_err(|_| {
+            Error::new(
+                "MAX_ITERS",
+                "chat agent reached max_iters before a final assistant response",
+            )
+        })
+}
+
+fn ensure_round(counter: &AtomicUsize, max_iters: usize) -> Result<(), Error> {
+    if counter.load(Ordering::Relaxed) < max_iters {
+        Ok(())
+    } else {
+        Err(Error::new(
+            "MAX_ITERS",
+            "chat agent reached max_iters before a final assistant response",
+        ))
     }
 }
 
@@ -484,6 +535,7 @@ where
         // before Dispatch preparation, model hooks or Provider dispatch stop it.
         let mut preparation_messages = restored_messages.clone().unwrap_or_default();
         let mut preparation_input_tokens = 0;
+        let rounds = Arc::new(AtomicUsize::new(0));
         let request_scene = Arc::new(Mutex::new(None));
         let model_steps = Arc::new(Mutex::new(restored_steps.clone()));
         let mut restore_validation_error = false;
@@ -562,6 +614,7 @@ where
                 let request =
                     prepare_model(&self.hooks, &model_steps, request, &cancellation).await?;
                 let request = fit_request(request, model.context_limit())?;
+                ensure_round(&rounds, self.max_iters)?;
                 let input_tokens = estimate_input_tokens(&request);
                 preparation_input_tokens = input_tokens;
                 *request_scene.lock().expect("Model request lock poisoned") =
@@ -588,12 +641,15 @@ where
             };
             let hooks = self.hooks.clone();
             let factory_request = request_scene.clone();
+            let factory_rounds = Arc::clone(&rounds);
+            let max_iters = self.max_iters;
             let factory: ProviderFactory<M::Stream> =
                 Arc::new(move |messages, cancellation, input_tokens, steps| {
                     let model = Arc::clone(&model);
                     let hooks = hooks.clone();
                     let tools = tool_definitions.clone();
                     let request_scene = factory_request.clone();
+                    let rounds = Arc::clone(&factory_rounds);
                     Box::pin(async move {
                         let request = Request {
                             messages,
@@ -603,6 +659,7 @@ where
                         };
                         let request = prepare_model(&hooks, &steps, request, &cancellation).await?;
                         let request = fit_request(request, model.context_limit())?;
+                        ensure_round(&rounds, max_iters)?;
                         input_tokens.store(estimate_input_tokens(&request), Ordering::Relaxed);
                         *request_scene.lock().expect("Model request lock poisoned") =
                             Some(Box::new(request.clone()));
@@ -645,6 +702,8 @@ where
                 root: restored_root.clone(),
                 id_fn: id_fn.clone(),
                 trace: trace.clone(),
+                rounds: rounds.clone(),
+                max_iters: self.max_iters,
             });
             events.stream = stream;
             events.request = request_scene.clone();

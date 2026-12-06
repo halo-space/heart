@@ -490,6 +490,7 @@ fn copy_tests(source: &Path, target: &Path) {
 
 fn main() {
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=tests/unit");
     println!("cargo:rerun-if-changed=tests/unit/embedded");
     println!("cargo:rerun-if-changed=tests/support/workflow.rs");
 
