@@ -94,7 +94,6 @@ let agent = halo::agent::chat()
     .mcps(servers)
     .skills(skills)
     .permission(permission)
-    .middleware(retry)
     .checkpoint(checkpoint)
     .memory(memory)
     .with_max_iters(20)
@@ -104,6 +103,7 @@ let agent = halo::agent::chat()
 
 Chat `max_iters` limits complete model-tool rounds for one run. A round contains one model decision and the following Tool batch. Tool lifecycle stages do not consume additional rounds, and the budget remains in the current run instead of being written to the Checkpoint.
 If the Provider returns `WAITING` before a complete `Complete` event, the current round pauses without consuming another budget unit. Waiting after a model `Complete`, including Tool or post-model stages, belongs to that completed round. Recovery continues the unfinished stage, while a new `run` starts a fresh in-memory budget.
+`.middleware(...)` accepts application implementations of `halo::agent::middleware::Middleware`. `halo::agent::core::middleware::Retry` is an explicit caller-owned retry executor, not an Agent Middleware. It wraps only the operation selected by the caller and does not create runtime state or Attempts. Workflow node retries are controlled by the node `RetryPolicy` and Runtime.
 
 ### Waiting and reply
 
