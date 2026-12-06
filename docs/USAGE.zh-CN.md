@@ -721,6 +721,8 @@ let memory = halo::agent::memory::Config::separate(short_store, long_store)
 
 没有 `with_compression` 就不启用自动压缩；压缩是用户触发请求时检查并后台执行，不阻塞当前主流程。压缩阈值使用摘要覆盖范围之后的 Chat Usage 累加；新摘要只保留当前一份，并记录用于展示的 Usage。
 
+后台压缩一旦启动，就使用自己的取消句柄，前台 Agent 的取消只结束当前请求，不会中止已经启动的压缩。压缩组件或前后 Middleware 失败时，原始 Chat 不受影响，已保存的进度会在后续请求继续处理；进程退出时，未保存的临时工作会丢弃，后续请求会从最新 Session 重新检查并恢复可继续的进度。
+
 ### 13.6 Checkpoint、Sandbox、Document、Search 和 Embed
 
 - `Checkpoint` 保存完整 Runtime State；实现 `save/load/delete/validate_state`。

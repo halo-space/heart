@@ -628,6 +628,8 @@ live acceptance.
 
 Compression creates the current Session summary without rewriting original Chats. It reads Chats after the covered range, uses their recorded input/output usage, and records the compression call usage for display. The active request is not replaced in the middle of a run; later requests use the new summary plus uncovered Chats.
 
+Once background compression starts, it uses its own cancellation handle. Cancelling the foreground Agent request ends that request without cancelling compression already in progress. A compressor or compression Middleware failure leaves original Chats unchanged, and saved progress is retried on a later request. If the process exits, unsaved temporary work is discarded, while the next request rechecks the latest Session and resumes any saved progress.
+
 A2A maps remote `context_id` to the application's `session_id`, converts Agent Events to JSON-RPC/SSE, and sends user replies back through `reply`. It is a protocol adapter, not another Runtime.
 
 ---
