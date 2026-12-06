@@ -206,10 +206,10 @@ where
         let model = self
             .model
             .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "chat agent requires a model"))?;
-        if self.max_concurrency == 0 {
+        if self.max_concurrency == 0 || self.max_concurrency > tokio::sync::Semaphore::MAX_PERMITS {
             return Err(Error::new(
                 "INVALID_ARGUMENTS",
-                "agent limits must be positive",
+                "agent max_concurrency must be positive and within the supported permit limit",
             ));
         }
         if self.max_iters == 0 {

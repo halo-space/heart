@@ -177,6 +177,30 @@ fn chat_rejects_zero_max_iters() {
 }
 
 #[test]
+fn chat_rejects_max_concurrency_above_semaphore_limit() {
+    let provider = halo::agent::core::provider::vllm::Vllm::builder()
+        .api_key("compile-only")
+        .build()
+        .expect("construct provider without sending a request");
+    let chat = provider
+        .chat(halo::agent::model::chat::Config::new("compile-only"))
+        .expect("construct real Provider Chat");
+    let result = builder()
+        .model(chat)
+        .with_max_concurrency(usize::MAX)
+        .build();
+    let error = match result {
+        Ok(_) => panic!("an oversized semaphore must be rejected"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(
+        error.message,
+        "agent max_concurrency must be positive and within the supported permit limit"
+    );
+}
+
+#[test]
 fn public_chat_builder_keeps_system_prompt_before_user_payload() {
     let messages = initial_messages(Input::default(), Some("你是助手"), Vec::new());
     assert_eq!(messages.as_slice()[0].role, Role::System);

@@ -266,10 +266,10 @@ where
                 "react max_iters must be positive",
             ));
         }
-        if self.max_concurrency == 0 {
+        if self.max_concurrency == 0 || self.max_concurrency > tokio::sync::Semaphore::MAX_PERMITS {
             return Err(Error::new(
                 "INVALID_ARGUMENTS",
-                "react max_concurrency must be positive",
+                "agent max_concurrency must be positive and within the supported permit limit",
             ));
         }
         self.memory.validate()?;

@@ -199,6 +199,23 @@ fn id_function_is_optional_and_is_not_called_by_build() {
 }
 
 #[test]
+fn react_rejects_max_concurrency_above_semaphore_limit() {
+    let result = halo::agent::react()
+        .model(uncalled_provider_chat())
+        .with_max_concurrency(usize::MAX)
+        .build();
+    let error = match result {
+        Ok(_) => panic!("an oversized semaphore must be rejected"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(
+        error.message,
+        "agent max_concurrency must be positive and within the supported permit limit"
+    );
+}
+
+#[test]
 fn id_function_survives_model_rebinding_without_memory() {
     let configured = halo::agent::react()
         .model(uncalled_provider_chat())
