@@ -317,7 +317,7 @@ impl<M> crate::components::agent::Agent for Agent<M>
 where
     M: Chat + 'static,
 {
-    type Stream = Events<M::Stream>;
+    type Stream = crate::runtime::agent::Run<Events<M::Stream>>;
 
     async fn reply(
         &self,
@@ -355,6 +355,26 @@ where
             self.replies.ensure_idle(&input.metadata)?;
         }
         let id_fn = crate::runtime::agent::scope::id_fn().or_else(|| self.id_fn.clone());
+        let live_state = Arc::new(Mutex::new(None));
+        *live_state
+            .lock()
+            .map_err(|_| Error::new("CONFLICT", "Agent State lock poisoned"))? = Some(
+            serde_json::to_value(crate::runtime::agent::State {
+                chat_id: Some(chat_id),
+                r#type: "chat".into(),
+                stream,
+                ..Default::default()
+            })
+            .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?,
+        );
+        let scope_id_fn = id_fn.clone();
+        let run_scope = |interaction| {
+            crate::runtime::agent::scope::Scope::new(None)
+                .with_id_fn(scope_id_fn.clone())
+                .with_feedback(crate::runtime::agent::scope::feedback())
+                .with_interaction(interaction)
+                .with_state(Arc::clone(&live_state))
+        };
         let checkpoint = self.checkpoint.clone().filter(|_| !embedded);
         let memory = if embedded {
             Memory::default()
@@ -377,6 +397,9 @@ where
         let mut waiting_state = None;
         let mut embedded_waits = Vec::new();
         if let Some(snapshot) = embedded_snapshot {
+            if let Ok(mut state) = live_state.lock() {
+                *state = Some(snapshot.clone());
+            }
             if !checkpoint_identity_matches(&snapshot, &input.metadata) {
                 return Err(Error::new(
                     "CONFLICT",
@@ -401,7 +424,11 @@ where
                 events.metadata = input.metadata.clone();
                 events.closing = true;
                 events.pending = Some(Box::pin(async move { result }));
-                return Ok(events);
+                return Ok(crate::runtime::agent::Run::new(
+                    events,
+                    Arc::clone(&live_state),
+                    run_scope(None),
+                ));
             }
             stream = crate::runtime::agent::checkpoint::stream_mode(&snapshot)?;
             restored_messages = Some(checkpoint_messages(&snapshot)?);
@@ -424,6 +451,9 @@ where
                 .load(session_id, chat_id, cancellation.clone())
                 .await?
         {
+            if let Ok(mut state) = live_state.lock() {
+                *state = Some(snapshot.clone());
+            }
             if !checkpoint_identity_matches(&snapshot, &input.metadata) {
                 return Err(Error::new(
                     "CONFLICT",
@@ -451,7 +481,11 @@ where
                 events.closing = true;
                 events.metadata = input.metadata.clone();
                 events.pending = Some(Box::pin(async move { result }));
-                return Ok(events);
+                return Ok(crate::runtime::agent::Run::new(
+                    events,
+                    Arc::clone(&live_state),
+                    run_scope(None),
+                ));
             }
             stream = crate::runtime::agent::checkpoint::stream_mode(&snapshot)?;
             restored_messages = Some(checkpoint_messages(&snapshot)?);
@@ -779,7 +813,11 @@ where
                 if let Some(usage) = restored_usage {
                     events.run.settle(Some(usage));
                 }
-                Ok(events)
+                Ok(crate::runtime::agent::Run::new(
+                    events,
+                    Arc::clone(&live_state),
+                    run_scope(interaction),
+                ))
             }
             Err(error) => {
                 if restore_validation_error {
@@ -808,13 +846,21 @@ where
                     // replayed by the frozen terminal checkpoint contract.
                     let result = events.cancelled();
                     events.close(Ok(result));
-                    Ok(events)
+                    Ok(crate::runtime::agent::Run::new(
+                        events,
+                        Arc::clone(&live_state),
+                        run_scope(interaction),
+                    ))
                 } else if error.code == crate::ErrorCode::Waiting {
                     // Waiting is a saved, nonterminal run. Closing through the
                     // existing stream keeps Memory and embedded Workflow
                     // scenes consistent with waiting during Provider polling.
                     events.close(Err(error));
-                    Ok(events)
+                    Ok(crate::runtime::agent::Run::new(
+                        events,
+                        Arc::clone(&live_state),
+                        run_scope(interaction),
+                    ))
                 } else {
                     // Preserve preparation-error return behavior, but save
                     // the same scene and terminal Chat.state as an in-stream error.

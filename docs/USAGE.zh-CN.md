@@ -105,7 +105,7 @@ async fn main() -> Result<(), Error> {
 }
 ```
 
-`run(session_id, chat_id, input, stream, cancellation)` 固定返回共享事件流；`stream = true` 让调用方看到 `Delta` 和 `Complete`，`stream = false` 只交付每次完整的 `Complete`。Agent 不是守护进程：一次 `run` 有明确开始和结束，等待人工反馈时通过 `reply` 恢复。
+`run(session_id, chat_id, input, stream, cancellation)` 返回本次运行的拥有式句柄。句柄本身实现统一事件流，并通过 `run.state()` 提供当前运行中的只读 State；`stream = true` 让调用方看到 `Delta` 和 `Complete`，`stream = false` 只交付每次完整的 `Complete`。Agent 不是守护进程：一次 `run` 有明确开始和结束，等待人工反馈时通过 `reply` 恢复。
 
 Workflow 的最小示例见 [第 06–08 章](#06-08-workflow图和执行关系) 和 [`workflow_events.rs`](../examples/workflow_events.rs)。
 
@@ -461,6 +461,7 @@ while let Some(event) = events.next().await {
 
 `Workflow.run` 返回的是拥有式事件流，不借用可复用配置，因此可以直接交给独立的 Tokio 任务消费。事件流拥有本次 Run 的执行现场。
 同一个配置可以启动另一个 Chat，后者不会复用前一个 Chat 的 State。
+返回句柄同时提供 `run.state()`。它读取当前运行中的只读 Workflow State，与实时事件流相互独立；需要读取进程重启后的持久化状态时使用配置的 `Checkpoint::load`，不通过 Runtime 的快照诊断方法替代。
 
 Workflow 和 Agent 的公共运行入口都接收同一个 `Input` 类型。Workflow 只在内部做一次初始投影：非 JSON 的文本和媒体 payload 追加到初始 `Messages` 中当前 `Message` 的 `parts`，`type = "json"` 且 `data` 为对象的 payload 合并到这条 `Message.values`。节点可以通过 `attrs.input` 读取结构化业务字段，节点返回值也继续写入各自输出消息的 `values`。不会新增 Workflow 专用输入类型，也不会把 `metadata` 自动变成节点字段。
 

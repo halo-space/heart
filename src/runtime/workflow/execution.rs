@@ -28,6 +28,8 @@ pub(crate) use types::{Invocation, Outcome, Target};
 pub(super) struct Engine {
     pub(super) workflow: Compile,
     pub(super) state: State,
+    /// Shared read-only publication for the owning Workflow Run.
+    pub(super) state_observer: Option<Arc<Mutex<State>>>,
     pub(super) max_concurrency: usize,
     pub(super) checkpoint: Option<CheckpointSave>,
     pub(super) memory: Option<Memory>,
@@ -173,7 +175,16 @@ impl Engine {
         Box::pin(self.publish(event, delta)).await
     }
 
+    pub(super) fn observe_state(&self) {
+        if let Some(observer) = &self.state_observer
+            && let Ok(mut state) = observer.lock()
+        {
+            *state = self.state.clone();
+        }
+    }
+
     async fn publish(&self, event: Option<crate::event::Event>, delta: bool) -> Result<(), Error> {
+        self.observe_state();
         if events::has_parent() {
             let attempt = if delta {
                 node::Attempt {
@@ -215,6 +226,7 @@ impl Engine {
         Ok(Self {
             workflow,
             state,
+            state_observer: None,
             max_concurrency: 100,
             checkpoint: None,
             memory: None,
@@ -250,6 +262,7 @@ impl Engine {
         let mut runtime = Self {
             workflow,
             state,
+            state_observer: None,
             max_concurrency: 100,
             checkpoint: None,
             memory: None,
@@ -544,6 +557,7 @@ impl Engine {
             }
             self.state.recompute_usage();
         }
+        self.observe_state();
         if let Some(checkpoint) = self.checkpoint.clone() {
             let state = self.snapshot()?;
             checkpoint(

@@ -987,7 +987,10 @@ fn compiled_workflow_run_returns_owned_handle() {
             .run(2000, 2001, Input::default(), true, Cancellation::new())
             .await
             .unwrap();
+        assert_eq!(run.state().unwrap().chat_id, 2001);
+        assert_eq!(run.state().unwrap().status, graph::Status::Running);
         let events = run.by_ref().collect::<Vec<_>>().await;
         assert!(events.iter().all(Result::is_ok));
+        assert_eq!(run.state().unwrap().status, graph::Status::Succeeded);
     });
 }

@@ -12,6 +12,7 @@ pub(crate) struct Scope {
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
     interaction: Option<crate::runtime::reply::Handle>,
     feedback: bool,
+    state: Option<Arc<Mutex<Option<Value>>>>,
 }
 
 impl Scope {
@@ -22,6 +23,7 @@ impl Scope {
             id_fn: id_fn(),
             interaction: None,
             feedback: false,
+            state: None,
         }
     }
 
@@ -44,13 +46,24 @@ impl Scope {
         self
     }
 
+    pub(crate) fn with_state(mut self, state: Arc<Mutex<Option<Value>>>) -> Self {
+        self.state = Some(state);
+        self
+    }
+
     pub(crate) fn take_load(&self) -> Option<Value> {
         self.load.lock().ok()?.take()
     }
 
     pub(crate) fn capture(&self, state: Value) {
         if let Ok(mut latest) = self.latest.lock() {
-            *latest = Some(Arc::new(state));
+            let state = Arc::new(state);
+            if let Some(output) = &self.state
+                && let Ok(mut output) = output.lock()
+            {
+                *output = Some((*state).clone());
+            }
+            *latest = Some(state);
         }
     }
 

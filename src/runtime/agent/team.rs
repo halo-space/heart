@@ -153,7 +153,9 @@ impl<M> crate::components::agent::Agent for Agent<M>
 where
     M: Chat + 'static,
 {
-    type Stream = Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>;
+    type Stream = crate::runtime::agent::Run<
+        Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>,
+    >;
 
     async fn run(
         &self,

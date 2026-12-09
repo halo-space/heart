@@ -10,7 +10,7 @@ pub use crate::components::goal;
 pub use crate::components::message::{Message, Messages};
 pub use crate::runtime::agent::subagent::SubAgent;
 pub use crate::runtime::agent::team;
-pub use crate::runtime::agent::{chat, react};
+pub use crate::runtime::agent::{Run, chat, react};
 pub use crate::runtime::trace;
 
 /// Protocol adapters used by the outer HTTP or transport layer.

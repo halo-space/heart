@@ -51,6 +51,7 @@ pub struct Run {
     workflow: Arc<Runtime>,
     session_id: i64,
     chat_id: i64,
+    state: Arc<Mutex<State>>,
 }
 
 impl Unpin for Run {}
@@ -64,6 +65,14 @@ impl Stream for Run {
 }
 
 impl Run {
+    /// Read the latest in-memory state for this running Workflow.
+    pub fn state(&self) -> Result<State, Error> {
+        self.state
+            .lock()
+            .map(|state| state.clone())
+            .map_err(|_| Error::new("CONFLICT", "Workflow State lock poisoned"))
+    }
+
     /// Submit feedback to this run's waiting step.
     pub async fn reply(
         &self,
@@ -126,15 +135,16 @@ impl Workflow {
         stream: bool,
         cancellation: crate::Cancellation,
     ) -> Result<Run, Error> {
-        let events = self
+        let (events, state) = self
             .runtime
-            .run(session_id, chat_id, input, stream, cancellation)
+            .run_with_state(session_id, chat_id, input, stream, cancellation)
             .await?;
         Ok(Run {
             stream: events,
             workflow: Arc::clone(&self.runtime),
             session_id,
             chat_id,
+            state,
         })
     }
 }
@@ -253,6 +263,9 @@ impl Drop for ExecutionOwner {
             // checkpoint or reply can continue from the same State without
             // re-running completed work.
             engine.state.status = Status::Paused;
+        }
+        if let Some(engine) = self.engine.as_ref() {
+            engine.observe_state();
         }
         let mut contexts = self.home.lock().expect("Workflow execution lock poisoned");
         contexts.insert(
@@ -435,6 +448,7 @@ impl Runtime {
     /// Borrow the most recently selected run State after its stream is dropped
     /// or finished. This diagnostic accessor is not the Agent state contract
     /// and must not be used to select another chat's execution.
+    #[doc(hidden)]
     pub fn state(&mut self) -> &State {
         &self.engine_mut().state
     }
@@ -469,6 +483,7 @@ impl Runtime {
     pub(crate) fn advance_step(&mut self) -> bool {
         self.engine_mut().advance_step()
     }
+    #[doc(hidden)]
     pub fn snapshot(&self) -> Result<Value, Error> {
         let key = self
             .last
@@ -484,23 +499,6 @@ impl Runtime {
         let slot = guard
             .get(&key)
             .ok_or_else(|| Error::new("CONFLICT", "Workflow has not been run yet"))?;
-        slot.engine
-            .as_ref()
-            .ok_or_else(|| Error::new("CONFLICT", "Workflow State is owned by its active stream"))?
-            .snapshot()
-    }
-    /// Read one completed or paused chat scene by its full runtime identity.
-    ///
-    /// This diagnostic accessor does not load a second scene and cannot select
-    /// a chat from another session by `chat_id` alone.
-    pub fn snapshot_for(&self, session_id: i64, chat_id: i64) -> Result<Value, Error> {
-        let guard = self
-            .contexts
-            .try_lock()
-            .map_err(|_| Error::new("CONFLICT", "Workflow State is owned by its active stream"))?;
-        let slot = guard
-            .get(&(session_id, chat_id))
-            .ok_or_else(|| Error::new("NOT_FOUND", "Workflow chat state not found"))?;
         slot.engine
             .as_ref()
             .ok_or_else(|| Error::new("CONFLICT", "Workflow State is owned by its active stream"))?
@@ -673,6 +671,7 @@ impl Runtime {
     /// Create a fresh [`crate::Cancellation`] for each independent run. Clones
     /// may be shared with work spawned by this run, but should not be reused
     /// across independent Agent, Workflow, or Harness executions.
+    #[doc(hidden)]
     pub async fn run(
         &self,
         session_id: i64,
@@ -688,6 +687,32 @@ impl Runtime {
                     + 'static,
             >,
         >,
+        Error,
+    > {
+        Ok(self
+            .run_with_state(session_id, chat_id, input, stream, cancellation)
+            .await?
+            .0)
+    }
+
+    async fn run_with_state(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        input: Input,
+        stream: bool,
+        cancellation: crate::Cancellation,
+    ) -> Result<
+        (
+            Pin<
+                Box<
+                    dyn futures_core::Stream<Item = Result<crate::event::Event, Error>>
+                        + Send
+                        + 'static,
+                >,
+            >,
+            Arc<Mutex<State>>,
+        ),
         Error,
     > {
         let next_exec_id = self.next_exec_id.clone().ok_or_else(|| {
@@ -725,6 +750,7 @@ impl Runtime {
                 });
             }
             engine.validate_run_input(&initial_messages)?;
+            engine.state_observer = Some(Arc::new(Mutex::new(engine.state.clone())));
             slot.active = true;
             ExecutionOwner {
                 engine: slot.engine.take(),
@@ -742,6 +768,10 @@ impl Runtime {
         if engine.accepts_saved_replies {
             interaction.load_order(wait::ids(&engine.state)?);
         }
+        let state = engine
+            .state_observer
+            .clone()
+            .expect("Workflow Run state observer");
         let owner = interaction.owner();
         let limit = engine.max_concurrency;
         let output = events::stream(events::Output::default(), chat_id, async move {
@@ -756,14 +786,17 @@ impl Runtime {
             .await
         });
         if stream {
-            Ok(Box::pin(output))
+            Ok((Box::pin(output), state))
         } else {
-            Ok(Box::pin(output.filter_map(|event| async move {
-                match event {
-                    Ok(crate::event::Event::Delta { .. }) => None,
-                    other => Some(other),
-                }
-            })))
+            Ok((
+                Box::pin(output.filter_map(|event| async move {
+                    match event {
+                        Ok(crate::event::Event::Delta { .. }) => None,
+                        other => Some(other),
+                    }
+                })),
+                state,
+            ))
         }
     }
 }

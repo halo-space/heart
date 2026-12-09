@@ -24,7 +24,7 @@ where
                 continue;
             }
             if let Poll::Ready(Some(Ok(event))) = &mut result {
-                if matches!(event, Event::Complete { .. }) && !this.closing {
+                if !this.closing {
                     this.capture_live();
                 }
                 crate::runtime::observation::associate(

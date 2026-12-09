@@ -377,35 +377,37 @@ fn invalid_concurrency_limits_return_errors_instead_of_panicking() {
 
 #[tokio::test]
 async fn local_runtime_keeps_chat_states_separate() {
-    let runtime =
-        Runtime::with_compile(compiled(Arc::new(Probe::default()), 2, 0)).with_id_fn(ids());
-    let events = runtime
+    let workflow = halo::agent::workflow::with_compile(compiled(Arc::new(Probe::default()), 2, 0))
+        .with_id_fn(ids());
+    let mut first = workflow
         .run(1001, 1001, Input::default(), true, Cancellation::new())
         .await
         .unwrap();
-    let output = events.collect::<Vec<_>>().await;
+    let output = first.by_ref().collect::<Vec<_>>().await;
     assert!(output.iter().all(Result::is_ok), "{output:?}");
-    let second = runtime
+    let mut second = workflow
         .run(2002, 2002, Input::default(), true, Cancellation::new())
         .await
         .unwrap();
-    let output = second.collect::<Vec<_>>().await;
+    let output = second.by_ref().collect::<Vec<_>>().await;
     assert!(output.iter().all(Result::is_ok), "{output:?}");
-    assert_eq!(runtime.snapshot_for(1001, 1001).unwrap()["chat_id"], 1001);
-    assert_eq!(runtime.snapshot_for(2002, 2002).unwrap()["chat_id"], 2002);
+    assert_eq!(first.state().unwrap().chat_id, 1001);
+    assert_eq!(second.state().unwrap().chat_id, 2002);
 }
 
 #[tokio::test]
 async fn one_compile_runtime_keeps_concurrent_chat_states_separate() {
-    let runtime =
-        Runtime::with_compile(compiled(Arc::new(Probe::default()), 2, 0)).with_id_fn(ids());
-    let first = runtime.run(3001, 3001, Input::default(), true, Cancellation::new());
-    let second = runtime.run(3001, 3002, Input::default(), true, Cancellation::new());
+    let workflow = halo::agent::workflow::with_compile(compiled(Arc::new(Probe::default()), 2, 0))
+        .with_id_fn(ids());
+    let first = workflow.run(3001, 3001, Input::default(), true, Cancellation::new());
+    let second = workflow.run(3001, 3002, Input::default(), true, Cancellation::new());
     let (first, second) = tokio::join!(first, second);
-    let first = first.unwrap().collect::<Vec<_>>().await;
-    let second = second.unwrap().collect::<Vec<_>>().await;
-    assert!(first.iter().all(Result::is_ok), "{first:?}");
-    assert!(second.iter().all(Result::is_ok), "{second:?}");
-    assert_eq!(runtime.snapshot_for(3001, 3001).unwrap()["chat_id"], 3001);
-    assert_eq!(runtime.snapshot_for(3001, 3002).unwrap()["chat_id"], 3002);
+    let mut first = first.unwrap();
+    let mut second = second.unwrap();
+    let first_events = first.by_ref().collect::<Vec<_>>().await;
+    let second_events = second.by_ref().collect::<Vec<_>>().await;
+    assert!(first_events.iter().all(Result::is_ok), "{first_events:?}");
+    assert!(second_events.iter().all(Result::is_ok), "{second_events:?}");
+    assert_eq!(first.state().unwrap().chat_id, 3001);
+    assert_eq!(second.state().unwrap().chat_id, 3002);
 }

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 use std::task::Poll;
@@ -345,7 +345,9 @@ impl<M> crate::components::agent::Agent for Agent<M>
 where
     M: Chat + 'static,
 {
-    type Stream = Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>;
+    type Stream = crate::runtime::agent::Run<
+        Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>,
+    >;
 
     async fn reply(
         &self,
@@ -385,7 +387,12 @@ where
         mut stream: bool,
         cancellation: Cancellation,
         selected_subagents: Option<&[String]>,
-    ) -> Result<Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>, Error> {
+    ) -> Result<
+        crate::runtime::agent::Run<
+            Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>,
+        >,
+        Error,
+    > {
         let input = crate::runtime::agent::identity::input(input, session_id, chat_id);
         if cancellation.is_cancelled() {
             return Err(Error::new("CANCELLED", "react agent run cancelled"));
@@ -396,6 +403,25 @@ where
         if !embedded {
             self.replies.ensure_idle(&input.metadata)?;
         }
+        let live_state = Arc::new(Mutex::new(None));
+        *live_state
+            .lock()
+            .map_err(|_| Error::new("CONFLICT", "Agent State lock poisoned"))? = Some(
+            serde_json::to_value(crate::runtime::agent::State {
+                chat_id: Some(chat_id),
+                r#type: "react".into(),
+                stream,
+                ..Default::default()
+            })
+            .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?,
+        );
+        let run_scope = |interaction| {
+            crate::runtime::agent::scope::Scope::new(None)
+                .with_id_fn(crate::runtime::agent::scope::id_fn().or_else(|| self.id_fn.clone()))
+                .with_feedback(crate::runtime::agent::scope::feedback())
+                .with_interaction(interaction)
+                .with_state(Arc::clone(&live_state))
+        };
         let checkpoint = self.checkpoint.clone().filter(|_| !embedded);
         let memory = if embedded {
             Memory::default()
@@ -421,6 +447,9 @@ where
         let external_wait = restored.as_ref().is_some_and(is_external_wait_snapshot);
         let mut waiting_state = None;
         if let Some(snapshot) = &restored {
+            if let Ok(mut state) = live_state.lock() {
+                *state = Some(snapshot.clone());
+            }
             if !checkpoint_identity_matches(snapshot, &input.metadata) {
                 return Err(Error::new(
                     "CONFLICT",
@@ -459,7 +488,11 @@ where
                         None,
                     );
                 }
-                return Ok(Box::pin(futures_util::stream::iter([result])));
+                return Ok(crate::runtime::agent::Run::new(
+                    Box::pin(futures_util::stream::iter([result])),
+                    Arc::clone(&live_state),
+                    run_scope(None),
+                ));
             }
             stream = crate::runtime::agent::checkpoint::stream_mode(snapshot)?;
             crate::runtime::agent::model_steps::validate_scene(snapshot, self.hooks.len())?;
@@ -566,7 +599,7 @@ where
             _interaction_owner: interaction
                 .as_ref()
                 .map(crate::runtime::reply::Handle::owner),
-            interaction,
+            interaction: interaction.clone(),
             waits: Vec::new(),
             stream,
             model: std::sync::Arc::clone(&self.model),
@@ -708,18 +741,22 @@ where
         }
         let chat_id = state.query.metadata.get("chat_id").and_then(Value::as_i64);
         let trace = state.trace.clone();
-        Ok(Box::pin(
-            unfold(state, next_react_event::<M>)
-                .filter(move |result| {
-                    std::future::ready(stream || !matches!(result, Ok(Event::Delta { .. })))
-                })
-                .map(move |mut result| {
-                    if let Ok(event) = &mut result {
-                        crate::runtime::observation::associate(event, chat_id, None);
-                    }
-                    crate::runtime::observation::observe_trace(&trace, &result);
-                    result
-                }),
+        Ok(crate::runtime::agent::Run::new(
+            Box::pin(
+                unfold(state, next_react_event::<M>)
+                    .filter(move |result| {
+                        std::future::ready(stream || !matches!(result, Ok(Event::Delta { .. })))
+                    })
+                    .map(move |mut result| {
+                        if let Ok(event) = &mut result {
+                            crate::runtime::observation::associate(event, chat_id, None);
+                        }
+                        crate::runtime::observation::observe_trace(&trace, &result);
+                        result
+                    }),
+            ),
+            Arc::clone(&live_state),
+            run_scope(interaction),
         ))
     }
 }

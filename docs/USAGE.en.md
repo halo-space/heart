@@ -294,7 +294,7 @@ while let Some(event) = futures_util::StreamExt::next(&mut events).await {
 }
 ```
 
-`Workflow.run` returns an owned Event Stream that does not borrow the reusable configuration, so the stream can be moved directly into an independent Tokio task. The stream owns that run's execution scene. Starting another chat with the same configuration never reuses the first chat's State.
+`Workflow.run` returns an owned run handle that implements the Event Stream and exposes `run.state()` as a read-only copy of the current in-memory Workflow State. The stream does not borrow the reusable configuration, so it can be moved directly into an independent Tokio task. The stream and State are separate observation paths. Starting another chat with the same configuration never reuses the first chat's State. Use the configured `Checkpoint::load` for persisted recovery data after a process restart.
 
 Workflow and Agent use the same public `Input` type. Workflow performs one internal initial projection: text and media payloads are appended to the `parts` of the current `Message` inside the initial `Messages`, while a `json` payload whose `data` is an object is merged into that `Message.values`. Ordinary Nodes read those fields through `attrs.input`, and Node results continue to live in each output message's `values`. No Workflow-specific input type is added, and `metadata` is not copied into Node business fields.
 
