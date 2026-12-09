@@ -98,8 +98,7 @@ fn completed_facts_stay_in_the_owner_and_only_unfinished_methods_repeat() {
                 )
                 .await
                 .unwrap_err()
-                .code,
-                "WAITING"
+                .code.as_str(), "WAITING"
             );
             let saved = owner.borrow().clone();
             assert_eq!(saved.phase, phase);
@@ -277,7 +276,7 @@ fn invalid_phase_facts_do_not_invoke_any_method_or_submit() {
                 &Cancellation::new(),
             )
             .await;
-            assert_eq!(result.unwrap_err().code, "INVALID_STATE");
+            assert_eq!(result.unwrap_err().code.as_str(), "INVALID_STATE");
         }
     });
 }
@@ -338,7 +337,7 @@ fn cancellation_wakes_a_noncooperative_hook_without_submitting_its_mutations() {
             &c,
         )
         .await;
-        assert_eq!(result.unwrap_err().code, "CANCELLED");
+        assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
     });
 }
 

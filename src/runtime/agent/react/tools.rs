@@ -4,7 +4,7 @@ pub(super) use crate::runtime::agent::step::{
 };
 use crate::runtime::agent::step::{current, new_step};
 
-pub(super) fn restore<M: Chat>(state: &mut ReActState<M>) -> Result<(), Error> {
+pub(super) fn load<M: Chat>(state: &mut ReActState<M>) -> Result<(), Error> {
     for step in &state.steps {
         if step.kind == "tool"
             && matches!(step.stage.as_deref(), Some("call" | "after" | "eval"))

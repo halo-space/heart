@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use halo::agent::core::provider::deepseek::DeepSeek;
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Messages, Role};
-use halo::agent::model::{chat, chat::ToolChoice, content::part::Part};
+use halo::agent::model::{chat, chat::ToolChoice, parts::Part};
 use halo::agent::{Error, tool::ToolDefinition};
 use serde_json::{Map, Value, json};
 
@@ -29,7 +29,7 @@ fn text_part(value: impl Into<String>) -> Part {
 
 fn text_message(role: Role, value: impl Into<String>) -> Message {
     let mut message = Message::new(role);
-    message.content.push(text_part(value));
+    message.parts.push(text_part(value));
     message
 }
 
@@ -73,7 +73,7 @@ fn tool_result(call_id: &str, name: &str, timestamp: u64) -> Message {
     let mut message = Message::new(Role::Tool);
     message.metadata.insert("call_id".into(), json!(call_id));
     message.metadata.insert("name".into(), json!(name));
-    message.content.push(text_part(
+    message.parts.push(text_part(
         serde_json::to_string(&json!({"unix_seconds": timestamp})).unwrap(),
     ));
     message
@@ -122,7 +122,7 @@ async fn deepseek_chat_continues_after_real_tool_call() {
     .unwrap();
 
     let call = first
-        .content
+        .parts
         .iter()
         .find(|part| part.r#type == "tool_call")
         .expect("DeepSeek must return a tool call");
@@ -159,7 +159,7 @@ async fn deepseek_chat_continues_after_real_tool_call() {
     .await
     .unwrap();
     assert!(
-        second.content.iter().any(|part| {
+        second.parts.iter().any(|part| {
             part.r#type == "text"
                 && part
                     .data
@@ -215,7 +215,7 @@ async fn deepseek_stream_continues_after_real_tool_call() {
     assert!(first_delta, "streaming tool call must emit Delta");
 
     let call = first
-        .content
+        .parts
         .iter()
         .find(|part| part.r#type == "tool_call")
         .expect("DeepSeek must return a streamed tool call");
@@ -253,7 +253,7 @@ async fn deepseek_stream_continues_after_real_tool_call() {
     .unwrap();
     assert!(second_delta, "streaming final answer must emit Delta");
     assert!(
-        second.content.iter().any(|part| {
+        second.parts.iter().any(|part| {
             part.r#type == "text"
                 && part
                     .data

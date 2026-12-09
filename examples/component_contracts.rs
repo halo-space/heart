@@ -6,7 +6,7 @@ use halo::agent::{
     function::Function,
     knowledge::keyword,
     message::Role,
-    model::{content::part::Part, embed, multimodal, tts},
+    model::{embed, multimodal, parts::Part, tts},
     prompt::{Template, Variables},
     sandbox::{Request as SandboxRequest, Sandbox},
 };
@@ -24,7 +24,7 @@ async fn main() -> Result<(), Error> {
 
     // Prompt formats Message values and expands a named Messages history.
     let mut question = Message::new(Role::User);
-    question.content.push(Part {
+    question.parts.push(Part {
         r#type: "text".into(),
         data: Map::from_iter([(String::from("value"), json!("问题：{question}"))]),
         mime_type: None,
@@ -51,7 +51,7 @@ async fn main() -> Result<(), Error> {
     // sharing the same Event type. Validation is local and does not invent a
     // provider response or require a network call.
     let mut spoken = Message::new(Role::User);
-    spoken.content.push(Part {
+    spoken.parts.push(Part {
         r#type: "text".into(),
         data: Map::from_iter([(String::from("value"), json!("请朗读这段文字"))]),
         mime_type: None,
@@ -67,12 +67,12 @@ async fn main() -> Result<(), Error> {
     .validate()?;
 
     let mut vision = Message::new(Role::User);
-    vision.content.push(Part {
+    vision.parts.push(Part {
         r#type: "text".into(),
         data: Map::from_iter([(String::from("value"), json!("描述这张图片"))]),
         mime_type: None,
     });
-    vision.content.push(Part {
+    vision.parts.push(Part {
         r#type: "image".into(),
         data: Map::from_iter([(
             String::from("source"),
@@ -105,7 +105,7 @@ async fn main() -> Result<(), Error> {
 
     // Event is the observation contract shared by Model, Agent and Workflow.
     let mut complete = Message::new(Role::Assistant);
-    complete.content.push(Part {
+    complete.parts.push(Part {
         r#type: "text".into(),
         data: Map::from_iter([(String::from("value"), json!("组件示例完成"))]),
         mime_type: None,

@@ -173,7 +173,7 @@ pub(crate) async fn check_tool<K, KF>(
     metadata: serde_json::Map<String, serde_json::Value>,
     call: &crate::tool::Call,
     cancellation: &Cancellation,
-    interaction: Option<&crate::runtime::agent::reply::Handle>,
+    interaction: Option<&crate::runtime::reply::Handle>,
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
     approval: Option<&crate::tool::Call>,
     saved: Option<crate::runtime::agent::permission::State>,

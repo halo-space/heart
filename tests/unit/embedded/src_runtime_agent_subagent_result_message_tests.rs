@@ -11,8 +11,8 @@ fn child_private_think_is_not_forwarded_as_a_function_result() {
     }))
     .unwrap();
     let mut message = Message::new(Role::Assistant);
-    message.content.extend([
-        crate::model::content::part::Part {
+    message.parts.extend([
+        crate::model::parts::Part {
             r#type: "think".into(),
             data: json!({"value":"private reasoning"})
                 .as_object()
@@ -20,7 +20,7 @@ fn child_private_think_is_not_forwarded_as_a_function_result() {
                 .clone(),
             mime_type: None,
         },
-        crate::model::content::part::Part {
+        crate::model::parts::Part {
             r#type: "text".into(),
             data: json!({"value":"child result"}).as_object().unwrap().clone(),
             mime_type: None,
@@ -30,8 +30,8 @@ fn child_private_think_is_not_forwarded_as_a_function_result() {
     let result = result_message(message, &call);
 
     assert_eq!(result.role, Role::Function);
-    assert_eq!(result.content.len(), 1);
-    assert_eq!(result.content[0].r#type, "text");
-    assert_eq!(result.content[0].data["value"], "child result");
+    assert_eq!(result.parts.len(), 1);
+    assert_eq!(result.parts[0].r#type, "text");
+    assert_eq!(result.parts[0].data["value"], "child result");
     assert_eq!(result.metadata["call_id"], "call_child");
 }

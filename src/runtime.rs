@@ -3,6 +3,8 @@ pub(crate) mod lifecycle;
 pub(crate) mod memory;
 pub(crate) mod middlewares;
 pub(crate) mod observation;
+pub(crate) mod reply;
 pub mod trace;
 pub(crate) mod usage;
+pub(crate) mod wait;
 pub mod workflow;

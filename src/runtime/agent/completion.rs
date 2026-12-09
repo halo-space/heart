@@ -110,10 +110,7 @@ pub(super) async fn agent(
 }
 
 pub(super) fn has_calls(message: &Message) -> bool {
-    message
-        .content
-        .iter()
-        .any(|part| part.r#type == "tool_call")
+    message.parts.iter().any(|part| part.r#type == "tool_call")
 }
 
 /// Cancellation observes the same acknowledged result as restoration, not an

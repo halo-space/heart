@@ -11,6 +11,7 @@ pub mod status;
 use status::Status;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[doc(hidden)]
 pub struct Attempt {
     pub idx: usize,
     pub status: Status,
@@ -35,9 +36,10 @@ pub struct Attempt {
     pub error: Option<Error>,
 }
 
-/// One question owned by an actual Agent Step, keyed by its i64 reply_id.
+/// One question owned by an actual Agent Step, keyed by its internal ID.
 /// Resolving this wait does not mark the Step or its node successful.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[doc(hidden)]
 pub struct Wait {
     /// Purpose of the feedback, such as approval, user input or external data.
     pub kind: String,
@@ -132,9 +134,9 @@ impl Wait {
     }
 
     /// Compare only the submitted feedback payload. Transport metadata such
-    /// as `reply_id` does not make a repeated message a new contribution.
+    /// as a question ID does not make a repeated message a new contribution.
     fn feedback_match(left: &Message, right: &Message) -> bool {
-        left.role == right.role && left.content == right.content && left.values == right.values
+        left.role == right.role && left.parts == right.parts && left.values == right.values
     }
 }
 
@@ -145,6 +147,7 @@ impl Wait {
 /// execution steps; an empty list is valid for a node that has no internal
 /// sub-steps.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[doc(hidden)]
 pub struct Step {
     pub id: String,
     pub kind: String,
@@ -187,6 +190,7 @@ pub struct Step {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[doc(hidden)]
 pub struct StepAttempt {
     pub status: Status,
     pub created_time: Option<i64>,
@@ -201,6 +205,7 @@ pub struct StepAttempt {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[doc(hidden)]
 pub struct Execution {
     pub exec_id: i64,
     pub attempts: Vec<Attempt>,
@@ -211,6 +216,7 @@ pub struct Execution {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[doc(hidden)]
 pub struct State {
     pub status: Status,
     pub messages: Option<Messages>,

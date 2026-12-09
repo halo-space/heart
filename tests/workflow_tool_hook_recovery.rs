@@ -1,16 +1,16 @@
-//! ToolNode recovery uses native Workflow Attempts, not a public state API.
+//! Node recovery uses native Workflow Attempts, not a public state API.
 use futures_util::StreamExt;
-use halo::agent::{Cancellation, Error, Message, Messages};
+use halo::agent::{Cancellation, Error, Input, Message, Messages, Payload};
 use halo::{
     agent::checkpoint::Checkpoint,
     agent::event::Event,
     agent::message::Role,
-    agent::model::content::part::Part,
+    agent::model::parts::Part,
     agent::tool::{Call, Evaluation, Tool, ToolDefinition},
     agent::workflow::{
         Builder, Compile, RetryPolicy, Runtime,
         graph::{END, START},
-        tool::ToolNode,
+        tool::Node,
     },
 };
 use serde_json::{Value, json};
@@ -21,6 +21,9 @@ use std::{
         atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
     },
 };
+
+#[path = "support/workflow.rs"]
+mod support;
 
 #[derive(Clone, Copy, Debug)]
 enum Phase {
@@ -133,13 +136,43 @@ impl Tool for Lookup {
 fn input(owners: &[&str]) -> Messages {
     let mut message = Message::new(Role::Assistant);
     for (idx, owner) in owners.iter().enumerate() {
-        message.content.push(Part{r#type:"tool_call".into(),data:json!({"call_id":format!("call_{idx}"),"name":"lookup","arguments":{"owner":owner,"n":1}}).as_object().unwrap().clone(),mime_type:None});
+        message.parts.push(Part {
+            r#type: "tool_call".into(),
+            data: json!({
+                "call_id": format!("call_{idx}"),
+                "name": "lookup",
+                "arguments": {"owner": owner, "n": 1},
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+            mime_type: None,
+        });
     }
     Messages::new([message])
 }
+
+fn run_input(owners: &[&str]) -> Input {
+    Input {
+        metadata: Default::default(),
+        payload: owners
+            .iter()
+            .enumerate()
+            .map(|(idx, owner)| Payload {
+                r#type: "tool_call".into(),
+                data: json!({
+                    "call_id": format!("call_{idx}"),
+                    "name": "lookup",
+                    "arguments": {"owner": owner, "n": 1},
+                }),
+                mime_type: None,
+            })
+            .collect(),
+    }
+}
 fn workflow(log: Arc<Log>, parallel: bool, depth: usize, retries: u32) -> Compile {
     let mut builder = Builder::new("native-tool-phases");
-    let node = ToolNode::new(Lookup::new(log));
+    let node = Node::new(Lookup::new(log));
     builder
         .add_node("tools", if parallel { node.parallel() } else { node })
         .unwrap();
@@ -209,7 +242,7 @@ fn execution(snapshot: &Value) -> &Value {
         execution
     }
 }
-async fn run(runtime: &Runtime, input: Messages) -> Vec<Result<Event, Error>> {
+async fn run(runtime: &Runtime, input: Input) -> Vec<Result<Event, Error>> {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         runtime
             .run(1001, 1001, input, true, Cancellation::new())
@@ -229,9 +262,9 @@ async fn before_call_after_waits_resume_only_unfinished_methods() {
                 let log = Arc::new(Log::new(phase));
                 let runtime = Runtime::with_compile(workflow(log.clone(), parallel, depth, 0))
                     .with_id_fn(ids());
-                let events = run(&runtime, input(&["A", "B"])).await;
+                let events = run(&runtime, run_input(&["A", "B"])).await;
                 assert!(
-                    matches!(events.last(),Some(Err(error)) if error.code=="WAITING"),
+                    matches!(events.last(),Some(Err(error)) if error.code.as_str() == "WAITING"),
                     "{phase:?}/{parallel}/{depth}/{events:?}"
                 );
                 let saved = runtime.snapshot().unwrap();
@@ -273,24 +306,28 @@ async fn before_call_after_waits_resume_only_unfinished_methods() {
                 } else {
                     None
                 };
-                let restored = Runtime::from_snapshot(
-                    1001,
+                let restored = support::from_checkpoint(
                     workflow(log.clone(), parallel, depth, 0),
+                    1001,
                     saved.clone(),
                 )
+                .await
                 .unwrap()
                 .with_id_fn(ids());
-                let again = run(&restored, input(&["A", "B"])).await;
-                assert!(matches!(again.last(),Some(Err(error)) if error.code=="WAITING"));
+                let again = run(&restored, run_input(&["A", "B"])).await;
+                assert!(
+                    matches!(again.last(),Some(Err(error)) if error.code.as_str() == "WAITING")
+                );
                 log.gate.store(false, Ordering::SeqCst);
-                let runtime = Runtime::from_snapshot(
-                    1001,
+                let runtime = support::from_checkpoint(
                     workflow(log.clone(), parallel, depth, 0),
+                    1001,
                     restored.snapshot().unwrap(),
                 )
+                .await
                 .unwrap()
                 .with_id_fn(ids());
-                let done = run(&runtime, input(&["A", "B"])).await;
+                let done = run(&runtime, run_input(&["A", "B"])).await;
                 assert!(done.iter().all(Result::is_ok), "{done:?}");
                 let final_scene = runtime.snapshot().unwrap();
                 assert_eq!(final_scene["status"], "succeeded");
@@ -349,7 +386,7 @@ async fn node_retry_keeps_successful_before_and_call_facts() {
             });
             let runtime =
                 Runtime::with_compile(workflow(log.clone(), parallel, 0, 1)).with_id_fn(ids());
-            let events = run(&runtime, input(&["A", "B"])).await;
+            let events = run(&runtime, run_input(&["A", "B"])).await;
             assert!(events.iter().all(Result::is_ok), "{phase:?}/{events:?}");
             assert_eq!(
                 log.counts("A"),
@@ -390,8 +427,8 @@ async fn cancelled_hook_preserves_last_success_without_normal_node_output() {
             ..Log::new(phase)
         });
         let runtime = Runtime::with_compile(workflow(log.clone(), false, 0, 0)).with_id_fn(ids());
-        let events = run(&runtime, input(&["A"])).await;
-        assert!(matches!(events.last(),Some(Err(error)) if error.code=="CANCELLED"));
+        let events = run(&runtime, run_input(&["A"])).await;
+        assert!(matches!(events.last(),Some(Err(error)) if error.code.as_str() == "CANCELLED"));
         let saved = runtime.snapshot().unwrap();
         assert_eq!(saved["status"], "cancelled");
         assert!(execution(&saved)["messages"].as_array().unwrap().is_empty());
@@ -409,7 +446,7 @@ async fn cancelled_hook_preserves_last_success_without_normal_node_output() {
 async fn invalid_native_tool_scene_fails_before_component_work() {
     let log = Arc::new(Log::new(Phase::After));
     let runtime = Runtime::with_compile(workflow(log.clone(), false, 0, 0)).with_id_fn(ids());
-    run(&runtime, input(&["A"])).await;
+    run(&runtime, run_input(&["A"])).await;
     let saved = runtime.snapshot().unwrap();
     let before = log.counts("A");
     for field in [
@@ -441,8 +478,15 @@ async fn invalid_native_tool_scene_fails_before_component_work() {
             }
             _ => native["steps"][0]["attempts"][0]["status"] = json!("failed"),
         }
+        let invalid = support::from_checkpoint(workflow(log.clone(), false, 0, 0), 1001, bad)
+            .await
+            .unwrap()
+            .with_id_fn(ids());
         assert!(
-            Runtime::from_snapshot(1001, workflow(log.clone(), false, 0, 0), bad).is_err(),
+            invalid
+                .run(1001, 1001, Input::default(), true, Cancellation::new())
+                .await
+                .is_err(),
             "{field}"
         );
         assert_eq!(log.counts("A"), before);
@@ -455,15 +499,33 @@ struct Store {
     saves: AtomicUsize,
 }
 impl Checkpoint for Store {
-    async fn save(&self, id: i64, state: Value, cancellation: &Cancellation) -> Result<(), Error> {
+    async fn save(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        state: Value,
+        cancellation: &Cancellation,
+    ) -> Result<(), Error> {
         self.saves.fetch_add(1, Ordering::SeqCst);
-        self.inner.save(id, state, cancellation).await
+        self.inner
+            .save(session_id, chat_id, state, cancellation)
+            .await
     }
-    async fn load(&self, id: i64, cancellation: &Cancellation) -> Result<Value, Error> {
-        self.inner.load(id, cancellation).await
+    async fn load(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        cancellation: &Cancellation,
+    ) -> Result<Value, Error> {
+        self.inner.load(session_id, chat_id, cancellation).await
     }
-    async fn delete(&self, id: i64, cancellation: &Cancellation) -> Result<(), Error> {
-        self.inner.delete(id, cancellation).await
+    async fn delete(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        cancellation: &Cancellation,
+    ) -> Result<(), Error> {
+        self.inner.delete(session_id, chat_id, cancellation).await
     }
 }
 #[tokio::test]
@@ -476,16 +538,15 @@ async fn phase_acknowledgements_do_not_add_checkpoint_writes() {
     let runtime = Runtime::with_compile(workflow(log.clone(), true, 2, 0))
         .with_checkpoint(store.clone())
         .with_id_fn(ids());
-    run(&runtime, input(&["A", "B"])).await;
+    run(&runtime, run_input(&["A", "B"])).await;
     assert_eq!(store.saves.load(Ordering::SeqCst), 1);
-    let saved = store.load(1001, &Cancellation::new()).await.unwrap();
+    let saved = store.load(1001, 1001, &Cancellation::new()).await.unwrap();
     assert_eq!(saved, runtime.snapshot().unwrap());
     log.gate.store(false, Ordering::SeqCst);
-    let restored = Runtime::from_snapshot(1001, workflow(log.clone(), true, 2, 0), saved)
-        .unwrap()
+    let restored = Runtime::with_compile(workflow(log.clone(), true, 2, 0))
         .with_checkpoint(store.clone())
         .with_id_fn(ids());
-    let events = run(&restored, input(&["A", "B"])).await;
+    let events = run(&restored, run_input(&["A", "B"])).await;
     assert!(events.iter().all(Result::is_ok));
     assert_eq!(store.saves.load(Ordering::SeqCst), 2);
 }
@@ -495,13 +556,14 @@ fn shared_nodes(log: Arc<Log>) -> Compile {
     let tool = Lookup::new(log);
     for (source, target, owner) in [("source_a", "a", "A"), ("source_b", "b", "B")] {
         builder
-            .add_node(source, move |_: Messages, _: Cancellation| async move {
-                Ok::<_, Error>(input(&[owner]))
-            })
+            .add_node(
+                source,
+                move |_: halo::agent::Message, _: Cancellation| async move {
+                    Ok::<_, Error>(input(&[owner]).as_slice().last().cloned().unwrap())
+                },
+            )
             .unwrap();
-        builder
-            .add_node(target, ToolNode::new(tool.clone()))
-            .unwrap();
+        builder.add_node(target, Node::new(tool.clone())).unwrap();
         builder.add_edge(START, source).unwrap();
         builder.add_edge(source, target).unwrap();
     }
@@ -514,17 +576,18 @@ fn shared_nodes(log: Arc<Log>) -> Compile {
 async fn shared_component_and_call_id_keep_distinct_node_scenes() {
     let log = Arc::new(Log::new(Phase::After));
     let runtime = Runtime::with_compile(shared_nodes(log.clone())).with_id_fn(ids());
-    let events = run(&runtime, Messages::default()).await;
-    assert!(matches!(events.last(),Some(Err(error)) if error.code=="WAITING"));
+    let events = run(&runtime, Input::default()).await;
+    assert!(matches!(events.last(),Some(Err(error)) if error.code.as_str() == "WAITING"));
     let saved = runtime.snapshot().unwrap();
     let sibling = saved["nodes"]["b"].clone();
     assert_eq!(log.counts("B"), [1, 1, 1]);
     log.gate.store(false, Ordering::SeqCst);
-    let restored = Runtime::from_snapshot(1001, shared_nodes(log.clone()), saved)
+    let restored = support::from_checkpoint(shared_nodes(log.clone()), 1001, saved)
+        .await
         .unwrap()
         .with_id_fn(ids());
     assert!(
-        run(&restored, Messages::default())
+        run(&restored, Input::default())
             .await
             .iter()
             .all(Result::is_ok)
@@ -543,7 +606,7 @@ async fn dropping_stream_in_after_retains_the_acknowledged_call_result() {
     let runtime = Runtime::with_compile(workflow(log.clone(), false, 2, 0)).with_id_fn(ids());
     let mut output = Box::pin(
         runtime
-            .run(1001, 1001, input(&["A"]), true, Cancellation::new())
+            .run(1001, 1001, run_input(&["A"]), true, Cancellation::new())
             .await
             .unwrap(),
     );
@@ -563,11 +626,12 @@ async fn dropping_stream_in_after_retains_the_acknowledged_call_result() {
     assert_eq!(attempt(&saved)["steps"][0]["stage"], "after");
     assert_eq!(attempt(&saved)["steps"][0]["message"]["values"]["n"], 2);
     log.gate.store(false, Ordering::SeqCst);
-    let restored = Runtime::from_snapshot(1001, workflow(log.clone(), false, 2, 0), saved)
+    let restored = support::from_checkpoint(workflow(log.clone(), false, 2, 0), 1001, saved)
+        .await
         .unwrap()
         .with_id_fn(ids());
     assert!(
-        run(&restored, input(&["A"]))
+        run(&restored, run_input(&["A"]))
             .await
             .iter()
             .all(Result::is_ok)
@@ -582,7 +646,7 @@ async fn tool_hook_phase_recovers_in_a_fresh_process() {
             let log = Arc::new(Log::new(Phase::After));
             let runtime =
                 Runtime::with_compile(workflow(log, parallel, depth, 0)).with_id_fn(ids());
-            run(&runtime, input(&["A", "B"])).await;
+            run(&runtime, run_input(&["A", "B"])).await;
             let saved = runtime.snapshot().unwrap();
             let path = std::env::temp_dir().join(format!(
                 "heart-tool-phase-{}-{parallel}-{depth}.json",
@@ -627,15 +691,22 @@ async fn tool_phase_process_worker() {
         .unwrap();
     let log = Arc::new(Log::new(Phase::After));
     log.gate.store(false, Ordering::SeqCst);
-    let runtime = Runtime::from_snapshot(
-        1001,
+    let runtime = support::from_checkpoint(
         workflow(log.clone(), parallel, depth, 0),
+        1001,
         saved.clone(),
     )
+    .await
     .unwrap()
     .with_id_fn(ids());
     let output = runtime
-        .run(1001, 1001, input(&["A", "B"]), true, Cancellation::new())
+        .run(
+            1001,
+            1001,
+            run_input(&["A", "B"]),
+            true,
+            Cancellation::new(),
+        )
         .await
         .unwrap()
         .collect::<Vec<_>>()
@@ -649,11 +720,12 @@ async fn tool_phase_process_worker() {
     let done = runtime.snapshot().unwrap();
     assert_eq!(execution(&done)["exec_id"], execution(&saved)["exec_id"]);
     assert_eq!(execution(&done)["attempts"].as_array().unwrap().len(), 1);
-    let terminal = Runtime::from_snapshot(1001, workflow(log.clone(), parallel, depth, 0), done)
+    let terminal = support::from_checkpoint(workflow(log.clone(), parallel, depth, 0), 1001, done)
+        .await
         .unwrap()
         .with_id_fn(ids());
     assert!(
-        run(&terminal, input(&["A", "B"]))
+        run(&terminal, run_input(&["A", "B"]))
             .await
             .iter()
             .all(Result::is_ok)

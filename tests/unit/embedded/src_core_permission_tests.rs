@@ -34,5 +34,5 @@ fn built_in_policy_rejects_cancelled_checks() {
     let cancellation = Cancellation::new();
     cancellation.cancel();
     let result = block_on(super::default::new().check(&request("read"), &cancellation));
-    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
 }

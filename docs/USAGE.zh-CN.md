@@ -126,10 +126,12 @@ let agent = agent::react()
 
 `Cancellation` 是一次调用的取消范围。每次独立 `run` 创建新的实例；把 clone 传给同一执行的并发工作，不要在多个独立运行之间复用。
 
-Agent 和 Workflow 都有 Runtime，但公开持有方式不同。Agent 把执行现场封装在 Agent 对象中，应用使用
-`agent.run(session_id, chat_id, input, stream, ...)` 和 `agent.reply(session_id, chat_id, messages, ...)`；Workflow 由应用持有
-`workflow::Runtime` 执行句柄以管理图 State、Checkpoint 和等待恢复。调用示例中的 `workflow` 是本地执行对象，
-`Compile` 只是不可变图定义。两者的 `run` 都在本次调用开始时确定流式模式，`reply` 沿用已保存模式，不再接收流式参数。
+Agent 和 Workflow 都提供可复用的执行配置。一个配置可以服务多个
+`session_id`/`chat_id`，但每次调用都会创建独立的运行现场。State、waiting、事件和 Checkpoint
+事实都属于对应的 Run，不会在多个 Chat 之间共享。Workflow Runtime 只在进程内暂存这些独立现场，
+按 `(session_id, chat_id)` 隔离，进程重启后以 Checkpoint 为准。这个内部槽位不是公开 Registry，
+也不会让一个 Chat 读取另一个 Chat 的 State。`Compile` 是不可变定义，可以安全复用。
+`reply` 使用显式的 `session_id` 和 `chat_id` 定位已有 Run。Agent 和 Workflow 都通过统一 Event/Checkpoint 观察运行现场。Workflow Node 直接接收完整 `Message`，不会接收额外的局部 View。
 
 ### 2.2 State、Event 和持久化的关系
 
@@ -148,15 +150,20 @@ OpenTelemetry Trace -> 可选的链路观察投影，不是短期记忆记录
 取消是执行控制信号，`waiting` 是业务状态。节点需要人工输入、审批或外部回调时，Runtime 保存等待事实并停止当前调用；用户随后用同一个对话身份调用 `reply`，Runtime 从等待队列中按先进先出匹配并继续。
 
 ```rust
-// Agent 和 Workflow 使用相同的回复参数。
-agent.reply(session_id, chat_id, response_messages.clone(), Cancellation::new()).await?;
-workflow.reply(session_id, chat_id, response_messages, Cancellation::new()).await?;
+// Agent 直接使用 session_id + chat_id；Workflow 的 run 句柄已经绑定这两个身份。
+agent.reply(session_id, chat_id, response_input.clone(), Cancellation::new()).await?;
+run.reply(response_input, Cancellation::new()).await?;
 ```
 
-`session_id` 和 `chat_id` 是回复定位所需的运行身份，应用显式传入。`response_messages` 使用统一的
-`Messages`，回复内容仍然放在 `Message.content`、`Message.values` 和 `Message.metadata` 中。
+`session_id` 和 `chat_id` 是回复定位所需的运行身份，应用显式传入。`response_input` 使用统一的
+`Input`，框架把 JSON Payload 写入 `Message.values`，把 text/image/audio/file Payload 按顺序写入
+`Message.parts`，并保留业务 `metadata`。
 Runtime 会把这两个参数校验为当前运行身份，并把它们写入继续执行所需的内部输入。
-框架不要求应用生成或回传 `reply_id`。Runtime 从该 `chat_id` 的 waiting 队列中按先进先出
+每次 `reply` 必须提交一个非空 `Input`，它会被转换为一条 `User` Message。`values`、业务 `metadata`
+和媒体 `parts` 会随等待事实保存并参与恢复。用户回复不应伪造模型 `usage`，该字段会被忽略。
+一个等待需要多份反馈时，应用按需要调用多次 `reply`，每次提交一条消息；一次调用提交多条消息会返回
+`INVALID_ARGUMENTS`。所有反馈仍按 waiting 队列 FIFO 消费。
+框架不要求应用生成或回传额外的回复定位字段。Runtime 从该 `session_id + chat_id` 的 waiting 队列中按先进先出
 选择下一项，并把回复交给保存的实际等待节点。
 
 提交回复后继续消费同一个 `run` 返回的事件流，不要重新创建并行运行。进程已经退出时，
@@ -169,18 +176,18 @@ Runtime 只接受与当前等待事实一致的输入；已收口的运行没有
 
 ```rust,no_run
 use futures_util::StreamExt;
-use halo::agent::{Agent, Cancellation, Message, Messages, Role, event::Event};
-use halo::agent::model::content::part::Part;
+use halo::agent::{Agent, Cancellation, Input, Payload, event::Event};
 
 let mut events = agent.run(2001, 1001, input, true, Cancellation::new()).await?;
 while let Some(event) = events.next().await {
     let Event::Complete { .. } = event? else {
         continue;
     };
-    let mut response = Message::new(Role::User);
-    response.content.push(Part::text("approved"));
-    let response_messages = Messages::new([response]);
-    agent.reply(2001, 1001, response_messages, Cancellation::new()).await?;
+    let response_input = Input {
+        metadata: Default::default(),
+        payload: vec![Payload::text("approved")],
+    };
+    agent.reply(2001, 1001, response_input, Cancellation::new()).await?;
 }
 ```
 
@@ -246,8 +253,8 @@ Agent 不把 `Messages` 当成业务 API 的输入类型。业务输入统一是
 ```rust
 let input = Input {
     metadata: serde_json::Map::from_iter([
-        ("chat_id".into(), 1001.into()),
-        ("session_id".into(), 2001.into()),
+        ("location".into(), "北京".into()),
+        ("language".into(), "zh-CN".into()),
     ]),
     payload: vec![Payload::text("北京天气怎么样？")],
 };
@@ -284,21 +291,23 @@ pub struct Payload {
 }
 ```
 
-`metadata` 放 `chat_id`、`session_id`、语言、位置等业务关联信息；`payload` 表示用户实际提交的有序内容。`payload.type` 是数据类型，例如 `text`、`image`、`audio`、`file`、`json`；`data` 是该类型的数据。
+`metadata` 是可选的请求上下文，例如语言、位置、渠道和租户信息；运行身份由 `run` 的 `session_id`、`chat_id` 参数提供。`payload` 表示用户实际提交的有序内容。`payload.type` 是数据类型，例如 `text`、`image`、`audio`、`file`、`json`；`data` 是该类型的数据。
+
+`Input` 表示本次请求的一个逻辑 User turn。它可以包含多个 Payload，但不承载完整历史。历史消息由运行时根据 `session_id`、`chat_id` 和已配置的 Memory 或 Checkpoint 加载，再与当前输入一起组织为模型上下文。框架不会从完整 `Messages` 中猜测当前输入，也不会默认选择最后一条 User 消息。
 
 ### 4.2 Message
 
 ```rust
 pub struct Message {
     pub role: Role,
-    pub content: Vec<model::content::part::Part>,
+    pub parts: Vec<model::parts::Part>,
     pub values: Map<String, Value>,
     pub metadata: Map<String, Value>,
     pub usage: Option<model::token::Usage>,
 }
 ```
 
-`content` 保存模型可观察的内容片段；`values` 保存结构化业务结果；`metadata` 保存来源和关联信息；`usage` 保存本次模型调用的 Token 使用。模型思考统一使用 `content` 中 `type = "think"` 的 Part，普通输出使用 `type = "text"`。
+`parts` 保存模型可观察的内容片段；`values` 保存结构化业务结果；`metadata` 保存来源和关联信息；`usage` 保存本次模型调用的 Token 使用。模型思考统一使用 `parts` 中 `type = "think"` 的 Part，普通输出使用 `type = "text"`。
 
 角色固定为 `system`、`developer`、`user`、`assistant`、`tool`、`function`。Tool 调用消息和工具返回消息都使用这个统一 Message 结构，不再额外发明一套工具结果包装。
 
@@ -356,11 +365,11 @@ let checkpoint_root = std::env::var("HEART_CHECKPOINT_DIR")
 let checkpoint = std::sync::Arc::new(
     halo::agent::core::checkpoint::file::File::new(checkpoint_root)?,
 );
-let workflow = halo::agent::workflow::Runtime::with_compile(workflow_builder()?.compile()?)
+let workflow = halo::agent::workflow::with_compile(workflow_builder()?.compile()?)
     .with_checkpoint(checkpoint.clone())
     .with_id_fn(next_exec_id);
 let mut events = workflow
-    .run(session_id, chat_id, Messages::default(), true, Cancellation::new())
+    .run(session_id, chat_id, Input::default(), true, Cancellation::new())
     .await?;
 while let Some(event) = events.next().await {
     handle(event?);
@@ -368,7 +377,7 @@ while let Some(event) = events.next().await {
 drop(events);
 
 // 新建局部 Runtime 后，按 chat_id 自动读取当前 State；应用不读取或传递 snapshot。
-let restored = halo::agent::workflow::Runtime::with_compile(workflow_builder()?.compile()?)
+let restored = halo::agent::workflow::with_compile(workflow_builder()?.compile()?)
     .with_checkpoint(checkpoint)
     .with_id_fn(next_exec_id);
 ```
@@ -383,20 +392,16 @@ let restored = halo::agent::workflow::Runtime::with_compile(workflow_builder()?.
 
 ### 6.1 构建节点
 
-普通异步函数可以直接作为 Node。输入和输出由函数的类型决定，`Messages` 是唯一允许的非 object 根类型。
+普通异步函数可以直接作为 Node。Node 的输入和输出都是完整的 `Message`，结构化业务字段放在 `Message.values`，媒体和文本放在 `Message.parts`。
 
 ```rust
 use halo::agent::workflow::graph::{START, END};
-use halo::agent::{Cancellation, Error, Messages};
-use schemars::JsonSchema;
-use serde::Serialize;
-
-#[derive(Serialize, JsonSchema)]
-struct Answer { value: String }
+use halo::agent::{Cancellation, Error, Message};
 
 let mut builder = halo::agent::workflow::builder::new("weather");
-builder.add_node("answer", |_: Messages, _: Cancellation| async {
-    Ok::<_, Error>(Answer { value: "晴朗".into() })
+builder.add_node("answer", |mut message: Message, _: Cancellation| async move {
+    message.values.insert("answer".into(), "晴朗".into());
+    Ok::<_, Error>(message)
 })?;
 builder.add_edge(START, "answer")?;
 builder.add_edge("answer", END)?;
@@ -438,33 +443,32 @@ builder.add_failure_edges(["a", "b"], ["recover"], "join_failed")?;
 ### 6.4 Workflow Runtime
 
 ```rust
-let mut workflow = halo::agent::workflow::Runtime::with_compile(builder.compile()?)
+let workflow = halo::agent::workflow::with_compile(builder.compile()?)
     .with_max_concurrency(100)?
     .with_id_fn(next_exec_id);
-let mut user = halo::agent::Message::new(halo::agent::message::Role::User);
-user.metadata.extend(serde_json::Map::from_iter([
-    ("user_id".into(), serde_json::json!(10)),
-    ("agent_id".into(), serde_json::json!(20)),
-    ("session_id".into(), serde_json::json!(2001)),
-]));
-user.content.push(halo::agent::model::content::part::Part::text(
-    "继续规划天水行程",
-));
+let input = halo::agent::Input {
+    metadata: serde_json::Map::from_iter([("location".into(), serde_json::json!("天水"))]),
+    payload: vec![halo::agent::Payload::text("继续规划天水行程")],
+};
 let stream = true;
 let mut events = workflow
-    .run(2001, 3002, Messages::new([user]), stream, Cancellation::new())
+    .run(2001, 3002, input, stream, Cancellation::new())
     .await?;
 while let Some(event) = events.next().await {
     println!("{:?}", event?);
 }
-let state = workflow.state();
 ```
 
-`Workflow.run` 返回的是拥有式事件流，不借用 `Runtime`，因此可以直接交给独立的 Tokio 任务消费。Runtime 内部仍只有一个 State 所有者；事件流消费完成或被丢弃后，应用再读取 `state()` 或 `snapshot()`。
+`Workflow.run` 返回的是拥有式事件流，不借用可复用配置，因此可以直接交给独立的 Tokio 任务消费。事件流拥有本次 Run 的执行现场。
+同一个配置可以启动另一个 Chat，后者不会复用前一个 Chat 的 State。
 
-`Workflow.run` 显式接收 `session_id`、`chat_id` 和 `stream`。`stream` 在本次 run 启动时确定。`stream = true` 对外交付 `Delta` 和 `Complete`，`stream = false` 只交付 `Complete`。Runtime 会把这两个身份写入最后一条 User `Message.metadata`，并将其余业务 metadata 保留到初始 State、Checkpoint、Memory 和嵌入的 Agent。应用不需要再通过输入消息重复传递运行身份。
+Workflow 和 Agent 的公共运行入口都接收同一个 `Input` 类型。Workflow 只在内部做一次初始投影：非 JSON 的文本和媒体 payload 追加到初始 `Messages` 中当前 `Message` 的 `parts`，`type = "json"` 且 `data` 为对象的 payload 合并到这条 `Message.values`。节点可以通过 `attrs.input` 读取结构化业务字段，节点返回值也继续写入各自输出消息的 `values`。不会新增 Workflow 专用输入类型，也不会把 `metadata` 自动变成节点字段。
 
-Workflow 一次按当前可执行前沿推进。一个 Step 内可以并发执行多个节点，但 Join 边必须等待全部来源完成；`State` 保存图、节点状态、执行实例、Attempt、结果和等待队列。子图通过 `add_graph_node` 作为一个明确的图边界嵌入父图，不会变成父图的普通节点集合。
+`Workflow.run` 显式接收 `session_id`、`chat_id` 和 `stream`。`stream` 在本次 run 启动时确定。`stream = true` 对外交付 `Delta` 和 `Complete`，`stream = false` 只交付 `Complete`。本次输入必须能明确对应一个当前 `Message`，不能在同一批输入中放入多个未标识的 User 消息让 Runtime 猜测。Runtime 会把这两个身份写入当前消息的 `metadata`，并将其余业务 metadata 保留到初始 State、Checkpoint、Memory 和嵌入的 Agent。应用不需要再通过输入消息重复传递运行身份。
+
+正常完成、失败或取消时，运行事实在既定收口边界统一落盘一次。事件流中的 Delta、工具中间结果和模型过程消息不会各自创建历史记录。下一次运行先加载已落盘的历史上下文，再追加新的当前输入。等待或异常中断时仍需保存可恢复的 Checkpoint，否则进程退出后无法继续现场。
+
+Workflow 一次按当前可执行前沿推进。一个 Step 内可以并发执行多个节点，但 Join 边必须等待全部来源完成；`State` 保存图、节点状态、执行实例、Attempt、结果和等待队列。每次 `run(session_id, chat_id, ...)` 只为这一对身份拥有一份可变 State。子图通过 `add_graph_node` 作为一个明确的图边界嵌入父图，不会变成父图的普通节点集合。
 
 ### 6.5 Workflow 与 Agent 的关系
 
@@ -488,7 +492,7 @@ Heart 借鉴 LangGraph 的 `START/END`、条件边、子图和 Checkpoint 现场
     -> Runtime
 ```
 
-应用在初始化阶段提供静态执行配置，请求阶段只传入 DSL 和业务输入。DSL 只描述图和参数，不能绕过应用已配置的函数、工具、Agent 或子图；未知能力在构建或计划提交阶段失败。Heart 不增加公共注册表或动态能力目录。
+应用在初始化阶段提供静态执行配置，请求阶段只传入 DSL 和业务输入。DSL 只描述图和参数，不能绕过应用已配置的函数、工具、Agent 或子图；未知能力在构建或计划提交阶段失败。Heart 不增加公共注册表或动态能力查找。
 
 Native DSL 的关系数组使用明确命名：普通关系使用 `edges`，Join 关系使用
 `join_edges`。`join_edges` 只引用已有来源节点和目标节点，不声明或创建 Join 节点。
@@ -529,13 +533,13 @@ let mut builder = halo::agent::workflow::from_dsl(value)?;
 builder.bind_code("reload", halo::agent::core::sandbox::Local::new(
     halo::agent::core::sandbox::Config::default(),
 )?)?;
-let workflow = halo::agent::workflow::Runtime::with_compile(builder.compile()?)
+let workflow = halo::agent::workflow::with_compile(builder.compile()?)
     .with_id_fn(next_exec_id);
 ```
 
 `from_dsl` 返回 Builder，DSL 的 Schema 会进入 Definition；应用再通过 `bind_node`、`bind_agent`、`bind_tool` 或 `bind_code` 绑定实际能力。
 
-`bind_node`、`bind_agent`、`bind_tool`、`bind_graph`、`bind_condition` 和 `bind_loop` 分别绑定 Rust Node、Agent、ToolNode、子 Workflow 以及应用自己的路由函数。DSL 只描述静态图；未绑定的节点、条件或循环会在 `compile` 时失败，不会运行到中途才报错。
+`bind_node`、`bind_agent`、`bind_tool`、`bind_graph`、`bind_condition` 和 `bind_loop` 分别绑定 Rust Node、Agent、工具 Node、子 Workflow 以及应用自己的路由函数。DSL 只描述静态图；未绑定的节点、条件或循环会在 `compile` 时失败，不会运行到中途才报错。
 
 A2A、AG-UI、JSON-RPC、SSE 和 Webhook 是协议/传输层适配，不改变 Runtime 的 State 和 Event 契约。HTTP 层可以将已有 Event 转换成对外协议事件。
 
@@ -547,7 +551,7 @@ A2A、AG-UI、JSON-RPC、SSE 和 Webhook 是协议/传输层适配，不改变 R
 2. 一次顶层执行用 `chat_id`；不要再引入第二套 `run_id` 业务身份。
 3. Agent 业务输入是 `agent::Input`；模型输入是 `model::chat::Request` 和 `Messages`。
 4. `Event::Delta` 是实时增量，`Event::Complete` 是一次完整交付；不要从 Delta 伪造 Complete。
-5. 模型思考统一为 `content` Part 的 `type = "think"`。
+5. 模型思考统一为 `Message.parts` 中 `type = "think"` 的 Part。
 6. 工具执行错误直接返回统一 Error 并进入后续模型上下文；不额外包装 `tool_result(error)`。
 7. Tool 的 `before / call / after / eval` 是同一 Tool 契约的可选阶段；重试由 Runtime/中间件控制。
 8. Memory、Checkpoint 和 Chat 各有边界：Checkpoint 是恢复现场，Memory 是历史/长期记忆，Chat 是外部对话收口；OpenTelemetry Trace 只负责链路观察，不增加另一张短期记忆表。

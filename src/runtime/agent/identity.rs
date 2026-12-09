@@ -9,7 +9,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 use crate::components::agent::Input;
-use crate::components::message::Messages;
+use crate::components::message::{Message, Role};
 
 /// Application-owned execution/question identity generator.
 ///
@@ -28,30 +28,28 @@ pub(crate) fn input(mut input: Input, session_id: i64, chat_id: i64) -> Input {
     input
 }
 
-pub(crate) fn response(response: Messages, session_id: i64, chat_id: i64) -> Input {
-    let metadata = response
-        .as_slice()
-        .iter()
-        .rev()
-        .find(|message| !message.metadata.is_empty())
-        .map(|message| message.metadata.clone())
-        .unwrap_or_default();
-    let payload = response
-        .as_slice()
-        .iter()
-        .flat_map(|message| message.content.iter())
-        .map(|part| crate::agent::Payload {
-            r#type: part.r#type.clone(),
-            data: Value::Object(part.data.clone()),
-            mime_type: part.mime_type.clone(),
-        })
-        .collect();
-    let mut input = Input { metadata, payload };
-    input
+/// Validate and attach the authoritative run identity to one user reply.
+///
+/// The public API accepts one `Input` for each reply, and the runtime projects
+/// it into one complete user `Message`. Keeping that message intact preserves
+/// values and business metadata through waiting and checkpoint recovery. The
+/// runtime only projects it into the internal representation required by the
+/// waiting machinery.
+pub(crate) fn response(
+    response: Input,
+    session_id: i64,
+    chat_id: i64,
+) -> Result<Message, crate::Error> {
+    let mut message = crate::components::payload::message(response)?;
+    debug_assert_eq!(message.role, Role::User);
+    message
         .metadata
         .insert("session_id".into(), Value::from(session_id));
-    input
+    message
         .metadata
         .insert("chat_id".into(), Value::from(chat_id));
-    input
+    // `usage` is provider accounting, not user-supplied reply data. Do not
+    // allow a reply to inject model statistics into a waiting checkpoint.
+    message.usage = None;
+    Ok(message)
 }

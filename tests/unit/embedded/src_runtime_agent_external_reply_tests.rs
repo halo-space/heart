@@ -18,7 +18,7 @@ use halo::{
     agent::model::Error as ModelError,
     agent::model::chat::{Chat, Request},
     agent::plan::Plan,
-    agent::state::State,
+    runtime::agent::State,
     agent::{self, Agent, Input},
 };
 use serde_json::json;
@@ -63,7 +63,7 @@ async fn one_external_reply_must_not_be_broadcast_to_multiple_waiting_nodes() {
     let mut snapshot = serde_json::to_value(State {
         chat_id: Some(501),
         r#type: "agent".into(),
-        status: halo::agent::state::Status::Waiting,
+        status: crate::runtime::agent::status::Status::Waiting,
         graph: Some(PlanState {
             plan: graph.plan.clone(),
         }),
@@ -81,7 +81,7 @@ async fn one_external_reply_must_not_be_broadcast_to_multiple_waiting_nodes() {
     snapshot["tool_results"] = json!({});
     let checkpoint = Arc::new(core::checkpoint::Memory::new());
     checkpoint
-        .save(501, snapshot.clone(), &Cancellation::new())
+        .save(501, 501, snapshot.clone(), &Cancellation::new())
         .await
         .unwrap();
     let provider = DeepSeek::builder()
@@ -107,29 +107,24 @@ async fn one_external_reply_must_not_be_broadcast_to_multiple_waiting_nodes() {
         .with_id_fn(|| panic!("restoration must not allocate new identities"))
         .build()
         .unwrap();
-    for reply_id in [None, Some(5001)] {
-        let mut reply: Input = serde_json::from_value(json!({
-            "metadata":original.metadata,
-            "payload":[{"type":"json","data":{"value":{"approved":true}}}]
-        }))
-        .unwrap();
-        if let Some(reply_id) = reply_id {
-            reply.metadata.insert("reply_id".into(), json!(reply_id));
-        }
-        let error = match agent.run(601, 501, reply, true, Cancellation::new()).await {
-            Ok(_) => panic!("ambiguous feedback must not start a model stream"),
-            Err(error) => error,
-        };
-        assert_eq!(error.code, "CONFLICT");
-        assert_eq!(
-            error.message,
-            "feedback has multiple possible waiting consumers"
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            checkpoint.load(501, &Cancellation::new()).await.unwrap(),
-            snapshot,
-            "rejecting an ambiguous reply must retain its saved scene"
-        );
-    }
+    let reply: Input = serde_json::from_value(json!({
+        "metadata":original.metadata,
+        "payload":[{"type":"json","data":{"value":{"approved":true}}}]
+    }))
+    .unwrap();
+    let error = match agent.run(601, 501, reply, true, Cancellation::new()).await {
+        Ok(_) => panic!("ambiguous feedback must not start a model stream"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code.as_str(), "CONFLICT");
+    assert_eq!(
+        error.message,
+        "feedback has multiple possible waiting handlers"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        checkpoint.load(501, 501, &Cancellation::new()).await.unwrap(),
+        snapshot,
+        "rejecting an ambiguous reply must retain its saved scene"
+    );
 }

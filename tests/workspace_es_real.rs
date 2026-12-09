@@ -54,7 +54,7 @@ async fn run(workspace: &impl Workspace, name: &str, args: Value) -> Result<Mess
     assert!(evaluation.passed);
     assert_eq!(message.role, Role::Tool);
     assert_eq!(
-        serde_json::from_str::<Value>(message.content[0].data["value"].as_str().unwrap()).unwrap(),
+        serde_json::from_str::<Value>(message.parts[0].data["value"].as_str().unwrap()).unwrap(),
         Value::Object(message.values.clone())
     );
     Ok(message)
@@ -110,7 +110,7 @@ async fn real_i64_extremes_noop_and_physical_delete() {
         assert_eq!(written.values["data"], data);
         assert_eq!(read.unwrap().values["data"], json!([data]));
         assert_eq!(noop.unwrap().values["count"], 0);
-        assert_eq!(changed_id.unwrap_err().code, "INVALID_ARGUMENTS");
+        assert_eq!(changed_id.unwrap_err().code.as_str(), "INVALID_ARGUMENTS");
         assert_eq!(patched.unwrap().values["count"], 1);
         let after = after.unwrap();
         assert_eq!(after.values["data"][0]["id"].as_i64(), Some(id));
@@ -156,7 +156,9 @@ async fn real_concurrent_create_has_one_winner() {
     assert_eq!(
         results
             .iter()
-            .filter(|result| result.as_ref().is_err_and(|error| error.code == "CONFLICT"))
+            .filter(|result| result
+                .as_ref()
+                .is_err_and(|error| error.code.as_str() == "CONFLICT"))
             .count(),
         7
     );
@@ -211,7 +213,7 @@ async fn real_missing_index_is_error_without_provisioning() {
             assert!(response.status_code().is_success());
         }
         assert_eq!(status, 404, "{name} must not auto-create the missing index");
-        assert_eq!(result.unwrap_err().code, "NOT_FOUND", "{name}");
+        assert_eq!(result.unwrap_err().code.as_str(), "NOT_FOUND", "{name}");
     }
 }
 

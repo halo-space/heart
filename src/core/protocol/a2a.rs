@@ -15,7 +15,7 @@ use crate::Error;
 use crate::components::agent::{Input, Payload};
 use crate::components::event::Event as HeartEvent;
 use crate::components::message::Message as HeartMessage;
-use crate::components::model::content::part::Part as HeartPart;
+use crate::components::model::parts::Part as HeartPart;
 pub use crate::components::protocol::a2a::{
     AgentCapabilities, AgentCard, Artifact, Context, Message, Part, Role, SendMessageRequest,
     Skill, StreamResponse, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus,
@@ -171,8 +171,10 @@ where
                     );
                     let waiting = matches!(
                         &event,
-                        HeartEvent::Complete { message, .. }
-                            if message.metadata.contains_key("reply_id")
+                        HeartEvent::Complete {
+                            finish_reason: None,
+                            ..
+                        }
                     );
                     match state.convert(event) {
                         Ok(Some(response)) => state.queue.push_back(response),
@@ -201,7 +203,7 @@ where
                     state.queue.push_back(StreamResponse::TaskStatusUpdateEvent(
                         state.error_status(&error),
                     ));
-                    if error.code != "WAITING" {
+                    if error.code != crate::ErrorCode::Waiting {
                         state.terminal = true;
                     }
                 }
@@ -300,15 +302,15 @@ impl State<'_> {
     }
 
     fn error_status(&self, error: &Error) -> TaskStatusUpdateEvent {
-        let (state, message) = match error.code.as_str() {
-            "WAITING" => (TaskState::InputRequired, None),
-            "CANCELLED" => (
+        let (state, message) = match error.code {
+            crate::ErrorCode::Waiting => (TaskState::InputRequired, None),
+            crate::ErrorCode::Cancelled => (
                 TaskState::Canceled,
-                Some(status_message(&error.message, &error.code)),
+                Some(status_message(&error.message, error.code.as_str())),
             ),
             _ => (
                 TaskState::Failed,
-                Some(status_message(&error.message, &error.code)),
+                Some(status_message(&error.message, error.code.as_str())),
             ),
         };
         TaskStatusUpdateEvent {
@@ -347,7 +349,7 @@ fn status_message(text: &str, code: &str) -> Message {
 }
 
 fn message_parts(message: &HeartMessage) -> Result<Vec<Part>, Error> {
-    if message.content.is_empty() {
+    if message.parts.is_empty() {
         return if message.values.is_empty() {
             Ok(Vec::new())
         } else {
@@ -356,7 +358,7 @@ fn message_parts(message: &HeartMessage) -> Result<Vec<Part>, Error> {
     }
 
     message
-        .content
+        .parts
         .iter()
         .filter_map(|part| match part.r#type.as_str() {
             "think" => None,

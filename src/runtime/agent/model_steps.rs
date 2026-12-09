@@ -348,18 +348,20 @@ pub fn stopped(steps: &mut [Step], error: &Error) {
     if let Some(step) = steps.iter_mut().rev().find(|step| {
         step.kind == "model" && matches!(step.stage.as_deref(), Some("before" | "call" | "after"))
     }) {
-        step.status = match error.code.as_str() {
-            "WAITING" => crate::runtime::agent::node::status::step::Status::Waiting,
-            "CANCELLED" => crate::runtime::agent::node::status::step::Status::Cancelled,
+        step.status = match error.code {
+            crate::ErrorCode::Waiting => crate::runtime::agent::node::status::step::Status::Waiting,
+            crate::ErrorCode::Cancelled => {
+                crate::runtime::agent::node::status::step::Status::Cancelled
+            }
             _ => crate::runtime::agent::node::status::step::Status::Failed,
         };
-        step.error = (error.code != "WAITING").then(|| error.clone());
+        step.error = (error.code != crate::ErrorCode::Waiting).then(|| error.clone());
         if step.stage.as_deref() == Some("call")
             && let Some(attempt) = step.attempts.last_mut()
         {
-            attempt.status = match error.code.as_str() {
-                "WAITING" => Status::Waiting,
-                "CANCELLED" => Status::Cancelled,
+            attempt.status = match error.code {
+                crate::ErrorCode::Waiting => Status::Waiting,
+                crate::ErrorCode::Cancelled => Status::Cancelled,
                 _ => Status::Failed,
             };
             attempt.error = step.error.clone();

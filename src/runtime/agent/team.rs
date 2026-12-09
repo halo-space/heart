@@ -11,7 +11,6 @@ use futures_core::Stream;
 use crate::Cancellation;
 use crate::components::agent::{Error, Input};
 use crate::components::event::Event;
-use crate::components::message::Messages;
 use crate::components::model::chat::Chat;
 use crate::runtime::agent::react;
 use crate::runtime::agent::subagent::SubAgent;
@@ -173,7 +172,7 @@ where
         &self,
         session_id: i64,
         chat_id: i64,
-        response: Messages,
+        response: Input,
         cancellation: Cancellation,
     ) -> Result<(), Error> {
         self.inner

@@ -40,7 +40,7 @@ async fn await_model<F: Future<Output = Result<T, model::Error>>, T>(
         async {
             future.await.map_err(|error| {
                 Error::new("MODEL_ERROR", error.message)
-                    .with_details(error.details.unwrap_or(error.code))
+                    .with_details(error.details.unwrap_or_else(|| error.code.to_string()))
             })
         },
         cancellation,
@@ -65,7 +65,7 @@ async fn complete_request<C: model::chat::Chat>(
         async {
             chat.stream(request).await.map_err(|error| {
                 Error::new("MODEL_ERROR", error.message)
-                    .with_details(error.details.unwrap_or(error.code))
+                    .with_details(error.details.unwrap_or_else(|| error.code.to_string()))
             })
         },
         cancellation,
@@ -85,7 +85,7 @@ where
             item.ok_or_else(|| Error::new("INVALID_RESPONSE", "model did not return Complete"))?;
         match item.map_err(|error| {
             Error::new("MODEL_ERROR", error.message)
-                .with_details(error.details.unwrap_or(error.code))
+                .with_details(error.details.unwrap_or_else(|| error.code.to_string()))
         })? {
             Event::Delta { .. } => {}
             Event::Complete {
@@ -108,7 +108,7 @@ fn message_text(message: &Message, key: &str) -> Option<String> {
         .map(ToOwned::to_owned)
         .or_else(|| {
             let parts: Vec<_> = message
-                .content
+                .parts
                 .iter()
                 .filter(|part| part.r#type == "text")
                 .filter_map(|part| part.data.get("value").and_then(Value::as_str))

@@ -1,3 +1,5 @@
+use crate::components::agent::Payload;
+
 fn test_id() -> i64 {
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(600000);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -48,12 +50,12 @@ impl halo::agent::Agent for WaitingSubAgent {
         &self,
         _: i64,
         _: i64,
-        _: halo::agent::Messages,
+        _: halo::agent::Input,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
             "NOT_FOUND",
-            "fixture has no live feedback consumer",
+            "fixture has no live feedback handler",
         ))
     }
     type Stream = futures_util::stream::Iter<std::vec::IntoIter<Result<Event, Error>>>;
@@ -66,16 +68,16 @@ impl halo::agent::Agent for WaitingSubAgent {
         _stream: bool,
         _cancellation: Cancellation,
     ) -> Result<Self::Stream, Error> {
-        if crate::runtime::agent::scope::restore().is_none() {
+        if crate::runtime::agent::scope::load().is_none() {
             assert!(crate::runtime::agent::scope::capture(json!({
                 "owner": "chat-child"
             })));
             return Err(Error::new("WAITING", "child is waiting for approval"));
         }
         let mut message = Message::new(Role::Assistant);
-        message.content.push(Part {
+        message.parts.push(Part {
             r#type: "text".into(),
-            data: halo::agent::model::content::part::object(json!({"value": "child approved"})),
+            data: halo::agent::model::parts::object(json!({"value": "child approved"})),
             mime_type: None,
         });
         Ok(futures_util::stream::iter(vec![Ok(Event::Complete {
@@ -91,12 +93,12 @@ impl halo::agent::Agent for CountingSubAgent {
         &self,
         _: i64,
         _: i64,
-        _: halo::agent::Messages,
+        _: halo::agent::Input,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
             "NOT_FOUND",
-            "fixture has no live feedback consumer",
+            "fixture has no live feedback handler",
         ))
     }
     type Stream = futures_util::stream::Iter<std::vec::IntoIter<Result<Event, Error>>>;
@@ -111,9 +113,9 @@ impl halo::agent::Agent for CountingSubAgent {
     ) -> Result<Self::Stream, Error> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut message = Message::new(Role::Assistant);
-        message.content.push(Part {
+        message.parts.push(Part {
             r#type: "text".into(),
-            data: halo::agent::model::content::part::object(json!({"value": "done child"})),
+            data: halo::agent::model::parts::object(json!({"value": "done child"})),
             mime_type: None,
         });
         Ok(futures_util::stream::iter(vec![Ok(Event::Complete {
@@ -141,7 +143,7 @@ fn builder_uses_the_frozen_defaults_and_maps_payload_parts() {
     assert_eq!(config.max_iters, 20);
     assert_eq!(config.max_concurrency, 100);
 
-    let message = crate::components::agent_input::user_message(Input {
+    let message = crate::components::payload::user_message(Input {
         metadata: Map::from_iter([
             (String::from("chat_id"), json!(101)),
             (String::from("language"), json!("zh")),
@@ -154,9 +156,9 @@ fn builder_uses_the_frozen_defaults_and_maps_payload_parts() {
     });
     assert!(!message.metadata.contains_key("chat_id"));
     assert_eq!(message.metadata["language"], "zh");
-    assert_eq!(message.content[0].r#type, "text");
-    assert_eq!(message.content[0].data["value"], "hello");
-    assert_eq!(message.content[0].mime_type.as_deref(), Some("text/plain"));
+    assert_eq!(message.parts[0].r#type, "text");
+    assert_eq!(message.parts[0].data["value"], "hello");
+    assert_eq!(message.parts[0].mime_type.as_deref(), Some("text/plain"));
 }
 
 #[test]
@@ -172,7 +174,7 @@ fn chat_rejects_zero_max_iters() {
         Ok(_) => panic!("zero max_iters must be rejected"),
         Err(error) => error,
     };
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert_eq!(error.message, "chat max_iters must be positive");
 }
 
@@ -193,7 +195,7 @@ fn chat_rejects_max_concurrency_above_semaphore_limit() {
         Ok(_) => panic!("an oversized semaphore must be rejected"),
         Err(error) => error,
     };
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert_eq!(
         error.message,
         "agent max_concurrency must be positive and within the supported permit limit"
@@ -202,14 +204,25 @@ fn chat_rejects_max_concurrency_above_semaphore_limit() {
 
 #[test]
 fn public_chat_builder_keeps_system_prompt_before_user_payload() {
-    let messages = initial_messages(Input::default(), Some("你是助手"), Vec::new());
+    let input = Input {
+        payload: vec![Payload::text("你好")],
+        ..Input::default()
+    };
+    let messages = initial_messages(input, Some("你是助手"), Vec::new());
     assert_eq!(messages.as_slice()[0].role, Role::System);
-    assert_eq!(messages.as_slice()[0].content[0].data["value"], "你是助手");
+    assert_eq!(messages.as_slice()[0].parts[0].data["value"], "你是助手");
     assert_eq!(messages.as_slice()[1].role, Role::User);
 
-    let default_messages = initial_messages(Input::default(), None, Vec::new());
+    let default_messages = initial_messages(
+        Input {
+            payload: vec![Payload::text("你好")],
+            ..Input::default()
+        },
+        None,
+        Vec::new(),
+    );
     assert_eq!(default_messages.as_slice()[0].role, Role::System);
-    assert!(!default_messages.as_slice()[0].content.is_empty());
+    assert!(!default_messages.as_slice()[0].parts.is_empty());
     assert_eq!(default_messages.as_slice()[1].role, Role::User);
 }
 
@@ -228,8 +241,7 @@ fn stream_item_errors_and_normal_completion_are_terminal_once() {
         next_now(&mut errored)
             .expect("stream error")
             .unwrap_err()
-            .code,
-        "PROVIDER"
+            .code.as_str(), "PROVIDER"
     );
     assert!(next_now(&mut errored).is_none());
 
@@ -268,7 +280,7 @@ fn cancelled_run_does_not_invoke_provider() {
     let cancellation = Cancellation::new();
     cancellation.cancel();
     let error = block_on(agent.run(1, 1, Input::default(), true, cancellation)).unwrap_err();
-    assert_eq!(error.code, "CANCELLED");
+    assert_eq!(error.code.as_str(), "CANCELLED");
 }
 
 #[test]
@@ -298,7 +310,7 @@ fn chat_subagent_waiting_scene_is_resumed_for_the_same_call() {
         )
         .await
         .expect_err("child should wait before approval");
-        assert_eq!(failure.error.code, "WAITING");
+        assert_eq!(failure.error.code.as_str(), "WAITING");
         assert_eq!(failure.scene, Some(json!({"owner": "chat-child"})));
 
         let progress = execute_subagent(
@@ -316,7 +328,7 @@ fn chat_subagent_waiting_scene_is_resumed_for_the_same_call() {
         .await
         .expect("saved child scene should resume");
         assert_eq!(progress.message.role, Role::Function);
-        assert_eq!(progress.message.content[0].data["value"], "child approved");
+        assert_eq!(progress.message.parts[0].data["value"], "child approved");
     });
 }
 
@@ -379,7 +391,7 @@ fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
         )
         .await
         .expect_err("one child should wait");
-        assert_eq!(first.error.code, "WAITING");
+        assert_eq!(first.error.code.as_str(), "WAITING");
         assert!(root.message(&steps.lock().unwrap(), &calls[0]).is_some());
         let resumed = execute_tool_batch(
             ToolBatchConfig {
@@ -516,9 +528,9 @@ fn input_estimate_includes_structured_message_fields_and_tool_schema() {
 fn context_limit_keeps_summary_and_newest_message() {
     fn text(role: Role, value: &str) -> Message {
         let mut message = Message::new(role);
-        message.content.push(Part {
+        message.parts.push(Part {
             r#type: "text".into(),
-            data: halo::agent::model::content::part::object(json!({"value": value})),
+            data: halo::agent::model::parts::object(json!({"value": value})),
             mime_type: None,
         });
         message
@@ -545,13 +557,13 @@ fn context_limit_keeps_summary_and_newest_message() {
     let fitted = fit_request(request, Some(limit)).expect("history should be clipped");
     assert_eq!(fitted.messages.as_slice().len(), 3);
     assert!(
-        fitted.messages.as_slice()[1].content[0].data["value"]
+        fitted.messages.as_slice()[1].parts[0].data["value"]
             .as_str()
             .unwrap()
             .starts_with("[Session summary]")
     );
     assert_eq!(
-        fitted.messages.as_slice()[2].content[0].data["value"],
+        fitted.messages.as_slice()[2].parts[0].data["value"],
         "current question"
     );
 }
@@ -559,17 +571,17 @@ fn context_limit_keeps_summary_and_newest_message() {
 #[test]
 fn context_limit_reports_when_pinned_messages_do_not_fit() {
     let mut system = Message::new(Role::System);
-    system.content.push(Part {
+    system.parts.push(Part {
         r#type: "text".into(),
-        data: halo::agent::model::content::part::object(json!({"value": "a long system instruction"})),
+        data: halo::agent::model::parts::object(json!({"value": "a long system instruction"})),
         mime_type: None,
     });
     let request = Request {
         messages: Messages::new([system, {
             let mut user = Message::new(Role::User);
-            user.content.push(Part {
+            user.parts.push(Part {
                 r#type: "text".into(),
-                data: halo::agent::model::content::part::object(json!({"value":"question"})),
+                data: halo::agent::model::parts::object(json!({"value":"question"})),
                 mime_type: None,
             });
             user
@@ -577,7 +589,7 @@ fn context_limit_reports_when_pinned_messages_do_not_fit() {
         ..Request::default()
     };
     let error = fit_request(request, Some(1)).expect_err("limit must be enforced");
-    assert_eq!(error.code, "CONTEXT_LENGTH_EXCEEDED");
+    assert_eq!(error.code.as_str(), "CONTEXT_LENGTH_EXCEEDED");
 }
 
 #[tokio::test]

@@ -50,6 +50,12 @@ pub(crate) fn checkpoint_snapshot<M: Chat>(
     })
     .unwrap_or_else(|_| json!({}));
     snapshot["query"] = serde_json::to_value(&state.query).unwrap_or(Value::Null);
+    snapshot["session_id"] = state
+        .query
+        .metadata
+        .get("session_id")
+        .cloned()
+        .unwrap_or(Value::Null);
     snapshot["task_base"] = serde_json::to_value(&state.task_base).unwrap_or(Value::Null);
     snapshot["iteration"] = json!(state.iteration.load(Ordering::Relaxed));
     snapshot["plan_execution"] = json!(state.plan_execution);
@@ -60,18 +66,22 @@ pub(crate) fn checkpoint_snapshot<M: Chat>(
     snapshot
 }
 
-pub(crate) fn checkpoint_id(metadata: &Map<String, Value>) -> Result<i64, Error> {
-    let id = metadata
+pub(crate) fn checkpoint_id(metadata: &Map<String, Value>) -> Result<(i64, i64), Error> {
+    let session_id = metadata
+        .get("session_id")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "checkpoint requires session_id"))?;
+    let chat_id = metadata
         .get("chat_id")
         .and_then(Value::as_i64)
         .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "checkpoint requires chat_id"))?;
-    if id <= 0 {
+    if session_id <= 0 || chat_id <= 0 {
         return Err(Error::new(
             "INVALID_ARGUMENTS",
-            "checkpoint chat_id must be positive",
+            "checkpoint session_id and chat_id must be positive",
         ));
     }
-    Ok(id)
+    Ok((session_id, chat_id))
 }
 
 pub(crate) fn save_checkpoint<M: Chat>(
@@ -85,15 +95,16 @@ pub(crate) fn save_checkpoint<M: Chat>(
     async move {
         if crate::runtime::agent::scope::capture(snapshot.clone()) {
             Ok(())
-        } else if let (Some(save), Some(id)) = (save, id) {
-            save.save(id, snapshot, Cancellation::new()).await
+        } else if let (Some(save), Some((session_id, chat_id))) = (save, id) {
+            save.save(session_id, chat_id, snapshot, Cancellation::new())
+                .await
         } else {
             Ok(())
         }
     }
 }
 
-pub(crate) fn restore_output<M: Chat>(state: &mut ReActState<M>) -> Result<(), Error> {
+pub(crate) fn load_output<M: Chat>(state: &mut ReActState<M>) -> Result<(), Error> {
     crate::runtime::agent::model_steps::validate_owner(
         &state.steps,
         state.completion.as_ref(),
@@ -130,10 +141,7 @@ pub(crate) fn restore_output<M: Chat>(state: &mut ReActState<M>) -> Result<(), E
     Ok(())
 }
 
-pub(crate) fn restore_state<M: Chat>(
-    state: &mut ReActState<M>,
-    snapshot: Value,
-) -> Result<(), Error> {
+pub(crate) fn load_state<M: Chat>(state: &mut ReActState<M>, snapshot: Value) -> Result<(), Error> {
     fn field<T: serde::de::DeserializeOwned>(snapshot: &Value, name: &str) -> Result<T, Error> {
         serde_json::from_value(snapshot[name].clone())
             .map_err(|_| invalid_checkpoint(&format!("invalid Agent checkpoint field: {name}")))
@@ -144,7 +152,7 @@ pub(crate) fn restore_state<M: Chat>(
     state.iteration = Arc::new(AtomicUsize::new(field(&snapshot, "iteration")?));
     state.plan_execution = field(&snapshot, "plan_execution")?;
     state.plan_finalizing = field(&snapshot, "plan_finalizing")?;
-    state.root = crate::runtime::agent::subagent::Root::restore(&snapshot)?;
+    state.root = crate::runtime::agent::subagent::Root::load(&snapshot)?;
     state.tool_results = field(&snapshot, "tool_results")?;
     state.steps = snapshot
         .get("steps")
@@ -167,7 +175,7 @@ pub(crate) fn restore_state<M: Chat>(
         .transpose()
         .map_err(|_| invalid_checkpoint("invalid Model planning control"))?
         .flatten();
-    restore_output(state)?;
+    load_output(state)?;
     state.waits = snapshot
         .get("waits")
         .cloned()
@@ -175,7 +183,7 @@ pub(crate) fn restore_state<M: Chat>(
         .transpose()
         .map_err(|_| invalid_checkpoint("invalid saved waiting locators"))?
         .unwrap_or_default();
-    tools::restore(state)?;
+    tools::load(state)?;
     // A parent waiting on a child is resumed by replaying only the registered
     // child hand-off.  The parent model is not called again for that Call,
     // and a committed tool result always wins over a stale pending entry.
@@ -316,7 +324,7 @@ pub(crate) fn is_external_wait_snapshot(snapshot: &Value) -> bool {
         return false;
     }
     let waiting_child =
-        crate::runtime::agent::subagent::Root::restore(snapshot).is_ok_and(|root| root.pending());
+        crate::runtime::agent::subagent::Root::load(snapshot).is_ok_and(|root| root.pending());
     let waiting_tool = snapshot
         .get("steps")
         .and_then(Value::as_array)

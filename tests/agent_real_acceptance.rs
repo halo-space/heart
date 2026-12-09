@@ -66,7 +66,7 @@ fn live_clock(calls: Arc<AtomicUsize>) -> LiveClock {
     }
 }
 
-fn next_permission_reply_id() -> i64 {
+fn next_permission_id() -> i64 {
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(8_139_000);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -111,7 +111,7 @@ fn live_ask_agent(
         .model(live_vllm_chat())
         .permission(permission)
         .checkpoint(checkpoint)
-        .with_id_fn(next_permission_reply_id)
+        .with_id_fn(next_permission_id)
         .system_prompt(
             "必须调用 current_time 获取真实 Unix 时间戳。权限批准后才会执行工具；最终回答只能使用工具返回的时间戳。",
         )
@@ -234,22 +234,38 @@ impl Tool for LiveEvalWeather {
 struct RejectWaitingCheckpoint(halo::agent::core::checkpoint::Memory);
 
 impl halo::agent::checkpoint::Checkpoint for RejectWaitingCheckpoint {
-    async fn load(&self, id: i64, cancellation: &Cancellation) -> Result<Value, Error> {
-        self.0.load(id, cancellation).await
+    async fn load(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        cancellation: &Cancellation,
+    ) -> Result<Value, Error> {
+        self.0.load(session_id, chat_id, cancellation).await
     }
 
-    async fn save(&self, id: i64, state: Value, cancellation: &Cancellation) -> Result<(), Error> {
+    async fn save(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        state: Value,
+        cancellation: &Cancellation,
+    ) -> Result<(), Error> {
         if state["status"] == "waiting" {
             return Err(Error::new(
                 "INTERNAL",
                 "injected waiting Checkpoint persistence failure",
             ));
         }
-        self.0.save(id, state, cancellation).await
+        self.0.save(session_id, chat_id, state, cancellation).await
     }
 
-    async fn delete(&self, id: i64, cancellation: &Cancellation) -> Result<(), Error> {
-        self.0.delete(id, cancellation).await
+    async fn delete(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        cancellation: &Cancellation,
+    ) -> Result<(), Error> {
+        self.0.delete(session_id, chat_id, cancellation).await
     }
 }
 
@@ -352,7 +368,7 @@ async fn real_react_agent_uses_a_live_tool_result() {
             && message.role == halo::agent::message::Role::Assistant
         {
             final_text = message
-                .content
+                .parts
                 .iter()
                 .filter(|part| part.r#type == "text")
                 .filter_map(|part| part.data.get("value").and_then(Value::as_str))
@@ -438,14 +454,14 @@ async fn real_react_max_iters_is_saved_and_restored_without_replaying_work() {
     assert!(
         first
             .iter()
-            .any(|event| matches!(event, Err(error) if error.code == "MAX_ITERS")),
+            .any(|event| matches!(event, Err(error) if error.code.as_str() == "MAX_ITERS")),
         "the real ReAct run must stop at max_iters: {first:?}"
     );
     assert_eq!(model_calls.load(Ordering::SeqCst), 1);
     assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
 
     let saved = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(8_139_002, chat_id, &Cancellation::new())
         .await
         .expect("save the capped ReAct Checkpoint");
     assert_eq!(saved["status"], "failed");
@@ -467,13 +483,13 @@ async fn real_react_max_iters_is_saved_and_restored_without_replaying_work() {
     assert!(
         restored
             .iter()
-            .any(|event| matches!(event, Err(error) if error.code == "MAX_ITERS")),
+            .any(|event| matches!(event, Err(error) if error.code.as_str() == "MAX_ITERS")),
         "the restored run must keep the exhausted budget: {restored:?}"
     );
     assert_eq!(model_calls.load(Ordering::SeqCst), 1);
     assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
     let restored_state = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(8_139_002, chat_id, &Cancellation::new())
         .await
         .expect("retain the exhausted ReAct Checkpoint");
     assert_eq!(restored_state["iteration"], 1);
@@ -538,7 +554,7 @@ async fn real_model_emits_and_executes_a_multi_tool_batch() {
             && message.role == halo::agent::message::Role::Assistant
         {
             let tool_calls = message
-                .content
+                .parts
                 .iter()
                 .filter(|part| part.r#type == "tool_call")
                 .count();
@@ -581,7 +597,7 @@ async fn real_react_agent_uses_its_builtin_plan_for_independent_live_tasks() {
             active: Arc::clone(&active),
             peak: Arc::clone(&peak),
         })
-        .with_id_fn(next_permission_reply_id)
+        .with_id_fn(next_permission_id)
         .with_max_concurrency(2)
         .checkpoint(Arc::clone(&checkpoint))
         .build()
@@ -612,7 +628,7 @@ async fn real_react_agent_uses_its_builtin_plan_for_independent_live_tasks() {
         "read the live working directory"
     );
     let saved = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(8_139_102, chat_id, &Cancellation::new())
         .await
         .expect("complete Agent Checkpoint");
     assert_eq!(saved["status"], "succeeded");
@@ -785,7 +801,7 @@ async fn real_tool_permission_ask_waits_for_reply_before_the_live_side_effect() 
         .model(model)
         .permission(permission)
         .checkpoint(checkpoint.clone())
-        .with_id_fn(next_permission_reply_id)
+        .with_id_fn(next_permission_id)
         .system_prompt(
             "必须调用 current_time 获取真实 Unix 时间戳。权限批准后才会执行工具；最终回答只能使用工具返回的时间戳。",
         )
@@ -806,23 +822,24 @@ async fn real_tool_permission_ask_waits_for_reply_before_the_live_side_effect() 
         .run(session_id, chat_id, input, true, cancellation.clone())
         .await
         .expect("start real permission run");
-    let mut reply_id = None;
     while let Some(event) = tokio::time::timeout(std::time::Duration::from_secs(60), events.next())
         .await
         .expect("real model must reach the permission question")
     {
         let event = event.expect("permission event");
-        if let Event::Complete { message, .. } = event
-            && let Some(id) = message.metadata.get("reply_id").and_then(Value::as_i64)
-        {
-            reply_id = Some(id);
+        if matches!(
+            event,
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        ) {
             break;
         }
     }
-    let reply_id = reply_id.expect("Permission Ask must publish a reply_id");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "Ask must gate the Tool");
     let waiting = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(8_139_402, chat_id, &Cancellation::new())
         .await
         .expect("saved waiting scene");
     assert_eq!(waiting["status"], "waiting");
@@ -833,16 +850,17 @@ async fn real_tool_permission_ask_waits_for_reply_before_the_live_side_effect() 
         .find(|step| step["kind"] == "tool")
         .expect("waiting Tool Step");
     assert_eq!(tool_step["status"], "waiting");
-    assert_eq!(tool_step["waits"][reply_id.to_string()]["kind"], "approval");
-    assert_eq!(
-        tool_step["waits"][reply_id.to_string()]["status"],
-        "waiting"
-    );
+    let wait = tool_step["waits"]
+        .as_object()
+        .and_then(|waits| waits.values().next())
+        .expect("waiting Tool record");
+    assert_eq!(wait["kind"], "approval");
+    assert_eq!(wait["status"], "waiting");
     assert_eq!(authorizations.lock().unwrap().len(), 1);
 
     let reply = Input {
         metadata: serde_json::from_value(json!({
-            "chat_id":chat_id,"session_id":session_id,"reply_id":reply_id
+            "chat_id":chat_id,"session_id":session_id
         }))
         .expect("valid reply identity"),
         payload: vec![Payload {
@@ -852,12 +870,7 @@ async fn real_tool_permission_ask_waits_for_reply_before_the_live_side_effect() 
         }],
     };
     agent
-        .reply(
-            session_id,
-            chat_id,
-            halo::agent::Messages::from(reply),
-            cancellation,
-        )
+        .reply(session_id, chat_id, reply, cancellation)
         .await
         .expect("deliver explicit approval");
     let tail = tokio::time::timeout(std::time::Duration::from_secs(180), async {
@@ -870,9 +883,12 @@ async fn real_tool_permission_ask_waits_for_reply_before_the_live_side_effect() 
     let final_message = tail
         .iter()
         .filter_map(|event| match event.as_ref().unwrap() {
-            Event::Complete { message, .. }
-                if message.role == halo::agent::message::Role::Assistant
-                    && !message.metadata.contains_key("reply_id") =>
+            Event::Complete {
+                message,
+                finish_reason,
+                ..
+            } if message.role == halo::agent::message::Role::Assistant
+                && finish_reason.is_some() =>
             {
                 Some(message)
             }
@@ -881,7 +897,7 @@ async fn real_tool_permission_ask_waits_for_reply_before_the_live_side_effect() 
         .next_back()
         .expect("model must answer after the live Tool result");
     let final_text: String = final_message
-        .content
+        .parts
         .iter()
         .filter(|part| part.r#type == "text")
         .filter_map(|part| part.data.get("value").and_then(Value::as_str))
@@ -924,7 +940,7 @@ async fn real_model_requires_new_approval_after_tool_before_changes_call_argumen
         .model(live_vllm_chat())
         .permission(permission)
         .checkpoint(checkpoint)
-        .with_id_fn(next_permission_reply_id)
+        .with_id_fn(next_permission_id)
         .system_prompt(
             "必须调用 lookup_city，参数 city 必须是 Beijing。若用户拒绝后续的权限申请，停止调用工具并简短说明无法继续。",
         )
@@ -952,20 +968,23 @@ async fn real_model_requires_new_approval_after_tool_before_changes_call_argumen
         .expect("real model should finish the approval flow")
     {
         let event = event.expect("Agent event");
-        if let Event::Complete { message, .. } = event
-            && let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64)
-        {
+        if matches!(
+            event,
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        ) {
             approvals += 1;
             assert!(approvals <= 2, "denial must not trigger an approval loop");
             agent
                 .reply(
                     session_id,
                     chat_id,
-                    halo::agent::Messages::from(Input {
+                    Input {
                         metadata: serde_json::from_value(json!({
                             "chat_id":chat_id,
-                            "session_id":session_id,
-                            "reply_id":reply_id
+                            "session_id":session_id
                         }))
                         .expect("valid approval identity"),
                         payload: vec![Payload {
@@ -973,7 +992,7 @@ async fn real_model_requires_new_approval_after_tool_before_changes_call_argumen
                             data: json!({"value":{"approved":approvals == 1}}),
                             mime_type: None,
                         }],
-                    }),
+                    },
                     Cancellation::new(),
                 )
                 .await
@@ -1027,7 +1046,7 @@ async fn real_chat_agent_waits_for_tool_approval_then_executes_the_live_tool() {
         )
         .tools(live_clock(Arc::clone(&calls)))
         .permission(permission)
-        .with_id_fn(next_permission_reply_id)
+        .with_id_fn(next_permission_id)
         .checkpoint(checkpoint.clone())
         .build()
         .expect("build real Chat Agent with Ask Permission");
@@ -1055,21 +1074,25 @@ async fn real_chat_agent_waits_for_tool_approval_then_executes_the_live_tool() {
             .await
             .expect("start real Chat Agent run"),
     );
-    let reply_id = loop {
+    loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(90), events.next())
             .await
             .expect("real Chat Agent should reach its approval wait")
             .expect("Chat Agent should emit an event")
             .expect("real Chat Agent event should succeed");
-        if let Event::Complete { message, .. } = event
-            && let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64)
-        {
-            break reply_id;
+        if matches!(
+            event,
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        ) {
+            break;
         }
-    };
+    }
     assert_eq!(calls.load(Ordering::SeqCst), 0, "Ask gates the real Tool");
     let waiting = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(8_139_402, chat_id, &Cancellation::new())
         .await
         .expect("Chat approval Checkpoint exists");
     assert_eq!(waiting["status"], "waiting");
@@ -1078,11 +1101,10 @@ async fn real_chat_agent_waits_for_tool_approval_then_executes_the_live_tool() {
         .reply(
             session_id,
             chat_id,
-            halo::agent::Messages::from(Input {
+            Input {
                 metadata: serde_json::from_value(json!({
                     "chat_id":chat_id,
-                    "session_id":session_id,
-                    "reply_id":reply_id
+                    "session_id":session_id
                 }))
                 .expect("valid approval identity"),
                 payload: vec![Payload {
@@ -1090,7 +1112,7 @@ async fn real_chat_agent_waits_for_tool_approval_then_executes_the_live_tool() {
                     data: json!({"value":{"approved":true}}),
                     mime_type: None,
                 }],
-            }),
+            },
             Cancellation::new(),
         )
         .await
@@ -1104,7 +1126,7 @@ async fn real_chat_agent_waits_for_tool_approval_then_executes_the_live_tool() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(authorizations.lock().unwrap().len(), 1);
     let completed = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("Chat Agent completion Checkpoint exists");
     assert_eq!(completed["status"], "succeeded");
@@ -1147,21 +1169,25 @@ async fn real_agent_restores_a_saved_tool_approval_with_a_fresh_instance() {
             .await
             .expect("start real model run"),
     );
-    let reply_id = loop {
+    loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(60), events.next())
             .await
             .expect("real model must reach its approval question")
             .expect("Agent emits the approval question")
             .expect("model event succeeds");
-        if let Event::Complete { message, .. } = event
-            && let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64)
-        {
-            break reply_id;
+        if matches!(
+            event,
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        ) {
+            break;
         }
-    };
+    }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     let waiting = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("approval Checkpoint exists before interruption");
     assert_eq!(waiting["status"], "waiting");
@@ -1170,7 +1196,7 @@ async fn real_agent_restores_a_saved_tool_approval_with_a_fresh_instance() {
     let restored = live_ask_agent(checkpoint.clone(), Arc::clone(&calls), authorizations);
     let reply = Input {
         metadata: serde_json::from_value(json!({
-            "chat_id":chat_id,"session_id":session_id,"reply_id":reply_id
+            "chat_id":chat_id,"session_id":session_id
         }))
         .expect("valid reply identity"),
         payload: vec![Payload {
@@ -1199,16 +1225,13 @@ async fn real_agent_restores_a_saved_tool_approval_with_a_fresh_instance() {
             .expect("restored approval event");
     assert!(matches!(
         restored_question,
-        Event::Complete { ref message, .. }
-            if message.metadata.get("reply_id").and_then(Value::as_i64) == Some(reply_id)
+        Event::Complete {
+            finish_reason: None,
+            ..
+        }
     ));
     restored
-        .reply(
-            session_id,
-            chat_id,
-            halo::agent::Messages::from(reply),
-            Cancellation::new(),
-        )
+        .reply(session_id, chat_id, reply, Cancellation::new())
         .await
         .expect("submit approval to the restored Agent");
     let mut final_text = String::new();
@@ -1216,12 +1239,16 @@ async fn real_agent_restores_a_saved_tool_approval_with_a_fresh_instance() {
         .await
         .expect("restored real Agent should finish")
     {
-        if let Event::Complete { message, .. } = event.expect("restored Agent event")
+        if let Event::Complete {
+            message,
+            finish_reason,
+            ..
+        } = event.expect("restored Agent event")
             && message.role == halo::agent::message::Role::Assistant
-            && !message.metadata.contains_key("reply_id")
+            && finish_reason.is_some()
         {
             final_text = message
-                .content
+                .parts
                 .iter()
                 .filter(|part| part.r#type == "text")
                 .filter_map(|part| part.data.get("value").and_then(Value::as_str))
@@ -1239,7 +1266,7 @@ async fn real_agent_restores_a_saved_tool_approval_with_a_fresh_instance() {
         "the real model answers after the Tool"
     );
     let final_state = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("restored completion Checkpoint exists");
     assert_eq!(final_state["status"], "succeeded");
@@ -1281,7 +1308,7 @@ async fn real_model_approval_is_not_published_when_waiting_checkpoint_save_fails
         .model(live_vllm_chat())
         .permission(permission)
         .checkpoint(checkpoint.clone())
-        .with_id_fn(next_permission_reply_id)
+        .with_id_fn(next_permission_id)
         .system_prompt(
             "必须调用 current_time 获取真实 Unix 时间戳。权限批准后才会执行工具；最终回答只能使用工具返回的时间戳。",
         )
@@ -1316,8 +1343,12 @@ async fn real_model_approval_is_not_published_when_waiting_checkpoint_save_fails
                 saw_persistence_error = true;
             }
             Err(error) => panic!("unexpected Agent error: {error}"),
-            Ok(Event::Complete { message, .. }) => assert!(
-                !message.metadata.contains_key("reply_id"),
+            Ok(Event::Complete {
+                message: _,
+                finish_reason,
+                ..
+            }) => assert!(
+                finish_reason.is_some(),
                 "a question whose waiting Checkpoint failed must not be actionable"
             ),
             Ok(_) => {}
@@ -1335,7 +1366,7 @@ async fn real_model_approval_is_not_published_when_waiting_checkpoint_save_fails
     );
     assert_eq!(authorizations.lock().unwrap().len(), 1);
     let saved = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("terminal failure scene remains readable");
     assert_eq!(saved["status"], "failed");
@@ -1385,7 +1416,7 @@ async fn real_child_approval_is_not_published_when_outer_waiting_checkpoint_fail
         )
         .subagents([child])
         .checkpoint(checkpoint.clone())
-        .with_id_fn(next_permission_reply_id)
+        .with_id_fn(next_permission_id)
         .build()
         .expect("build real parent Agent with failing Checkpoint");
 
@@ -1407,8 +1438,12 @@ async fn real_child_approval_is_not_published_when_outer_waiting_checkpoint_fail
                 saw_persistence_error = true;
             }
             Err(error) => panic!("unexpected parent/child Agent error: {error}"),
-            Ok(Event::Complete { message, .. }) => assert!(
-                !message.metadata.contains_key("reply_id"),
+            Ok(Event::Complete {
+                message: _,
+                finish_reason,
+                ..
+            }) => assert!(
+                finish_reason.is_some(),
                 "a nested question is not actionable until the outer Checkpoint is durable"
             ),
             Ok(_) => {}
@@ -1425,7 +1460,7 @@ async fn real_child_approval_is_not_published_when_outer_waiting_checkpoint_fail
         "the nested Tool must not run before an actionable approval is durably saved"
     );
     let saved = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(8_139_402, chat_id, &Cancellation::new())
         .await
         .expect("failed terminal scene remains readable");
     assert_eq!(saved["status"], "failed");
@@ -1483,11 +1518,11 @@ async fn real_model_resumes_a_waiting_tool_evaluation_without_repeating_the_tool
         .expect("start real Tool evaluation run")
         .collect::<Vec<_>>()
         .await;
-    assert!(matches!(events.last(), Some(Err(error)) if error.code == "WAITING"));
+    assert!(matches!(events.last(), Some(Err(error)) if error.code.as_str() == "WAITING"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(evals.load(Ordering::SeqCst), 1);
     let waiting = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("Tool evaluation waiting Checkpoint");
     assert_eq!(waiting["status"], "waiting");
@@ -1530,14 +1565,11 @@ async fn real_model_resumes_a_waiting_tool_evaluation_without_repeating_the_tool
         .next_back()
         .expect("real model final answer after evaluation resumes");
     assert!(
-        final_answer
-            .content
-            .iter()
-            .any(|part| part.r#type == "text"),
+        final_answer.parts.iter().any(|part| part.r#type == "text"),
         "real model should turn the evaluated tool result into a final answer"
     );
     let completed = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("completed Tool evaluation Checkpoint");
     let tool = completed["steps"]
@@ -1623,7 +1655,7 @@ async fn real_agent_calls_a_live_mcp_stdio_service() {
             && message.role == halo::agent::message::Role::Assistant
         {
             let text = message
-                .content
+                .parts
                 .iter()
                 .filter_map(|part| part.data.get("value").and_then(|value| value.as_str()))
                 .collect::<String>();
@@ -1707,7 +1739,7 @@ async fn real_deepseek_agent_calls_a_live_mcp_stdio_service() {
             && message.role == halo::agent::message::Role::Assistant
         {
             let text = message
-                .content
+                .parts
                 .iter()
                 .filter(|part| part.r#type == "text")
                 .filter_map(|part| part.data.get("value").and_then(|value| value.as_str()))

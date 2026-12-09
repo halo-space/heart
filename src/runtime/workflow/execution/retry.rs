@@ -5,6 +5,7 @@
 use super::subgraph::{SubgraphScenes, retry_graph_state, run_subgraph};
 use super::*;
 use crate::Cancellation;
+use crate::components::message::Role;
 use std::time::Duration;
 
 pub(super) fn committed_tool_facts(execution: &node::Execution) -> node::Attempt {
@@ -122,14 +123,13 @@ async fn wait_retry(
     crate::cancellation::check(cancellation)
 }
 
-// The final argument is the already committed ToolNode context restored from
+// The final argument is the already committed Node context restored from
 // Checkpoint; keeping it alongside the retry inputs makes recovery explicit.
 #[allow(clippy::too_many_arguments)]
 #[doc(hidden)]
 pub(crate) fn invoke_with_retry(
     target: Target,
     input: Value,
-    view: View,
     cancellation: crate::Cancellation,
     retry: graph::RetryPolicy,
     next_exec_id: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -155,7 +155,7 @@ pub(crate) fn invoke_with_retry(
                 graph: None,
             };
         }
-        // ToolNode-only committed call facts. They remain private to this one
+        // Node-only committed call facts. They remain private to this one
         // logical execution and are restored from all saved Attempts on recovery;
         // ordinary Nodes keep the unchanged single-call path.
         let mut committed_tool_facts = committed;
@@ -173,24 +173,6 @@ pub(crate) fn invoke_with_retry(
         // the original execution's retry budget; recovery never resets it.
         for offset in 0..=retry.max_retries.saturating_sub(attempt_start) {
             let idx = attempt_start.saturating_add(offset);
-            let mut current_view = view.clone();
-            current_view.attempt_idx = Some(idx);
-            current_view.status = crate::components::node::Status::Running;
-            if !attempts.is_empty() {
-                current_view.attempts = attempts
-                    .iter()
-                    .filter_map(|attempt| serde_json::to_value(attempt).ok())
-                    .collect();
-            }
-            if let Some(previous) = attempts.last() {
-                current_view.error = previous
-                    .error
-                    .as_ref()
-                    .and_then(|error| serde_json::to_value(error).ok());
-            }
-            if current_view.result.is_none() && !committed_tool_facts.messages.is_empty() {
-                current_view.result = serde_json::to_value(&committed_tool_facts.messages).ok();
-            }
             let mut attempt = node::Attempt {
                 idx,
                 status: node::status::attempt::Status::Running,
@@ -237,7 +219,7 @@ pub(crate) fn invoke_with_retry(
                                 };
                                 attempt.messages = failure.completed;
                                 attempt.steps = failure.steps;
-                                if failure.error.code == "WAITING" {
+                                if failure.error.code == crate::ErrorCode::Waiting {
                                     attempt.status = node::status::attempt::Status::Waiting;
                                     attempts.push(attempt);
                                     return Invocation {
@@ -250,13 +232,7 @@ pub(crate) fn invoke_with_retry(
                             }
                         }
                     } else {
-                        executor
-                            .call_with_view(
-                                input.clone(),
-                                cancellation.clone(),
-                                current_view.clone(),
-                            )
-                            .await
+                        executor.call(input.clone(), cancellation.clone()).await
                     }
                 }
                 Target::Agent(executor, restore) => {
@@ -315,12 +291,7 @@ pub(crate) fn invoke_with_retry(
                     }
                     let run = events::with_attempt(
                         idx,
-                        executor.call(
-                            agent_input,
-                            cancellation.clone(),
-                            restore.clone(),
-                            current_view.clone(),
-                        ),
+                        executor.call(agent_input, cancellation.clone(), restore.clone()),
                     )
                     .await;
                     attempt.steps = run.steps;
@@ -347,7 +318,7 @@ pub(crate) fn invoke_with_retry(
                         // an external wait.  Translate it at the Workflow
                         // boundary into the same Signal used by ordinary Nodes;
                         // it must never consume retry budget or become a failure.
-                        Err(error) if error.code == "WAITING" => {
+                        Err(error) if error.code == crate::ErrorCode::Waiting => {
                             let wait_id = agent_wait_id
                                 .as_deref()
                                 .or(error.details.as_deref())
@@ -390,7 +361,7 @@ pub(crate) fn invoke_with_retry(
                             };
                         }
                         Err(failure) => {
-                            if failure.error.code == "WAITING" {
+                            if failure.error.code == crate::ErrorCode::Waiting {
                                 let Some(state) = failure.state else {
                                     attempt.status = node::status::attempt::Status::Failed;
                                     let error = Error::new(
@@ -487,7 +458,7 @@ pub(crate) fn invoke_with_retry(
                     };
                 }
                 Err(error) => {
-                    if error.code == "CANCELLED" {
+                    if error.code == crate::ErrorCode::Cancelled {
                         attempt.status = node::status::attempt::Status::Cancelled;
                         attempts.push(attempt);
                         return Invocation {
@@ -522,7 +493,7 @@ pub(crate) fn invoke_with_retry(
                         // or a timer setup error separately.
                         return Invocation {
                             attempts,
-                            outcome: if error.code == "CANCELLED" {
+                            outcome: if error.code == crate::ErrorCode::Cancelled {
                                 Outcome::Cancelled
                             } else {
                                 Outcome::Failed(error)

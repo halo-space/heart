@@ -23,7 +23,7 @@ pub async fn ask(
     count: usize,
     cancellation: &crate::Cancellation,
 ) -> Result<crate::Messages, Error> {
-    super::reply::feedback::ask(question, count, cancellation).await
+    crate::runtime::reply::feedback::ask(question, count, cancellation).await
 }
 
 /// Inspect only current native containers, not business JSON or history.
@@ -267,7 +267,7 @@ fn step<'a>(owner: &'a Value, id: &str) -> Result<&'a Value, Error> {
 fn covered_steps(owner: &Value, covered: &[&Value]) -> Result<(), Error> {
     for step in owner["steps"].as_array().into_iter().flatten() {
         // A cancelled operation retains its unresolved question as history,
-        // but it is no longer an active external feedback consumer.
+        // but it is no longer an active external feedback handler.
         if step["status"] == "cancelled" {
             continue;
         }
@@ -328,7 +328,6 @@ pub(crate) fn validate(scene: &Value) -> Result<bool, Error> {
         .unwrap_or_default();
     let has_waits = !waits.is_empty();
     let mut positions = BTreeSet::new();
-    let mut replies = BTreeSet::new();
     let mut covered = Vec::new();
     for wait in waits {
         if wait.step.trim().is_empty()
@@ -347,15 +346,12 @@ pub(crate) fn validate(scene: &Value) -> Result<bool, Error> {
             return Err(invalid("waiting locator Step is not waiting"));
         }
         let mut unresolved = false;
-        for (reply_id, record) in step.waits {
+        for record in step.waits.values() {
             if record.validate().is_err() {
                 return Err(invalid("invalid Agent Step waiting record"));
             }
             if record.status == crate::runtime::agent::node::status::wait::Status::Waiting {
                 unresolved = true;
-                if !replies.insert(reply_id) {
-                    return Err(invalid("Agent waiting reply identity is ambiguous"));
-                }
             }
         }
         if !unresolved {
@@ -367,18 +363,6 @@ pub(crate) fn validate(scene: &Value) -> Result<bool, Error> {
 }
 
 /// A forwarded question must be backed by its own saved waiting facts.
-pub(crate) fn question(scene: &Value, id: i64) -> Result<bool, Error> {
-    if !validate(scene)? {
-        return Ok(false);
-    }
-    let waits: Vec<Wait> = serde_json::from_value(scene["waits"].clone())
-        .map_err(|_| invalid("invalid Agent waiting locator list"))?;
-    for wait in waits {
-        if scene_step(scene, &wait.nodes, &wait.step)?["waits"][id.to_string()]["status"]
-            == "waiting"
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+pub(crate) fn question(scene: &Value) -> Result<bool, Error> {
+    validate(scene)
 }

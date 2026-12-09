@@ -1,5 +1,7 @@
 use super::*;
-use crate::components::agent::Payload;
+use crate::components::model::parts::Part;
+use crate::message::Role;
+use crate::Messages;
 use serde_json::json;
 fn metadata() -> Map<String, Value> {
     Map::from_iter([
@@ -10,24 +12,26 @@ fn metadata() -> Map<String, Value> {
     ])
 }
 
-fn reply(reply_id: i64, approved: bool) -> Input {
-    Input {
-        metadata: Map::from_iter([
-            ("chat_id".into(), json!(101)),
-            ("session_id".into(), json!(202)),
-            ("agent_id".into(), json!(303)),
-            ("user_id".into(), json!(404)),
-            ("reply_id".into(), json!(reply_id)),
-        ]),
-        payload: vec![Payload {
-            r#type: "json".into(),
-            data: json!({"value":{"approved":approved}}),
-            mime_type: None,
-        }],
-    }
+fn reply(_question_id: i64, approved: bool) -> Message {
+    let mut message = Message::new(Role::User);
+    message.metadata = Map::from_iter([
+        ("chat_id".into(), json!(101)),
+        ("session_id".into(), json!(202)),
+        ("agent_id".into(), json!(303)),
+        ("user_id".into(), json!(404)),
+    ]);
+    message.parts.push(Part {
+        r#type: "json".into(),
+        data: json!({"value":{"approved":approved}})
+            .as_object()
+            .unwrap()
+            .clone(),
+        mime_type: None,
+    });
+    message
 }
 
-fn register(run: &Handle, id: i64) -> oneshot::Receiver<Input> {
+fn register(run: &Handle, id: i64) -> oneshot::Receiver<Message> {
     let (sender, receiver) = oneshot::channel();
     run.0.questions.lock().unwrap().insert(
         id,
@@ -63,42 +67,65 @@ fn tool_step(call: &Call) -> Step {
     }
 }
 
-fn approval_question(reply_id: i64) -> Message {
+fn approval_question(_question_id: i64) -> Message {
     let mut question = Message::new(Role::Assistant);
     question.metadata.insert("chat_id".into(), json!(101));
-    question.metadata.insert("reply_id".into(), json!(reply_id));
     question
 }
 
 #[test]
-fn live_reply_submission_enforces_identity_fifo_and_same_reply_idempotency() {
+fn response_requires_one_user_message_and_preserves_business_fields() {
+    let response = crate::components::agent::Input {
+        metadata: Map::from_iter([(String::from("source"), json!("channel"))]),
+        payload: vec![
+            crate::agent::Payload::text("confirmed"),
+            crate::agent::Payload {
+                r#type: "json".into(),
+                data: json!({"value":{"answer":"yes"}}),
+                mime_type: None,
+            },
+        ],
+    };
+    let message = crate::runtime::agent::identity::response(response, 202, 101).unwrap();
+    assert_eq!(message.role, Role::User);
+    assert_eq!(message.values["answer"], "yes");
+    assert_eq!(message.metadata["source"], "channel");
+    assert_eq!(message.metadata["session_id"], 202);
+    assert_eq!(message.metadata["chat_id"], 101);
+
+    assert_eq!(
+        crate::runtime::agent::identity::response(crate::components::agent::Input::default(), 202, 101)
+        .unwrap_err()
+        .code.as_str(), "INVALID_ARGUMENTS"
+    );
+}
+
+#[test]
+fn live_reply_submission_uses_fifo_and_same_question_idempotency() {
     let hub = Hub::default();
     let run = hub.start(metadata()).unwrap();
     let mut first = register(&run, 501);
     let _second = register(&run, 502);
 
-    let out_of_order = hub.submit(reply(502, true), &Cancellation::new());
-    assert_eq!(out_of_order.unwrap_err().code, "CONFLICT");
-    assert!(first.try_recv().is_err());
+    let out_of_order = reply(502, true);
+    hub.submit(out_of_order.clone(), &Cancellation::new()).unwrap();
+    assert_eq!(first.try_recv().unwrap(), out_of_order);
 
     let mut wrong_owner = reply(501, true);
     wrong_owner.metadata.insert("user_id".into(), json!(999));
     assert_eq!(
         hub.submit(wrong_owner, &Cancellation::new())
             .unwrap_err()
-            .code,
-        "CONFLICT"
+            .code.as_str(), "CONFLICT"
     );
 
     let accepted = reply(501, true);
     hub.submit(accepted.clone(), &Cancellation::new()).unwrap();
-    assert_eq!(first.try_recv().unwrap(), accepted);
     hub.submit(accepted, &Cancellation::new()).unwrap();
     assert_eq!(
         hub.submit(reply(501, false), &Cancellation::new())
             .unwrap_err()
-            .code,
-        "CONFLICT"
+            .code.as_str(), "CONFLICT"
     );
 }
 
@@ -108,11 +135,13 @@ fn invalid_approval_does_not_consume_the_presented_question() {
     let run = hub.start(metadata()).unwrap();
     let mut receiver = register(&run, 501);
     let mut invalid = reply(501, true);
-    invalid.payload[0].data = json!({"value":{"approved":"yes"}});
+    invalid.parts[0].data = json!({"value":{"approved":"yes"}})
+        .as_object()
+        .unwrap()
+        .clone();
 
     assert_eq!(
-        hub.submit(invalid, &Cancellation::new()).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        hub.submit(invalid, &Cancellation::new()).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
     assert!(receiver.try_recv().is_err());
     assert_eq!(run.0.order.lock().unwrap().front(), Some(&501));
@@ -128,8 +157,7 @@ fn closed_live_run_rejects_late_replies() {
     assert_eq!(
         hub.submit(reply(501, true), &Cancellation::new())
             .unwrap_err()
-            .code,
-        "NOT_FOUND"
+            .code.as_str(), "NOT_FOUND"
     );
     assert!(hub.ensure_idle(&metadata()).is_ok());
 }
@@ -138,8 +166,8 @@ fn closed_live_run_rejects_late_replies() {
 fn one_chat_id_cannot_own_two_live_runs() {
     let hub = Hub::default();
     let first = hub.start(metadata()).unwrap();
-    assert_eq!(hub.ensure_idle(&metadata()).unwrap_err().code, "CONFLICT");
-    assert_eq!(hub.start(metadata()).err().unwrap().code, "CONFLICT");
+    assert_eq!(hub.ensure_idle(&metadata()).unwrap_err().code.as_str(), "CONFLICT");
+    assert_eq!(hub.start(metadata()).err().unwrap().code.as_str(), "CONFLICT");
 
     first.close();
     assert!(hub.ensure_idle(&metadata()).is_ok());
@@ -147,7 +175,7 @@ fn one_chat_id_cannot_own_two_live_runs() {
 }
 
 #[tokio::test]
-async fn a_run_rejects_reusing_a_reply_id_for_a_second_question() {
+async fn a_run_rejects_reusing_a_question_id_for_a_second_question() {
     fn fixed_id() -> i64 {
         501
     }
@@ -168,8 +196,7 @@ async fn a_run_rejects_reusing_a_reply_id_for_a_second_question() {
         )
         .await
         .unwrap_err()
-        .code,
-        "CONFLICT"
+        .code.as_str(), "CONFLICT"
     );
 
     let mut context = Context::from_waker(futures_util::task::noop_waker_ref());
@@ -183,13 +210,16 @@ async fn a_run_rejects_reusing_a_reply_id_for_a_second_question() {
         panic!("the first approval question should be queued for its owner");
     };
     assert_eq!(id, 501);
-    assert_eq!(presented.metadata["reply_id"], json!(501));
+    assert!(presented
+        .metadata
+        .keys()
+        .all(|key| key == "chat_id" || !key.ends_with("_id")));
     drop(ack);
     drop(first);
 }
 
 #[tokio::test]
-async fn closing_the_root_releases_a_nested_question_consumer() {
+async fn closing_the_root_releases_a_nested_question_handler() {
     fn id() -> i64 {
         701
     }
@@ -210,7 +240,7 @@ async fn closing_the_root_releases_a_nested_question_consumer() {
     assert!(futures_util::poll!(waiting.as_mut()).is_pending());
 
     root.close();
-    assert_eq!(waiting.await.unwrap_err().code, "CANCELLED");
+    assert_eq!(waiting.await.unwrap_err().code.as_str(), "CANCELLED");
 }
 
 #[tokio::test]
@@ -252,7 +282,7 @@ async fn closing_one_child_does_not_cancel_its_sibling_question() {
     assert!(futures_util::poll!(right_wait.as_mut()).is_pending());
 
     left.close();
-    assert_eq!(left_wait.await.unwrap_err().code, "CANCELLED");
+    assert_eq!(left_wait.await.unwrap_err().code.as_str(), "CANCELLED");
     hub.submit(reply(712, true), &cancellation).unwrap();
     assert!(futures_util::poll!(right_wait.as_mut()).is_pending());
     let Poll::Ready(Change::Answered { ack, .. }) = right.poll_change(&mut context) else {
@@ -279,8 +309,7 @@ fn closing_a_child_preserves_duplicate_semantics_for_an_accepted_reply() {
     assert_eq!(
         hub.submit(reply(713, false), &Cancellation::new())
             .unwrap_err()
-            .code,
-        "CONFLICT"
+            .code.as_str(), "CONFLICT"
     );
     root.close();
 }
@@ -328,7 +357,7 @@ async fn interleaved_nested_questions_share_fifo_without_crossing_owners() {
         };
         let event = apply(change, steps, waits, owner).unwrap();
         assert!(
-            matches!(event, Some(Event::Complete { message, .. }) if message.metadata.contains_key("reply_id"))
+            matches!(event, Some(Event::Complete { finish_reason: None, .. }))
         );
     }
     assert_eq!(
@@ -336,14 +365,9 @@ async fn interleaved_nested_questions_share_fifo_without_crossing_owners() {
         VecDeque::from([721, 722, 723])
     );
 
-    assert_eq!(
-        hub.submit(reply(722, true), &cancellation)
-            .unwrap_err()
-            .code,
-        "CONFLICT",
-        "a later sibling cannot skip the first question in the shared FIFO"
-    );
-    hub.submit(reply(721, true), &cancellation).unwrap();
+    // Replies do not carry a public locator. The first payload is always
+    // delivered to the current FIFO head, regardless of its old test label.
+    hub.submit(reply(722, true), &cancellation).unwrap();
     assert!(futures_util::poll!(first.as_mut()).is_pending());
     let Poll::Ready(answered) = left.poll_change(&mut context) else {
         panic!("the first reply should be delivered only to its left owner");
@@ -404,8 +428,7 @@ async fn cancelled_capacity_reacquisition_does_not_fabricate_a_held_slot() {
     cancellation.cancel();
 
     assert_eq!(
-        slot.acquire(&cancellation).await.unwrap_err().code,
-        "CANCELLED"
+        slot.acquire(&cancellation).await.unwrap_err().code.as_str(), "CANCELLED"
     );
     assert!(!slot.held());
     assert_eq!(permits.available_permits(), 0);
@@ -467,7 +490,7 @@ fn answer_transition_rejects_non_fifo_approval_without_mutating_runtime_facts() 
             .insert(id, Wait::new("approval", approval_question(id), 1).unwrap());
     }
     let mut steps = vec![step];
-    let mut waits = vec![crate::runtime::agent::wait::Wait {
+    let mut waits = vec![crate::runtime::wait::Wait {
         nodes: Vec::new(),
         step: "tool-0".into(),
     }];
@@ -485,10 +508,9 @@ fn answer_transition_rejects_non_fifo_approval_without_mutating_runtime_facts() 
         &run,
     );
 
-    assert_eq!(result.unwrap_err().code, "CONFLICT");
+    assert_eq!(result.unwrap_err().code.as_str(), "CONFLICT");
     assert_eq!(
-        acknowledged.try_recv().unwrap().unwrap_err().code,
-        "CONFLICT"
+        acknowledged.try_recv().unwrap().unwrap_err().code.as_str(), "CONFLICT"
     );
     assert_eq!(
         steps[0].status,
@@ -524,7 +546,7 @@ fn answer_transition_consumes_only_the_matching_fifo_head_and_records_feedback()
         Wait::new("approval", approval_question(501), 1).unwrap(),
     );
     let mut steps = vec![step];
-    let mut waits = vec![crate::runtime::agent::wait::Wait {
+    let mut waits = vec![crate::runtime::wait::Wait {
         nodes: Vec::new(),
         step: "tool-0".into(),
     }];

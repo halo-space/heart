@@ -11,7 +11,7 @@ use halo::{
     agent::core,
     agent::mcp::{Definition as McpDefinition, Server},
     agent::message::Role,
-    agent::model::content::part::Part,
+    agent::model::parts::Part,
     agent::skill::{Definition as SkillDefinition, Skill},
     agent::tool::{Call, Tool, ToolDefinition},
     agent::workspace::{Mode, Workspace},
@@ -29,7 +29,7 @@ fn definition(name: &str) -> ToolDefinition {
 
 fn message(role: Role, value: &str) -> Message {
     let mut message = Message::new(role);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value":value}).as_object().unwrap().clone(),
         mime_type: None,
@@ -158,7 +158,7 @@ async fn workspace_preserves_ready_tools_mcps_and_skills() {
         .execute(call("remote", json!({})), &cancellation)
         .await
         .unwrap();
-    assert_eq!(result.content[0].data["value"], "remote result");
+    assert_eq!(result.parts[0].data["value"], "remote result");
     let skills = Workspace::skill(&workspace, &cancellation).await.unwrap();
     assert_eq!(skills[0].name, "research");
 }
@@ -196,7 +196,7 @@ async fn bound_file_tools_share_one_backend_and_preserve_direct_errors() {
         )
         .await
         .unwrap_err();
-    assert_eq!(error.code, "NOT_FOUND");
+    assert_eq!(error.code.as_str(), "NOT_FOUND");
     let cancelled = Cancellation::new();
     cancelled.cancel();
     let error = capabilities
@@ -209,7 +209,7 @@ async fn bound_file_tools_share_one_backend_and_preserve_direct_errors() {
         )
         .await
         .unwrap_err();
-    assert_eq!(error.code, "CANCELLED");
+    assert_eq!(error.code.as_str(), "CANCELLED");
     let (result, _) = capabilities
         .execute(
             call("workspace_read", json!({"path":"notes/draft.txt"})),
@@ -237,7 +237,7 @@ fn conflicting_workspace_tool_names_are_rejected_before_model_execution() {
     let Err(error) = result else {
         panic!("duplicate tool name was accepted")
     };
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
 }
 
 // A contract fixture, not a database backend. It deliberately has no file
@@ -364,7 +364,7 @@ async fn definition_only_server_keeps_tool_validation_cancellation_and_results()
         )
         .await
         .unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     let cancellation = Cancellation::new();
     cancellation.cancel();
     assert_eq!(
@@ -375,7 +375,8 @@ async fn definition_only_server_keeps_tool_validation_cancellation_and_results()
             )
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -419,6 +420,6 @@ fn automatically_bound_operations_still_reject_custom_name_collisions() {
         let Err(error) = harness::builder().model(model).workspace(workspace).build() else {
             panic!("built-in operation collision was accepted");
         };
-        assert_eq!(error.code, "INVALID_ARGUMENTS");
+        assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     }
 }

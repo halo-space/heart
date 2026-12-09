@@ -218,7 +218,7 @@ impl Tool for Grep {
         let (paths, mut single_file) =
             match self.workspace.list(&args.path, true, cancellation).await {
                 Ok(paths) => (paths, None),
-                Err(error) if error.code == "INVALID_ARGUMENTS" => {
+                Err(error) if error.code == crate::ErrorCode::InvalidArguments => {
                     // Validate a file before filters can skip it: an absolute or
                     // traversal path must not become an empty successful search.
                     let bytes = self.workspace.read(&args.path, cancellation).await?;

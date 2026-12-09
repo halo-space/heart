@@ -7,17 +7,17 @@ use serde_json::Value;
 
 #[derive(Clone)]
 pub(crate) struct Scope {
-    restore: Arc<Mutex<Option<Value>>>,
+    load: Arc<Mutex<Option<Value>>>,
     latest: Arc<Mutex<Option<Arc<Value>>>>,
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
-    interaction: Option<crate::runtime::agent::reply::Handle>,
+    interaction: Option<crate::runtime::reply::Handle>,
     feedback: bool,
 }
 
 impl Scope {
-    pub(crate) fn new(restore: Option<Value>) -> Self {
+    pub(crate) fn new(snapshot: Option<Value>) -> Self {
         Self {
-            restore: Arc::new(Mutex::new(restore)),
+            load: Arc::new(Mutex::new(snapshot)),
             latest: Arc::new(Mutex::new(None)),
             id_fn: id_fn(),
             interaction: None,
@@ -38,14 +38,14 @@ impl Scope {
     }
     pub(crate) fn with_interaction(
         mut self,
-        interaction: Option<crate::runtime::agent::reply::Handle>,
+        interaction: Option<crate::runtime::reply::Handle>,
     ) -> Self {
         self.interaction = interaction;
         self
     }
 
-    pub(crate) fn take_restore(&self) -> Option<Value> {
-        self.restore.lock().ok()?.take()
+    pub(crate) fn take_load(&self) -> Option<Value> {
+        self.load.lock().ok()?.take()
     }
 
     pub(crate) fn capture(&self, state: Value) {
@@ -75,8 +75,8 @@ where
 }
 
 #[doc(hidden)]
-pub fn restore() -> Option<Value> {
-    CURRENT.try_with(Scope::take_restore).ok().flatten()
+pub fn load() -> Option<Value> {
+    CURRENT.try_with(Scope::take_load).ok().flatten()
 }
 
 /// Run configuration inherited by children, never a serialized generator.
@@ -84,7 +84,7 @@ pub(crate) fn id_fn() -> Option<crate::runtime::agent::identity::IdFn> {
     CURRENT.try_with(|scope| scope.id_fn.clone()).ok().flatten()
 }
 
-pub(crate) fn interaction() -> Option<crate::runtime::agent::reply::Handle> {
+pub(crate) fn interaction() -> Option<crate::runtime::reply::Handle> {
     CURRENT
         .try_with(|scope| scope.interaction.clone())
         .ok()

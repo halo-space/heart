@@ -7,8 +7,8 @@
 use futures_util::StreamExt;
 use halo::agent::core::provider::gemini::Gemini;
 use halo::agent::model::{
-    content::part::Part,
     multimodal::{self, Multimodal},
+    parts::Part,
     tts::{self, Tts},
 };
 use halo::agent::{Error, Message, Messages, event::Event, message::Role};
@@ -20,7 +20,7 @@ fn env(name: &str) -> Result<String, Error> {
 
 fn text_message(text: &str) -> Message {
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: Map::from_iter([(String::from("value"), json!(text))]),
         mime_type: None,
@@ -38,7 +38,7 @@ fn image_message(prompt: &str, source_kind: &str, source_value: &str, mime_type:
     } else {
         source_value
     };
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "image".into(),
         data: Map::from_iter([(
             String::from("source"),
@@ -69,7 +69,7 @@ async fn main() -> Result<(), Error> {
     while let Some(event) = audio_events.next().await {
         match event? {
             Event::Complete { message, .. } => {
-                println!("TTS complete: {} content part(s)", message.content.len());
+                println!("TTS complete: {} content part(s)", message.parts.len());
             }
             Event::Delta { .. } => {}
         }
@@ -101,7 +101,7 @@ async fn main() -> Result<(), Error> {
             Event::Complete { message, .. } => {
                 println!(
                     "multimodal complete: {} content part(s)",
-                    message.content.len()
+                    message.parts.len()
                 );
             }
             Event::Delta { .. } => {}

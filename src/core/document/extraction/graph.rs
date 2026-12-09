@@ -179,7 +179,7 @@ pub(super) fn decode_output(
             // Some adapters expose the complete JSON as text. Decode only
             // that complete response, never Delta or reasoning content.
             let text = message
-                .content
+                .parts
                 .iter()
                 .filter(|part| part.r#type == "text")
                 .filter_map(|part| part.data.get("value").and_then(Value::as_str))

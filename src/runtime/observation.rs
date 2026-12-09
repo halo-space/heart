@@ -46,16 +46,10 @@ pub(crate) fn observe_trace(trace: &Root, result: &Result<Event, Error>) {
                 properties.push(("finish_reason".into(), reason.clone()));
             }
             properties.extend(usage_properties(usage.as_ref()));
-            if let Some(reply_id) = message.metadata.get("reply_id").and_then(|v| v.as_i64()) {
-                properties.push(("reply_id".into(), reply_id.to_string()));
-            }
             // A non-tool assistant completion is the public Agent result. The
             // model span still retains every individual model response.
             if matches!(message.role, Role::Assistant)
-                && !message
-                    .content
-                    .iter()
-                    .any(|part| part.r#type == "tool_call")
+                && !message.parts.iter().any(|part| part.r#type == "tool_call")
             {
                 trace.property_json("agent.output", message);
             }
@@ -66,7 +60,7 @@ pub(crate) fn observe_trace(trace: &Root, result: &Result<Event, Error>) {
                 "event.error",
                 vec![
                     ("status".into(), "failed".into()),
-                    ("error_code".into(), error.code.clone()),
+                    ("error_code".into(), error.code.to_string()),
                     ("error_message".into(), error.message.clone()),
                 ],
             );
@@ -75,11 +69,10 @@ pub(crate) fn observe_trace(trace: &Root, result: &Result<Event, Error>) {
 }
 
 pub(crate) fn clear_source(message: &mut Message) {
-    // reply_id belongs to the runtime's question/feedback association, just
-    // as the other fields belong to execution observation. Neither is model
-    // context. Strip only top-level metadata: business content/values and
-    // the authoritative Input/Step waiting facts must remain untouched.
-    for key in ["chat_id", "node_id", "exec_id", "reply_id"] {
+    // Runtime identity and execution coordinates are not model context.
+    // Strip only top-level metadata: business content/values and the
+    // authoritative Input/Step waiting facts remain untouched.
+    for key in ["chat_id", "node_id", "exec_id"] {
         message.metadata.remove(key);
     }
 }

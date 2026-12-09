@@ -8,7 +8,7 @@ use halo::agent::{
     message::{Message, Messages, Role},
     model::{
         chat::{self, Chat as _},
-        content::part::Part,
+        parts::Part,
     },
 };
 use serde_json::json;
@@ -33,7 +33,7 @@ async fn configured_vllm_returns_a_real_assistant_message_and_usage() {
         .expect("construct Chat model");
 
     let mut system = Message::new(Role::System);
-    system.content.push(Part {
+    system.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "You are a helpful assistant."})
             .as_object()
@@ -42,7 +42,7 @@ async fn configured_vllm_returns_a_real_assistant_message_and_usage() {
         mime_type: None,
     });
     let mut user = Message::new(Role::User);
-    user.content.push(Part {
+    user.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value":"用一句话说明什么是京杭大运河。"})
             .as_object()
@@ -78,7 +78,7 @@ async fn configured_vllm_returns_a_real_assistant_message_and_usage() {
 
     assert_eq!(message.role, Role::Assistant);
     assert!(
-        !message.content.is_empty() || !message.values.is_empty(),
+        !message.parts.is_empty() || !message.values.is_empty(),
         "real provider returned an empty assistant message: {message:?}"
     );
     assert_eq!(message.metadata["provider_name"], "vllm");

@@ -12,28 +12,29 @@ use std::{
 use futures_core::Stream;
 use futures_executor::block_on;
 use futures_util::{StreamExt, poll, stream};
-use halo::agent::{Cancellation, Error, Message, Messages};
+use halo::agent::{Cancellation, Error, Message, Payload};
 use halo::{
     agent::checkpoint::Checkpoint as _,
     agent::event::Event,
     agent::message::Role,
-    agent::model::{content::part::Part, token::Usage},
+    agent::model::{parts::Part, token::Usage},
     agent::node::{Node, Signal, Wait},
     agent::workflow::{
         Builder, Compile, FieldSource, InputBinding, NodeAttrs, Runtime,
         graph::{self, END, START},
-        node,
+        node, with_compile,
     },
     agent::{Agent, Input},
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::oneshot;
 
+#[path = "support/workflow.rs"]
+mod support;
+
 fn text(role: Role, value: &str) -> Message {
     let mut message = Message::new(role);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value":value}).as_object().unwrap().clone(),
         mime_type: None,
@@ -61,6 +62,26 @@ fn ids(start: i64) -> impl Fn() -> i64 + Send + Sync {
     move || next.fetch_add(1, Ordering::SeqCst)
 }
 
+fn tool_input(names: &[&str]) -> Input {
+    Input {
+        metadata: Default::default(),
+        payload: names
+            .iter()
+            .enumerate()
+            .map(|(idx, name)| Payload {
+                r#type: "tool_call".into(),
+                data: json!({
+                    "call_id": name,
+                    "name": name,
+                    "arguments": {},
+                    "index": idx,
+                }),
+                mime_type: None,
+            })
+            .collect(),
+    }
+}
+
 struct ReadyAgent {
     events: Vec<Result<Event, Error>>,
     calls: Arc<AtomicUsize>,
@@ -70,12 +91,12 @@ impl Agent for ReadyAgent {
         &self,
         _: i64,
         _: i64,
-        _: halo::agent::Messages,
+        _: halo::agent::Input,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
             "NOT_FOUND",
-            "fixture has no live feedback consumer",
+            "fixture has no live feedback handler",
         ))
     }
     type Stream = stream::Iter<std::vec::IntoIter<Result<Event, Error>>>;
@@ -92,15 +113,6 @@ impl Agent for ReadyAgent {
     }
 }
 
-#[derive(Deserialize, JsonSchema)]
-struct Answer {
-    answer: i64,
-}
-#[derive(Serialize, JsonSchema)]
-struct Doubled {
-    doubled: i64,
-}
-
 fn graph_with_agent<A: Agent + 'static>(
     agent: A,
     depth: usize,
@@ -109,13 +121,18 @@ fn graph_with_agent<A: Agent + 'static>(
     let mut builder = Builder::new("observed-agent-and-function");
     builder.add_agent_node("agent", agent).unwrap();
     builder
-        .add_node("double", move |input: Answer, _: Cancellation| {
+        .add_node("double", move |input: Message, _: Cancellation| {
             let downstream = downstream.clone();
             async move {
                 downstream.fetch_add(1, Ordering::SeqCst);
-                Ok::<_, Error>(Doubled {
-                    doubled: input.answer * 2,
-                })
+                let answer = input
+                    .values
+                    .get("answer")
+                    .and_then(|value| value.as_i64())
+                    .unwrap_or_default();
+                let mut output = input;
+                output.values.insert("doubled".into(), json!(answer * 2));
+                Ok::<_, Error>(output)
             }
         })
         .unwrap();
@@ -209,7 +226,7 @@ fn nested_graphs_forward_each_real_event_once_with_message_values() {
             .with_id_fn(ids(10000));
         let observed = {
             let mut events = runtime
-                .run(1001, 1001, Messages::default(), true, Cancellation::new())
+                .run(1001, 1001, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap();
             let mut observed = Vec::new();
@@ -222,7 +239,7 @@ fn nested_graphs_forward_each_real_event_once_with_message_values() {
         assert!(matches!(observed[0], Event::Delta { .. }));
         for (actual, original) in observed[..4].iter().zip(sequence) {
             let original = original.unwrap();
-            assert_eq!(message(actual).content, message(&original).content);
+            assert_eq!(message(actual).parts, message(&original).parts);
             assert_eq!(message(actual).values, message(&original).values);
         }
         let model = &observed[1];
@@ -275,7 +292,10 @@ fn nested_graphs_forward_each_real_event_once_with_message_values() {
                 .contains("delta-only-marker")
         );
         assert_eq!(
-            checkpoint.load(1001, &Cancellation::new()).await.unwrap(),
+            checkpoint
+                .load(1001, 1001, &Cancellation::new())
+                .await
+                .unwrap(),
             runtime.snapshot().unwrap()
         );
     });
@@ -311,13 +331,13 @@ fn invocation_completes_do_not_assert_agent_or_workflow_completion() {
         let mut runtime = Runtime::with_compile(workflow).with_id_fn(ids(21000));
         {
             let mut events = runtime
-                .run(1011, 1011, Messages::default(), true, Cancellation::new())
+                .run(1011, 1011, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap();
             for content in ["first model call", "actual tool result", "final model call"] {
                 let event = events.next().await.unwrap().unwrap();
                 assert!(matches!(event, Event::Complete { .. }));
-                assert_eq!(message(&event).content[0].data["value"], content);
+                assert_eq!(message(&event).parts[0].data["value"], content);
                 assert_eq!(message(&event).metadata["node_id"], "agent");
                 assert!(!message(&event).metadata.contains_key("status"));
                 assert_eq!(
@@ -379,12 +399,12 @@ impl Agent for GatedAgent {
         &self,
         _: i64,
         _: i64,
-        _: halo::agent::Messages,
+        _: halo::agent::Input,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
             "NOT_FOUND",
-            "fixture has no live feedback consumer",
+            "fixture has no live feedback handler",
         ))
     }
     type Stream = Gated;
@@ -418,7 +438,7 @@ fn delta_arrives_before_agent_and_downstream_completion() {
             .with_id_fn(ids(11000));
         {
             let mut events = runtime
-                .run(1002, 1002, Messages::default(), true, Cancellation::new())
+                .run(1002, 1002, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap();
             assert!(matches!(
@@ -428,10 +448,11 @@ fn delta_arrives_before_agent_and_downstream_completion() {
             assert_eq!(downstream.load(Ordering::SeqCst), 0);
             assert_eq!(
                 checkpoint
-                    .load(1002, &Cancellation::new())
+                    .load(1002, 1002, &Cancellation::new())
                     .await
                     .unwrap_err()
-                    .code,
+                    .code
+                    .as_str(),
                 "NOT_FOUND"
             );
             let mut pending = Box::pin(events.next());
@@ -440,7 +461,7 @@ fn delta_arrives_before_agent_and_downstream_completion() {
             release.send(()).unwrap();
             let complete = events.next().await.unwrap().unwrap();
             assert_eq!(
-                message(&complete).content[0].data["value"],
+                message(&complete).parts[0].data["value"],
                 "provider-complete-not-delta-concatenation"
             );
             while let Some(event) = events.next().await {
@@ -450,7 +471,10 @@ fn delta_arrives_before_agent_and_downstream_completion() {
         assert_eq!(downstream.load(Ordering::SeqCst), 1);
         assert_eq!(runtime.state().status, graph::Status::Succeeded);
         assert_eq!(
-            checkpoint.load(1002, &Cancellation::new()).await.unwrap(),
+            checkpoint
+                .load(1002, 1002, &Cancellation::new())
+                .await
+                .unwrap(),
             runtime.snapshot().unwrap()
         );
     });
@@ -479,11 +503,11 @@ fn concurrent_root_runs_do_not_cross_observation_scopes() {
         .with_id_fn(ids(13000));
         {
             let left = left
-                .run(1003, 1003, Messages::default(), true, Cancellation::new())
+                .run(1003, 1003, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap();
             let right = right
-                .run(1004, 1004, Messages::default(), true, Cancellation::new())
+                .run(1004, 1004, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap();
             let (left, right) =
@@ -491,11 +515,11 @@ fn concurrent_root_runs_do_not_cross_observation_scopes() {
             assert_eq!(left.len(), 2);
             assert_eq!(right.len(), 2);
             assert_eq!(
-                message(left[0].as_ref().unwrap()).content[0].data["value"],
+                message(left[0].as_ref().unwrap()).parts[0].data["value"],
                 "left"
             );
             assert_eq!(
-                message(right[0].as_ref().unwrap()).content[0].data["value"],
+                message(right[0].as_ref().unwrap()).parts[0].data["value"],
                 "right"
             );
         }
@@ -531,7 +555,7 @@ fn final_error_is_direct_and_checkpoint_is_saved_before_it_is_delivered() {
             .with_id_fn(ids(14000));
         {
             let mut events = runtime
-                .run(1005, 1005, Messages::default(), true, Cancellation::new())
+                .run(1005, 1005, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap();
             assert!(matches!(
@@ -539,7 +563,10 @@ fn final_error_is_direct_and_checkpoint_is_saved_before_it_is_delivered() {
                 Event::Delta { .. }
             ));
             assert_eq!(events.next().await.unwrap().unwrap_err(), error);
-            let saved = checkpoint.load(1005, &Cancellation::new()).await.unwrap();
+            let saved = checkpoint
+                .load(1005, 1005, &Cancellation::new())
+                .await
+                .unwrap();
             assert_eq!(saved["status"], "failed");
             assert_eq!(
                 saved["nodes"]["agent"]["executions"]["14000"]["attempts"][0]["error"],
@@ -558,8 +585,8 @@ fn final_error_is_direct_and_checkpoint_is_saved_before_it_is_delivered() {
 }
 
 struct Review;
-impl Node<Messages, Messages, Error> for Review {
-    async fn call(&self, _: Messages, _: Cancellation) -> Result<Signal<Messages>, Error> {
+impl Node<Error> for Review {
+    async fn call(&self, _: Message, _: Cancellation) -> Result<Signal<Message>, Error> {
         Ok(Signal::Wait(Wait {
             wait_id: "review".into(),
         }))
@@ -579,11 +606,17 @@ fn waiting_stream_ends_after_saving_the_same_waiting_scene() {
             .with_id_fn(ids(15000));
         {
             let mut events = runtime
-                .run(1006, 1006, Messages::default(), true, Cancellation::new())
+                .run(1006, 1006, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap();
-            assert_eq!(events.next().await.unwrap().unwrap_err().code, "WAITING");
-            let saved = checkpoint.load(1006, &Cancellation::new()).await.unwrap();
+            assert_eq!(
+                events.next().await.unwrap().unwrap_err().code.as_str(),
+                "WAITING"
+            );
+            let saved = checkpoint
+                .load(1006, 1006, &Cancellation::new())
+                .await
+                .unwrap();
             assert_eq!(saved["status"], "paused");
             assert_eq!(saved["waits"], json!([]));
             assert_eq!(
@@ -621,7 +654,7 @@ fn new_runtime_loads_the_current_checkpoint_by_chat_id() {
             .with_checkpoint(checkpoint.clone())
             .with_id_fn(|| 16_001);
         let events = runtime
-            .run(1012, 1012, Messages::default(), true, Cancellation::new())
+            .run(1012, 1012, Input::default(), true, Cancellation::new())
             .await
             .unwrap();
         assert!(events.collect::<Vec<_>>().await.iter().all(Result::is_ok));
@@ -630,7 +663,7 @@ fn new_runtime_loads_the_current_checkpoint_by_chat_id() {
             .with_checkpoint(checkpoint)
             .with_id_fn(|| panic!("a terminal checkpoint must not allocate a new execution"));
         let observed = restored
-            .run(1012, 1012, Messages::default(), true, Cancellation::new())
+            .run(1012, 1012, Input::default(), true, Cancellation::new())
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -649,7 +682,7 @@ async fn workflow_events_can_move_to_an_independent_task() {
 
     let mut runtime = Runtime::with_compile(builder.compile().unwrap()).with_id_fn(|| 16_101);
     let events = runtime
-        .run(1013, 1013, Messages::default(), true, Cancellation::new())
+        .run(1013, 1013, Input::default(), true, Cancellation::new())
         .await
         .unwrap();
     let observed = tokio::spawn(async move { events.collect::<Vec<_>>().await })
@@ -676,7 +709,7 @@ fn terminal_run_observes_cached_results_without_calls_or_new_ids() {
         let mut runtime = Runtime::with_compile(workflow.clone()).with_id_fn(ids(17000));
         {
             let events = runtime
-                .run(1008, 1008, Messages::default(), true, Cancellation::new())
+                .run(1008, 1008, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap();
             assert_eq!(events.collect::<Vec<_>>().await.len(), 2);
@@ -688,12 +721,13 @@ fn terminal_run_observes_cached_results_without_calls_or_new_ids() {
             .next()
             .unwrap()
             .exec_id;
-        let restored = Runtime::from_snapshot(1008, workflow, snapshot.clone())
+        let restored = support::from_checkpoint(workflow, 1008, snapshot.clone())
+            .await
             .unwrap()
             .with_id_fn(|| panic!("terminal read allocates no ids"));
         {
             let observed = restored
-                .run(1008, 1008, Messages::default(), true, Cancellation::new())
+                .run(1008, 1008, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap()
                 .collect::<Vec<_>>()
@@ -729,12 +763,12 @@ impl Agent for LocalAgent {
         &self,
         _: i64,
         _: i64,
-        _: halo::agent::Messages,
+        _: halo::agent::Input,
         _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
             "NOT_FOUND",
-            "fixture has no live feedback consumer",
+            "fixture has no live feedback handler",
         ))
     }
     type Stream = LocalEvents;
@@ -761,7 +795,7 @@ fn native_send_agent_stream_runs_without_extra_executor() {
                 .with_id_fn(ids(18000));
         {
             let events = runtime
-                .run(1009, 1009, Messages::default(), true, Cancellation::new())
+                .run(1009, 1009, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap()
                 .collect::<Vec<_>>()
@@ -795,7 +829,7 @@ fn model_message_usage_is_preserved_when_the_event_usage_is_missing() {
             .with_id_fn(ids(20000));
         {
             let observed = runtime
-                .run(1011, 1011, Messages::default(), true, Cancellation::new())
+                .run(1011, 1011, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap()
                 .collect::<Vec<_>>()
@@ -853,7 +887,7 @@ fn native_tool_batch_observes_saved_successes_once_without_error_messages() {
             let good = Arc::new(AtomicUsize::new(0));
             let bad = Arc::new(AtomicUsize::new(0));
             let tools =
-                halo::agent::workflow::tool::ToolNode::new(batch_tool("good", good.clone(), false))
+                halo::agent::workflow::tool::Node::new(batch_tool("good", good.clone(), false))
                     .tool(batch_tool("bad", bad.clone(), true));
             let mut builder = Builder::new("observed-tool-batch");
             builder.add_node("tools", tools).unwrap();
@@ -869,28 +903,12 @@ fn native_tool_batch_observes_saved_successes_once_without_error_messages() {
                 .unwrap();
             builder.add_edge(START, "tools").unwrap();
             builder.add_edge("tools", END).unwrap();
-            let mut input = Message::new(Role::Assistant);
-            for name in ["good", "bad"] {
-                input.content.push(Part {
-                    r#type: "tool_call".into(),
-                    data: json!({"call_id":name,"name":name,"arguments":{}})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                    mime_type: None,
-                });
-            }
+            let input = tool_input(&["good", "bad"]);
             let mut runtime =
                 Runtime::with_compile(builder.compile().unwrap()).with_id_fn(ids(19000));
             let events = {
                 runtime
-                    .run(
-                        1010,
-                        1010,
-                        Messages::new([input]),
-                        true,
-                        Cancellation::new(),
-                    )
+                    .run(1010, 1010, input, true, Cancellation::new())
                     .await
                     .unwrap()
                     .collect::<Vec<_>>()
@@ -914,7 +932,7 @@ fn native_tool_batch_observes_saved_successes_once_without_error_messages() {
             let execution = &runtime.state().nodes["tools"].executions[&19000];
             assert_eq!(execution.attempts[0].messages.0[0].values["private"], 42);
             if max_retries == 0 {
-                assert_eq!(events[1].as_ref().unwrap_err().code, "TIMEOUT");
+                assert_eq!(events[1].as_ref().unwrap_err().code.as_str(), "TIMEOUT");
                 assert!(execution.messages.is_empty());
                 assert_eq!(runtime.state().status, graph::Status::Failed);
             } else {
@@ -926,5 +944,50 @@ fn native_tool_batch_observes_saved_successes_once_without_error_messages() {
                 assert_eq!(runtime.state().status, graph::Status::Succeeded);
             }
         }
+    });
+}
+
+#[test]
+fn workflow_accepts_one_explicit_input() {
+    block_on(async {
+        let mut response = Message::new(Role::Assistant);
+        response.values.insert("answer".into(), json!(21));
+        let workflow = graph_with_agent(
+            ReadyAgent {
+                events: vec![Ok(Event::Complete {
+                    message: response,
+                    usage: None,
+                    finish_reason: Some("stop".into()),
+                })],
+                calls: Default::default(),
+            },
+            0,
+            Default::default(),
+        );
+        let runtime = Runtime::with_compile(workflow).with_id_fn(ids(19000));
+        let mut events = runtime
+            .run(1014, 1014, Input::default(), true, Cancellation::new())
+            .await
+            .expect("explicit Input starts the workflow");
+        while let Some(event) = events.next().await {
+            event.expect("workflow event");
+        }
+    });
+}
+
+#[test]
+fn compiled_workflow_run_returns_owned_handle() {
+    block_on(async {
+        let mut builder = Builder::new("owned-workflow-run");
+        builder.add_node("echo", halo::agent::node::Echo).unwrap();
+        builder.add_edge(START, "echo").unwrap();
+        builder.add_edge("echo", END).unwrap();
+        let workflow = with_compile(builder.compile().unwrap()).with_id_fn(|| 20_000);
+        let mut run = workflow
+            .run(2000, 2001, Input::default(), true, Cancellation::new())
+            .await
+            .unwrap();
+        let events = run.by_ref().collect::<Vec<_>>().await;
+        assert!(events.iter().all(Result::is_ok));
     });
 }

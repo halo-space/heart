@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// Private, consumer-driven forwarding. Each running child can enqueue only
+/// Private, owner-driven forwarding. Each running child can enqueue only
 /// one event or native scene update, then waits for the parent to take it. No producer task, persisted
 /// queue, replay protocol or second public stream is created.
 #[derive(Clone, Default)]
@@ -12,12 +12,12 @@ pub struct Relay(Arc<RelayState>);
 #[derive(Default)]
 struct RelayState {
     events: Mutex<std::collections::VecDeque<(Observation, tokio::sync::oneshot::Sender<()>)>>,
-    consumer: AtomicWaker,
+    waker: AtomicWaker,
 }
 
 impl Relay {
     pub(crate) fn poll_event(&self, cx: &mut Context<'_>) -> Poll<Observation> {
-        self.0.consumer.register(cx.waker());
+        self.0.waker.register(cx.waker());
         if let Some((event, acknowledgement)) = self
             .0
             .events
@@ -35,7 +35,7 @@ impl Relay {
     pub(crate) fn observer(
         &self,
         chat_id: Option<i64>,
-        source: crate::runtime::agent::wait::Node,
+        source: crate::runtime::wait::Node,
     ) -> Observer {
         Observer {
             relay: self.clone(),
@@ -81,12 +81,15 @@ fn drain_ready<T>(
     let mut events = Vec::new();
     while let Poll::Ready(mut observation) = relay.poll_event(cx) {
         commit(&observation)?;
-        events.extend(
-            observation
-                .event
-                .take()
-                .filter(|event| matches!(event, Event::Complete { message, .. } if !message.metadata.contains_key("reply_id"))),
-        );
+        events.extend(observation.event.take().filter(|event| {
+            matches!(
+                event,
+                Event::Complete {
+                    finish_reason: Some(_),
+                    ..
+                }
+            )
+        }));
     }
     loop {
         let result = poll(cx);
@@ -94,12 +97,15 @@ fn drain_ready<T>(
         while let Poll::Ready(mut observation) = relay.poll_event(cx) {
             native |= observation.scene.is_some();
             commit(&observation)?;
-            events.extend(
-                observation
-                    .event
-                    .take()
-                    .filter(|event| matches!(event, Event::Complete { message, .. } if !message.metadata.contains_key("reply_id"))),
-            );
+            events.extend(observation.event.take().filter(|event| {
+                matches!(
+                    event,
+                    Event::Complete {
+                        finish_reason: Some(_),
+                        ..
+                    }
+                )
+            }));
         }
         match result {
             Poll::Ready(Some(result)) => completed.push(result),
@@ -116,7 +122,7 @@ pub struct Observer {
     pub(crate) relay: Relay,
     pub(crate) chat_id: Option<i64>,
     pub(crate) source: (String, i64),
-    pub(crate) interaction: Option<crate::runtime::agent::reply::Handle>,
+    pub(crate) interaction: Option<crate::runtime::reply::Handle>,
     pub(crate) suppress_terminal: bool,
 }
 
@@ -133,7 +139,7 @@ pub struct Observation {
 impl Observation {
     pub(crate) fn commit_feedback(
         &self,
-        owner: Option<&crate::runtime::agent::reply::Handle>,
+        owner: Option<&crate::runtime::reply::Handle>,
     ) -> Result<(), Error> {
         if let (Some(owner), Some(scene)) = (owner, &self.scene) {
             owner.commit_scene_feedback(scene)?;
@@ -144,17 +150,23 @@ impl Observation {
         self.scene.is_some() || self.usage.is_some() || self.message.is_some()
     }
     pub(crate) fn question(&self) -> Result<bool, Error> {
-        let Some(Event::Complete { message, .. }) = &self.event else {
+        let Some(Event::Complete { .. }) = &self.event else {
             return Ok(false);
         };
-        let Some(id) = message.metadata.get("reply_id").and_then(Value::as_i64) else {
+        if !matches!(
+            &self.event,
+            Some(Event::Complete {
+                finish_reason: None,
+                ..
+            })
+        ) {
             return Ok(false);
-        };
+        }
         let scene = self
             .scene
             .as_deref()
             .ok_or_else(|| Error::new("INVALID_STATE", "child question has no saved scene"))?;
-        if !crate::runtime::agent::wait::question(scene, id)? {
+        if !crate::runtime::wait::question(scene)? {
             return Err(Error::new(
                 "INVALID_STATE",
                 "child question has no actual waiting Step",
@@ -167,7 +179,7 @@ impl Observation {
 impl Observer {
     pub(crate) fn with_interaction(
         mut self,
-        interaction: Option<crate::runtime::agent::reply::Handle>,
+        interaction: Option<crate::runtime::reply::Handle>,
     ) -> Self {
         self.interaction = interaction;
         self
@@ -196,8 +208,10 @@ impl Observer {
             && event.as_ref().is_some_and(|event| {
                 matches!(
                     event,
-                    Event::Complete { message, .. }
-                        if !message.metadata.contains_key("reply_id")
+                    Event::Complete {
+                        finish_reason: Some(_),
+                        ..
+                    }
                 )
             })
         {
@@ -220,7 +234,7 @@ impl Observer {
                 },
                 acknowledgement,
             ));
-        self.relay.0.consumer.wake();
+        self.relay.0.waker.wake();
         let _ = consumed.await;
     }
 }

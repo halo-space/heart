@@ -78,7 +78,7 @@ async fn context_chat_uses_the_chat_id_while_polling_model_requests() {
     assert_eq!(captured.messages.0.len(), 3);
     assert_eq!(
         captured.messages.0[1]
-            .content
+            .parts
             .first()
             .and_then(|part| part.data.get("value"))
             .and_then(|value| value.as_str()),

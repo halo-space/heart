@@ -7,7 +7,7 @@
 use futures_util::StreamExt;
 use halo::agent::core::provider::deepseek::DeepSeek;
 use halo::agent::workflow::{Runtime, from_dsl};
-use halo::agent::{self, Cancellation, Message, Messages, event::Event, model::chat};
+use halo::agent::{self, Cancellation, Input, Messages, Payload, event::Event, model::chat};
 use serde_json::{Value, json};
 
 #[tokio::test]
@@ -55,23 +55,19 @@ async fn native_dsl_binds_and_runs_a_real_agent_node() {
     builder.bind_agent("agent", agent).expect("bind Agent node");
     let workflow = builder.compile().expect("compile Agent DSL");
     let mut runtime = Runtime::with_compile(workflow).with_id_fn(|| 72);
-    let mut user = Message::new(halo::agent::message::Role::User);
-    user.content.push(halo::agent::model::content::part::Part {
-        r#type: "text".into(),
-        data: halo::agent::model::content::part::object(json!({
-            "value": "Return the required token."
-        })),
-        mime_type: None,
-    });
+    let user = Input {
+        metadata: Default::default(),
+        payload: vec![Payload::text("Return the required token.")],
+    };
     let mut events = runtime
-        .run(71, 71, Messages::new([user]), true, Cancellation::new())
+        .run(71, 71, user, true, Cancellation::new())
         .await
         .expect("start real Agent DSL workflow");
     let mut final_text = String::new();
     while let Some(event) = events.next().await {
         if let Event::Complete { message, .. } = event.expect("Agent DSL event") {
             final_text = message
-                .content
+                .parts
                 .iter()
                 .filter(|part| part.r#type == "text")
                 .filter_map(|part| part.data.get("value").and_then(Value::as_str))

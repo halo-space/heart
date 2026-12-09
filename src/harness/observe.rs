@@ -108,7 +108,7 @@ where
             }
             Err(error) => {
                 observation.error = observation.error.saturating_add(1);
-                observation.last_error = Some(error.code.clone());
+                observation.last_error = Some(error.code.to_string());
             }
         }
         item

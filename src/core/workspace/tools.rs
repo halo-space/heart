@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use super::{Docker, Local};
 use crate::cancellation::check;
 use crate::components::message::{Message, Role};
-use crate::components::model::content::part::{Part, object as part_data};
+use crate::components::model::parts::{Part, object as part_data};
 use crate::components::skill::{Definition as SkillDefinition, Loader, Skill as _};
 use crate::components::tool::{Call, Tool, ToolDefinition};
 use crate::core::dispatch::Dispatch;
@@ -123,7 +123,7 @@ impl Files {
         }
         let mut paths = match self.list("skills", true, cancellation).await {
             Ok(paths) => paths,
-            Err(error) if error.code == "NOT_FOUND" => Vec::new(),
+            Err(error) if error.code == crate::ErrorCode::NotFound => Vec::new(),
             Err(error) => return Err(error),
         };
         paths.sort();
@@ -224,7 +224,7 @@ impl DirectoryLoader {
 
         let mut paths = match self.workspace.list("skills", true, cancellation).await {
             Ok(paths) => paths,
-            Err(error) if error.code == "NOT_FOUND" => Vec::new(),
+            Err(error) if error.code == crate::ErrorCode::NotFound => Vec::new(),
             Err(error) => return Err(error),
         };
         paths.sort();
@@ -386,7 +386,7 @@ fn string_argument<'a>(call: &'a Call, key: &str) -> Result<&'a str, Error> {
 pub(super) fn tool_message(value: Value) -> Message {
     let text = value.to_string();
     let mut message = Message::new(Role::Tool);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: part_data(json!({ "value": text })),
         mime_type: None,

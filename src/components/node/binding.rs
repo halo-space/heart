@@ -1,4 +1,4 @@
-//! Private field adapter shared by execution paths. This module does not
+//! Private field binding shared by execution paths. This module does not
 //! define an input protocol, own state, infer bindings or merge Messages.
 use serde_json::{Map, Value};
 

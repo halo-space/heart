@@ -64,7 +64,9 @@ pub(crate) fn next_react_progress<M: Chat + 'static>(state: ReActState<M>) -> Pr
             state.model_settled = true;
         }
         let result = if state.done {
-            if result.as_ref().is_err_and(|error| error.code != "WAITING")
+            if result
+                .as_ref()
+                .is_err_and(|error| error.code != crate::ErrorCode::Waiting)
                 && !state.waits.is_empty()
             {
                 state.waits.clear();
@@ -83,7 +85,7 @@ pub(crate) fn next_react_progress<M: Chat + 'static>(state: ReActState<M>) -> Pr
                 .graph
                 .as_ref()
                 .and_then(|graph| serde_json::to_value(&graph.plan).ok());
-            // Drop all pending futures even if the consumer retains the terminal
+            // Drop all pending futures even if the caller retains the terminal
             // stream. Local resources are released; external effects are not undone.
             state.active_tools.clear();
             state.tool_progress.clear();
@@ -134,8 +136,12 @@ pub(crate) fn result_status(
             ..
         }) if reason == "cancelled" => crate::runtime::agent::status::Status::Cancelled,
         Ok(Event::Complete { .. }) => crate::runtime::agent::status::Status::Succeeded,
-        Err(error) if error.code == "CANCELLED" => crate::runtime::agent::status::Status::Cancelled,
-        Err(error) if error.code == "WAITING" => crate::runtime::agent::status::Status::Waiting,
+        Err(error) if error.code == crate::ErrorCode::Cancelled => {
+            crate::runtime::agent::status::Status::Cancelled
+        }
+        Err(error) if error.code == crate::ErrorCode::Waiting => {
+            crate::runtime::agent::status::Status::Waiting
+        }
         Err(_) => crate::runtime::agent::status::Status::Failed,
         Ok(Event::Delta { .. }) => crate::runtime::agent::status::Status::Running,
     }

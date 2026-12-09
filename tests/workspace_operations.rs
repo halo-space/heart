@@ -48,9 +48,9 @@ async fn run(workspace: &impl Workspace, name: &str, arguments: Value) -> Result
         .await?;
     assert!(evaluation.passed);
     assert_eq!(message.role, Role::Tool);
-    assert_eq!(message.content[0].r#type, "text");
+    assert_eq!(message.parts[0].r#type, "text");
     assert_eq!(
-        serde_json::from_str::<Value>(message.content[0].data["value"].as_str().unwrap()).unwrap(),
+        serde_json::from_str::<Value>(message.parts[0].data["value"].as_str().unwrap()).unwrap(),
         Value::Object(message.values.clone())
     );
     Ok(message)
@@ -86,7 +86,8 @@ async fn local_defaults_include_delete_but_not_host_commands() {
         )
         .await
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "NOT_FOUND"
     );
     assert!(!directory.0.join("unexpected").exists());
@@ -115,7 +116,8 @@ async fn deletion_is_relative_single_file_physical_and_cancel_safe() {
             run(&capabilities, "delete", json!({"path":path}))
                 .await
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -138,7 +140,8 @@ async fn deletion_is_relative_single_file_physical_and_cancel_safe() {
             )
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
     let message = run(&capabilities, "delete", json!({"path":"notes/draft.txt"}))
@@ -157,7 +160,8 @@ async fn deletion_is_relative_single_file_physical_and_cancel_safe() {
         run(&capabilities, "delete", json!({"path":"notes/draft.txt"}))
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "NOT_FOUND"
     );
 }
@@ -175,7 +179,8 @@ async fn deletion_does_not_follow_symlink_resources_or_parents() {
             run(&capabilities, "delete", json!({"path":path}))
                 .await
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "PERMISSION_DENIED"
         );
     }
@@ -275,7 +280,8 @@ async fn command_argv_is_literal_and_call_cannot_override_environment_configurat
             run(&capabilities, "exec_shell", arguments)
                 .await
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -287,7 +293,8 @@ async fn command_argv_is_literal_and_call_cannot_override_environment_configurat
         )
         .await
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "NOT_FOUND"
     );
     let cancellation = Cancellation::new();
@@ -303,7 +310,8 @@ async fn command_argv_is_literal_and_call_cannot_override_environment_configurat
             )
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
     assert_eq!(std::fs::read_dir(&directory.0).unwrap().count(), 0);
@@ -320,7 +328,7 @@ async fn command_failure_is_direct_not_retried_and_does_not_undo_side_effects() 
     )
     .await
     .unwrap_err();
-    assert_eq!(error.code, "EXECUTION_FAILED");
+    assert_eq!(error.code.as_str(), "EXECUTION_FAILED");
     assert_eq!(
         serde_json::from_str::<Value>(error.details.as_ref().unwrap()).unwrap(),
         json!({"stdout":"out","stderr":"err","exit_code":7})
@@ -349,7 +357,8 @@ async fn command_reuses_configured_output_limit_timeout_and_utf8_errors() {
         )
         .await
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "OUTPUT_LIMIT"
     );
     assert_eq!(
@@ -360,7 +369,8 @@ async fn command_reuses_configured_output_limit_timeout_and_utf8_errors() {
         )
         .await
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "INVALID_RESPONSE"
     );
     let capabilities = directory.workspace().sandbox(
@@ -382,7 +392,8 @@ async fn command_reuses_configured_output_limit_timeout_and_utf8_errors() {
         .await
         .unwrap()
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "TIMEOUT"
     );
     // The writer lock is released after the failed/timed-out process.
@@ -469,7 +480,8 @@ async fn cancellation_while_waiting_for_a_command_lock_never_runs_the_file_opera
                 .await
                 .unwrap()
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "CANCELLED"
         );
     }
@@ -480,7 +492,8 @@ async fn cancellation_while_waiting_for_a_command_lock_never_runs_the_file_opera
             .unwrap()
             .unwrap()
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
     assert_eq!(

@@ -10,8 +10,8 @@ use super::node::{Attempt, Step, StepAttempt};
 use crate::Cancellation;
 use crate::Error;
 use crate::components::message::{Message, Messages, Role};
-use crate::components::model::content::part::Part;
-use crate::components::node::{Node, Signal};
+use crate::components::model::parts::Part;
+use crate::components::node::{Node as ComponentNode, Signal};
 use crate::components::tool::{
     Call, Tool as ComponentTool, ToolDefinition, prepare_call, validate_message,
 };
@@ -23,7 +23,7 @@ type Facts = Arc<Mutex<Attempt>>;
 
 type ToolFuture = Pin<Box<dyn Future<Output = Result<Message, Error>> + Send + 'static>>;
 
-/// Recovery facts used only between the Workflow Runtime and ToolNode.
+/// Recovery facts used only between the Workflow Runtime and Node.
 /// It is not a second public Tool result and is never emitted as a Message.
 #[derive(Debug)]
 #[doc(hidden)]
@@ -139,18 +139,18 @@ where
             match result {
                 Ok((call, message)) => Ok(success_message(&call, message)),
                 Err(error) => {
-                    step.status = match error.code.as_str() {
-                        "WAITING" => step::Status::Waiting,
-                        "CANCELLED" => step::Status::Cancelled,
+                    step.status = match error.code {
+                        crate::ErrorCode::Waiting => step::Status::Waiting,
+                        crate::ErrorCode::Cancelled => step::Status::Cancelled,
                         _ => step::Status::Failed,
                     };
                     step.error = Some(error.clone());
                     if step.stage.as_deref() == Some("call")
                         && let Some(attempt) = step.attempts.last_mut()
                     {
-                        attempt.status = match error.code.as_str() {
-                            "WAITING" => attempt::Status::Waiting,
-                            "CANCELLED" => attempt::Status::Cancelled,
+                        attempt.status = match error.code {
+                            crate::ErrorCode::Waiting => attempt::Status::Waiting,
+                            crate::ErrorCode::Cancelled => attempt::Status::Cancelled,
                             _ => attempt::Status::Failed,
                         };
                         attempt.error = Some(error.clone());
@@ -163,7 +163,7 @@ where
     }
 }
 
-/// How one Workflow ToolNode schedules the tool calls in one assistant message.
+/// How one Workflow Node schedules the tool calls in one assistant message.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ExecutionMode {
     /// Execute calls in their source order and stop at the first error.
@@ -178,14 +178,14 @@ pub enum ExecutionMode {
 /// It only translates assistant `tool_call` parts into complete tool messages.
 /// Execution identity, retry and persistence remain owned by the surrounding
 /// runtime::workflow Runtime.
-pub struct ToolNode {
+pub struct Node {
     tools: Vec<Box<dyn Tool>>,
     execution_mode: ExecutionMode,
 }
 
-impl ToolNode {
+impl Node {
     /// Create a node with its first Tool. Additional concrete Tool types can
-    /// be added with [`ToolNode::tool`].
+    /// be added with [`Node::tool`].
     pub fn new<T>(tool: T) -> Self
     where
         T: crate::components::tool::Tool + 'static,
@@ -229,17 +229,16 @@ impl ToolNode {
             let definition = tool.definition();
             definition.validate()?;
             if !names.insert(definition.name.clone()) {
-                return Err(Error::new(
-                    "INVALID_ARGUMENTS",
-                    "ToolNode contains duplicate tool names",
-                )
-                .with_details(definition.name));
+                return Err(
+                    Error::new("INVALID_ARGUMENTS", "Node contains duplicate tool names")
+                        .with_details(definition.name),
+                );
             }
         }
         if self.tools.is_empty() {
             return Err(Error::new(
                 "INVALID_ARGUMENTS",
-                "ToolNode requires at least one tool",
+                "Node requires at least one tool",
             ));
         }
         Ok(())
@@ -313,7 +312,10 @@ impl ToolNode {
             .map(|(call, error)| format!("{}: {} {}", call.call_id, error.code, error.message))
             .collect::<Vec<_>>()
             .join("; ");
-        if errors.iter().all(|(_, error)| error.code == "WAITING") {
+        if errors
+            .iter()
+            .all(|(_, error)| error.code == crate::ErrorCode::Waiting)
+        {
             Error::new("WAITING", "tool calls are waiting").with_details(details)
         } else {
             Error::new("TOOL_CALLS_FAILED", "multiple tool calls failed").with_details(details)
@@ -448,14 +450,9 @@ impl ToolNode {
             .iter()
             .rev()
             .find(|message| message.role == Role::Assistant)
-            .ok_or_else(|| {
-                Error::new(
-                    "INVALID_ARGUMENTS",
-                    "ToolNode requires an assistant message",
-                )
-            })?;
+            .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "Node requires an assistant message"))?;
         let calls = assistant
-            .content
+            .parts
             .iter()
             .filter(|part| part.r#type == "tool_call")
             .map(decode_call)
@@ -514,21 +511,31 @@ impl ToolNode {
     }
 }
 
-impl Node<Messages, Messages, Error> for ToolNode {
+impl ComponentNode<Error> for Node {
     async fn call(
         &self,
-        input: Messages,
+        input: crate::Message,
         cancellation: Cancellation,
-    ) -> Result<Signal<Messages>, Error> {
+    ) -> Result<Signal<crate::Message>, Error> {
+        let input = Messages::new([input]);
         self.call_with_recovery(input, cancellation, Attempt::default())
             .await
-            .map(|(signal, _)| signal)
+            .map(|(signal, _)| match signal {
+                Signal::Complete(messages) => Signal::Complete(
+                    messages
+                        .as_slice()
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| crate::Message::function(serde_json::json!({}))),
+                ),
+                Signal::Wait(wait) => Signal::Wait(wait),
+            })
             .map_err(|failure| failure.error)
     }
 }
 
 fn invalid_facts() -> Error {
-    Error::new("INVALID_STATE", "invalid ToolNode lifecycle facts")
+    Error::new("INVALID_STATE", "invalid Node lifecycle facts")
 }
 fn phase(step: &Step) -> Result<Phase, Error> {
     match step.stage.as_deref() {

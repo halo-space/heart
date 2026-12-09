@@ -89,20 +89,22 @@ pub struct ExecutionRef {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[doc(hidden)]
 pub struct State {
     pub status: status::Status,
     pub executions: BTreeMap<i64, Execution>,
 }
 
 impl State {
-    pub fn new(status: status::Status) -> Self {
+    pub(crate) fn new(status: status::Status) -> Self {
         Self {
             status,
             executions: BTreeMap::new(),
         }
     }
 
-    pub fn insert(&mut self, execution: Execution) -> Result<(), Error> {
+    #[doc(hidden)]
+    pub(crate) fn insert(&mut self, execution: Execution) -> Result<(), Error> {
         if execution.exec_id <= 0 {
             return Err(Error::new("INVALID_ARGUMENTS", "exec_id must be positive"));
         }
@@ -113,13 +115,15 @@ impl State {
         Ok(())
     }
 
-    pub fn execution_mut(&mut self, exec_id: i64) -> Result<&mut Execution, Error> {
+    #[doc(hidden)]
+    pub(crate) fn execution_mut(&mut self, exec_id: i64) -> Result<&mut Execution, Error> {
         self.executions
             .get_mut(&exec_id)
             .ok_or_else(|| Error::new("NOT_FOUND", "execution not found"))
     }
 
-    pub fn append_attempt(&mut self, exec_id: i64, attempt: Attempt) -> Result<(), Error> {
+    #[doc(hidden)]
+    pub(crate) fn append_attempt(&mut self, exec_id: i64, attempt: Attempt) -> Result<(), Error> {
         let execution = self.execution_mut(exec_id)?;
         let expected = u32::try_from(execution.attempts.len())
             .map_err(|_| Error::new("INVALID_STATE", "too many attempts"))?;

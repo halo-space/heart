@@ -11,7 +11,7 @@ pub type Error = crate::Error;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct PlanNode {
+pub struct Node {
     pub node_id: String,
     pub name: String,
     pub objective: String,
@@ -32,7 +32,7 @@ pub struct Plan {
         serialize_with = "serialize_nodes",
         deserialize_with = "deserialize_nodes"
     )]
-    pub nodes: BTreeMap<String, PlanNode>,
+    pub nodes: BTreeMap<String, Node>,
     pub edges: Vec<Edge>,
 }
 
@@ -43,7 +43,7 @@ struct NodeValue {
     objective: String,
 }
 
-fn serialize_nodes<S>(nodes: &BTreeMap<String, PlanNode>, serializer: S) -> Result<S::Ok, S::Error>
+fn serialize_nodes<S>(nodes: &BTreeMap<String, Node>, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
 {
@@ -60,13 +60,13 @@ where
     map.end()
 }
 
-fn deserialize_nodes<'de, D>(deserializer: D) -> Result<BTreeMap<String, PlanNode>, D::Error>
+fn deserialize_nodes<'de, D>(deserializer: D) -> Result<BTreeMap<String, Node>, D::Error>
 where
     D: Deserializer<'de>,
 {
     struct Nodes;
     impl<'de> serde::de::Visitor<'de> for Nodes {
-        type Value = BTreeMap<String, PlanNode>;
+        type Value = BTreeMap<String, Node>;
 
         fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             formatter.write_str("a map of unique logical node IDs")
@@ -83,7 +83,7 @@ where
                 }
                 nodes.insert(
                     node_id.clone(),
-                    PlanNode {
+                    Node {
                         node_id,
                         name: value.name,
                         objective: value.objective,
@@ -171,7 +171,7 @@ impl Plan {
         Ok(())
     }
 
-    pub fn add(&mut self, node: PlanNode, from: Vec<String>, to: Vec<String>) -> Result<(), Error> {
+    pub fn add(&mut self, node: Node, from: Vec<String>, to: Vec<String>) -> Result<(), Error> {
         let mut candidate = self.clone();
         if candidate.nodes.contains_key(&node.node_id) {
             return Err(Error::new("CONFLICT", "plan node already exists"));
@@ -195,7 +195,7 @@ impl Plan {
         Ok(())
     }
 
-    pub fn insert(&mut self, from_id: &str, node: PlanNode, to_id: &str) -> Result<(), Error> {
+    pub fn insert(&mut self, from_id: &str, node: Node, to_id: &str) -> Result<(), Error> {
         let mut candidate = self.clone();
         let edge = Edge {
             from: from_id.to_owned(),
@@ -229,7 +229,7 @@ impl Plan {
     pub fn update(
         &mut self,
         node_id: &str,
-        node: PlanNode,
+        node: Node,
         from: Vec<String>,
         to: Vec<String>,
     ) -> Result<(), Error> {
@@ -320,7 +320,7 @@ pub trait Planner: Send + Sync {
 }
 
 fn has_cycle<'a>(
-    nodes: &'a BTreeMap<String, PlanNode>,
+    nodes: &'a BTreeMap<String, Node>,
     outgoing: &BTreeMap<&'a str, Vec<&'a str>>,
 ) -> bool {
     fn visit<'a>(

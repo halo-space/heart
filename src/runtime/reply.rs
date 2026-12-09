@@ -1,14 +1,11 @@
 //! Transient handoff for a live run. Only the actual Steps/waits are saved.
 use crate::{
     Cancellation, Error, Message,
-    components::agent::Input,
     event::Event,
     message::Role,
-    model::content::part::Part,
-    runtime::agent::{
-        node::{Step, Wait},
-        wait,
-    },
+    model::parts::Part,
+    runtime::agent::node::{Step, Wait},
+    runtime::wait,
     tool::Call,
 };
 use futures_util::task::AtomicWaker;
@@ -25,18 +22,15 @@ use tokio::sync::oneshot;
 
 mod apply;
 pub(crate) mod feedback;
-mod restore;
+mod load;
 mod slot;
 
 pub(crate) use apply::{Change, apply};
-pub(crate) use restore::consume as consume_restore;
-pub(crate) use restore::duplicate as reply_duplicate;
-pub(crate) use restore::pending as prepare_pending;
-pub(crate) use restore::prepare as prepare_restore;
+pub(crate) use load::{consume, duplicate, load, waiting};
 pub(crate) use slot::Slot;
 
 #[derive(Default)]
-pub(crate) struct Hub(Mutex<BTreeMap<i64, Weak<RunState>>>);
+pub(crate) struct Hub(Mutex<BTreeMap<(i64, i64), Weak<RunState>>>);
 
 #[derive(Clone)]
 #[doc(hidden)]
@@ -54,7 +48,7 @@ struct RunState {
     metadata: Map<String, Value>,
     questions: Arc<Mutex<BTreeMap<i64, Question>>>,
     /// Active question order is the business-assembled FIFO, shared by the
-    /// root and all nested consumers. IDs identify questions; they do not sort it.
+    /// root and all nested handles. IDs identify questions; they do not sort it.
     order: Arc<Mutex<VecDeque<i64>>>,
     /// The root owns submission identity; each task polls its own handoff.
     parent: Option<Handle>,
@@ -65,26 +59,38 @@ struct RunState {
     children: Mutex<Vec<Weak<RunState>>>,
     suspended: AtomicBool,
     changes: Mutex<VecDeque<Change>>,
-    consumer: AtomicWaker,
+    waker: AtomicWaker,
     closed: AtomicBool,
-    restored: Mutex<BTreeMap<String, restore::Question>>,
-    restored_tasks: Mutex<BTreeMap<wait::Node, restore::Consumer>>,
-    restoring: AtomicBool,
+    calls: Mutex<BTreeMap<String, load::Question>>,
+    tasks: Mutex<BTreeMap<wait::Node, load::TaskState>>,
+    loading: AtomicBool,
     feedback: Mutex<BTreeMap<String, feedback::Saved>>,
+}
+
+/// Reply waiting state reconstructed from a saved Agent scene.
+pub(crate) struct State {
+    waits: Vec<wait::Wait>,
+    reply_order: Vec<i64>,
+    questions: BTreeMap<String, load::Question>,
+    history: BTreeMap<i64, Option<Value>>,
+    tasks: BTreeMap<wait::Node, load::TaskState>,
+    feedback: BTreeMap<String, feedback::Saved>,
+    feedback_history: BTreeMap<i64, feedback::Delivery>,
 }
 
 struct Question {
     active: bool,
     owner: Weak<RunState>,
-    sender: Option<oneshot::Sender<Input>>,
+    sender: Option<oneshot::Sender<Message>>,
     submitted: Option<Value>,
     feedback: Option<feedback::Delivery>,
 }
 
 /// Transient task admission, not another runtime scene or persisted queue.
-fn approved(input: &Input) -> Result<bool, Error> {
-    let mut decisions = input
-        .payload
+fn approved(message: &Message) -> Result<bool, Error> {
+    let structured = message.values.get("approved").and_then(Value::as_bool);
+    let mut decisions = message
+        .parts
         .iter()
         .filter(|part| part.r#type == "json")
         .filter_map(|part| {
@@ -92,43 +98,58 @@ fn approved(input: &Input) -> Result<bool, Error> {
                 .get("value")
                 .and_then(|value| value.get("approved"))
         });
-    let decision = decisions.next().and_then(Value::as_bool).ok_or_else(|| {
-        Error::new(
-            "INVALID_ARGUMENTS",
-            "approval requires a boolean data.value.approved",
-        )
-    })?;
-    if decisions.next().is_some() {
+    let legacy = decisions.next().and_then(Value::as_bool);
+    if decisions.next().is_some() || structured.is_some() && legacy.is_some() {
         return Err(Error::new(
             "INVALID_ARGUMENTS",
             "approval must contain one unambiguous decision",
         ));
     }
+    let decision = structured.or(legacy).ok_or_else(|| {
+        Error::new(
+            "INVALID_ARGUMENTS",
+            "approval requires a boolean data.value.approved",
+        )
+    })?;
     Ok(decision)
 }
 
-fn feedback_signature(input: &Input) -> Value {
-    // Feedback is saved as Messages, not the transport Input envelope. Use
-    // that same projection live and after recovery (including MIME layout).
-    serde_json::to_value(crate::components::agent_input::user_message(input.clone()).content)
-        .expect("feedback serialization")
+fn feedback_signature(message: &Message) -> Value {
+    // Older checkpoints stored JSON feedback as a `json` Part, while the
+    // public Input boundary now projects JSON payloads into `Message.values`.
+    // Canonicalize both shapes before comparing retransmissions so recovery
+    // remains idempotent across the representation change.
+    let mut values = message.values.clone();
+    let mut parts = Vec::new();
+    for part in &message.parts {
+        if part.r#type == "json"
+            && let Some(Value::Object(object)) = part.data.get("value")
+        {
+            for (key, value) in object {
+                values.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+            continue;
+        }
+        parts.push(part);
+    }
+    serde_json::to_value((&message.role, parts, values)).expect("feedback serialization")
 }
 
 impl Handle {
     /// Seed only from a validated outer State's existing ordered locators.
-    /// Consumer ownership/authorization still comes from the actual Steps.
-    pub(crate) fn restore_order(&self, ids: Vec<i64>) {
+    /// Handle ownership/authorization still comes from the actual Steps.
+    pub(crate) fn load_order(&self, ids: Vec<i64>) {
         *self.0.order.lock().expect("question order lock poisoned") = ids.into_iter().collect();
     }
-    /// Same run/question directory, separate actual execution consumer. Not
+    /// Same run/question directory, separate actual execution handle. Not
     /// another public run, lifecycle, snapshot or output channel.
     pub(crate) fn branch(&self, slot: Slot) -> Self {
-        self.consumer(Some(slot))
+        self.handle(Some(slot))
     }
     pub(crate) fn child(&self) -> Self {
-        self.consumer(None)
+        self.handle(None)
     }
-    fn consumer(&self, slot: Option<Slot>) -> Self {
+    fn handle(&self, slot: Option<Slot>) -> Self {
         let mut enclosing = self.0.enclosing.clone();
         if let Some(slot) = &self.0.slot {
             enclosing.push(slot.clone());
@@ -143,17 +164,17 @@ impl Handle {
             children: Default::default(),
             suspended: AtomicBool::new(false),
             changes: Default::default(),
-            consumer: AtomicWaker::new(),
+            waker: AtomicWaker::new(),
             closed: AtomicBool::new(false),
-            restored: Default::default(),
-            restored_tasks: Default::default(),
-            restoring: AtomicBool::new(false),
+            calls: Default::default(),
+            tasks: Default::default(),
+            loading: AtomicBool::new(false),
             feedback: Default::default(),
         }));
         self.0
             .children
             .lock()
-            .expect("consumer tree lock poisoned")
+            .expect("child tree lock poisoned")
             .push(Arc::downgrade(&run.0));
         run
     }
@@ -173,7 +194,7 @@ impl Handle {
             .0
             .children
             .lock()
-            .expect("consumer tree lock poisoned")
+            .expect("child tree lock poisoned")
             .clone();
         children.into_iter().all(|child| {
             child.upgrade().is_none_or(|child| {
@@ -187,7 +208,7 @@ impl Handle {
         cancellation: &Cancellation,
     ) -> Result<(), Error> {
         // Publish runnable intent before awaiting capacity, so an enclosing
-        // consumer cannot release a permit acquired by a resumed descendant.
+        // A parent handle cannot release a permit acquired by a resumed descendant.
         self.0.suspended.store(false, Ordering::Release);
         for slot in &self.0.enclosing {
             slot.acquire(cancellation).await?;
@@ -237,7 +258,7 @@ impl Handle {
         };
         let changes =
             std::mem::take(&mut *self.0.changes.lock().expect("live change lock poisoned"));
-        // Dropping channel senders can wake consumers; never do it under a lock.
+        // Dropping channel senders can wake waiting handles; never do it under a lock.
         drop(questions);
         if !closed_ids.is_empty() {
             let mut order = self.0.order.lock().expect("question order lock poisoned");
@@ -249,7 +270,7 @@ impl Handle {
             .0
             .children
             .lock()
-            .expect("consumer tree lock poisoned")
+            .expect("child tree lock poisoned")
             .iter()
             .filter_map(Weak::upgrade)
             .collect::<Vec<_>>();
@@ -263,7 +284,7 @@ impl Handle {
             .lock()
             .expect("live change lock poisoned")
             .push_back(change);
-        self.0.consumer.wake();
+        self.0.waker.wake();
     }
     pub(crate) async fn tool_stage(
         &self,
@@ -293,7 +314,7 @@ impl Handle {
     pub(crate) async fn permission_stage(
         &self,
         call: Call,
-        state: super::permission::State,
+        state: crate::runtime::agent::permission::State,
         cancellation: &Cancellation,
     ) -> Result<(), Error> {
         if self.closed() {
@@ -316,7 +337,7 @@ impl Handle {
         .await
     }
     pub(crate) fn poll_change(&self, cx: &mut Context<'_>) -> Poll<Change> {
-        self.0.consumer.register(cx.waker());
+        self.0.waker.register(cx.waker());
         match self
             .0
             .changes
@@ -358,7 +379,7 @@ impl Handle {
             if questions.contains_key(&id) {
                 return Err(Error::new(
                     "CONFLICT",
-                    "id function reused an existing reply_id",
+                    "id function reused an existing question id",
                 ));
             }
             questions.insert(
@@ -373,11 +394,10 @@ impl Handle {
             );
         }
         let mut question = Message::new(Role::Assistant);
-        question.content.push(Part { r#type: "text".into(), data: serde_json::json!({
+        question.parts.push(Part { r#type: "text".into(), data: serde_json::json!({
             "value": format!("{reason}\nTool: {}\nArguments: {}", call.name, serde_json::to_string(&call.arguments).expect("Call serialization"))
         }).as_object().expect("object").clone(), mime_type: None });
         question.metadata.insert("chat_id".into(), chat_id.into());
-        question.metadata.insert("reply_id".into(), id.into());
         let (ack, presented) = oneshot::channel();
         self.push(Change::Present {
             call: call.clone(),
@@ -395,21 +415,21 @@ impl Handle {
         )
         .await?;
         feedback::release_slot();
-        let input = crate::cancellation::cancellable(
+        let message = crate::cancellation::cancellable(
             async {
                 receiver
                     .await
-                    .map_err(|_| Error::new("CANCELLED", "question consumer ended"))
+                    .map_err(|_| Error::new("CANCELLED", "waiting handler ended"))
             },
             cancellation,
         )
         .await?;
-        let decision = approved(&input)?;
+        let decision = approved(&message)?;
         let (ack, consumed) = oneshot::channel();
         self.push(Change::Answered {
             call: call.clone(),
             id,
-            input,
+            input: message,
             ack,
         });
         crate::cancellation::cancellable(

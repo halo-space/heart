@@ -45,7 +45,7 @@ fn active_goal_blocks_a_different_objective_until_completion() {
     let error = state
         .update(101, goal("book the trip", Status::Active))
         .unwrap_err();
-    assert_eq!(error.code, "CONFLICT");
+    assert_eq!(error.code.as_str(), "CONFLICT");
 
     state
         .update(101, goal("finish the report", Status::Completed))

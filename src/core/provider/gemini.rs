@@ -17,7 +17,7 @@ pub(crate) use crate::event::Event;
 #[allow(unused_imports)]
 pub(crate) use crate::message::{Message, Messages, Role};
 #[allow(unused_imports)]
-pub(crate) use crate::model::{self, content::part::Part, token::Usage};
+pub(crate) use crate::model::{self, parts::Part, token::Usage};
 
 type Error = model::Error;
 

@@ -33,7 +33,7 @@ fn next_id() -> i64 {
 
 fn text(role: Role, value: &str) -> Message {
     let mut message = Message::new(role);
-    message.content.push(model::content::part::Part {
+    message.parts.push(model::parts::Part {
         r#type: "text".into(),
         data: json!({"value": value}).as_object().unwrap().clone(),
         mime_type: None,
@@ -88,7 +88,7 @@ impl halo::agent::compression::Compressor for InputCompressor {
         let content = input
             .as_slice()
             .iter()
-            .flat_map(|message| &message.content)
+            .flat_map(|message| &message.parts)
             .filter_map(|part| part.data.get("value").and_then(Value::as_str))
             .collect::<Vec<_>>()
             .join(" ");
@@ -110,7 +110,7 @@ impl halo::agent::memory::extraction::Extractor for InputExtractor {
         let content = input
             .as_slice()
             .iter()
-            .flat_map(|message| &message.content)
+            .flat_map(|message| &message.parts)
             .filter_map(|part| part.data.get("value").and_then(Value::as_str))
             .collect::<Vec<_>>()
             .join(" ");

@@ -53,7 +53,7 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
             ));
         }
 
-        // Root ordinary-feedback consumers release Tool admission while waiting.
+        // Root ordinary-feedback handles release Tool admission while waiting.
         // Planned tasks retain their existing task-level suspension policy;
         // admitting their queued calls here would bypass another ready task.
         while state.active_tools.len().saturating_sub(
@@ -182,13 +182,13 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                     source.clone(),
                 );
                 let admission =
-                    crate::runtime::agent::reply::Slot::waiting(slots, state.task_ready.clone());
+                    crate::runtime::reply::Slot::waiting(slots, state.task_ready.clone());
                 let interaction = state
                     .interaction
                     .as_ref()
                     .map(|run| run.branch(admission.clone()));
                 if let (Some(parent), Some(child)) = (&state.interaction, &interaction) {
-                    parent.restore_consumer(&source, child);
+                    parent.attach(&source, child);
                 }
                 let observer = observer.with_interaction(interaction.clone());
                 let subagents = state.subagents.clone();
@@ -287,16 +287,13 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                         );
                     }
                 };
-                let permit = crate::runtime::agent::reply::Slot::with_permit(
-                    slots,
-                    Default::default(),
-                    permit,
-                );
+                let permit =
+                    crate::runtime::reply::Slot::with_permit(slots, Default::default(), permit);
                 let tool_span = execution.trace.child("agent.tool");
                 tool_span.property("tool", effective.name.clone());
                 tool_span.property_json("tool.call", &effective);
                 let tool_execution = execution.clone();
-                let result = crate::runtime::agent::reply::feedback::with_slot(
+                let result = crate::runtime::reply::feedback::with_slot(
                     permit.clone(),
                     tool_span.in_span("agent.tool.call", async move {
                         execute_prepared_tool(&tool_execution, effective, saved).await
@@ -326,7 +323,7 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                 if let Some(run) = &state.interaction
                     && let Poll::Ready(change) = run.poll_change(context)
                 {
-                    return Poll::Ready(Some(ToolProgress::Interaction(change)));
+                    return Poll::Ready(Some(ToolProgress::Interaction(Box::new(change))));
                 }
                 // Successful observations already produced by a sibling must
                 // be delivered/applied before a waiting/error closes the run.
@@ -354,17 +351,15 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
             match progress.expect("nonempty Tool futures remain until polled") {
                 ToolProgress::Interaction(change) => {
                     let lifecycle = matches!(
-                        &change,
-                        crate::runtime::agent::reply::Change::ToolStage { .. }
-                            | crate::runtime::agent::reply::Change::PermissionStage { .. }
+                        &*change,
+                        crate::runtime::reply::Change::ToolStage { .. }
+                            | crate::runtime::reply::Change::PermissionStage { .. }
                     );
-                    let feedback = matches!(
-                        &change,
-                        crate::runtime::agent::reply::Change::Feedback { .. }
-                    );
+                    let feedback =
+                        matches!(&*change, crate::runtime::reply::Change::Feedback { .. });
                     let run = state.interaction.clone().expect("interaction owner");
-                    match crate::runtime::agent::reply::apply(
-                        change,
+                    match crate::runtime::reply::apply(
+                        *change,
                         &mut state.steps,
                         &mut state.waits,
                         &run,
@@ -522,7 +517,7 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                                 step.call = Some(*effective);
                             }
                             tools::stopped(&mut state.steps, &call.call_id, &error);
-                            if error.code == "WAITING" {
+                            if error.code == crate::ErrorCode::Waiting {
                                 state.done = true;
                                 return emitted((Err(error), state));
                             }
@@ -532,7 +527,7 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                         }
                         Err(Failure::Tool(error)) => {
                             tools::stopped(&mut state.steps, &call.call_id, &error);
-                            if error.code == "WAITING" {
+                            if error.code == crate::ErrorCode::Waiting {
                                 state.done = true;
                                 return emitted((Err(error), state));
                             }
@@ -561,7 +556,7 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                     let handoff = call.name == "agent_handoff";
                     let message = match &*result {
                         Ok(progress) => Some(progress.message.clone()),
-                        Err(failure) if failure.error.code == "WAITING" => None,
+                        Err(failure) if failure.error.code == crate::ErrorCode::Waiting => None,
                         Err(failure) => Some(subagent_error_message(&call, &failure.error)),
                     };
                     let completed = if state.is_plan_task {
@@ -587,7 +582,7 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                         Err(failure) => failure.usage.clone(),
                     });
                     if let Err(failure) = &*result
-                        && failure.error.code == "WAITING"
+                        && failure.error.code == crate::ErrorCode::Waiting
                     {
                         if let Err(error) = save_checkpoint(&state, waiting_snapshot(&state)).await
                         {
@@ -856,7 +851,7 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                         state.messages.push(message.clone());
                     }
                     let calls = match message
-                        .content
+                        .parts
                         .iter()
                         .filter(|part| part.r#type == "tool_call")
                         .map(decode_call)
@@ -1036,11 +1031,14 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                         if !save && event.is_none() {
                             crate::runtime::agent::scope::capture(running_snapshot(&state));
                         }
-                        let question = event.as_ref().is_some_and(|event| match event {
-                            Event::Complete { message, .. } => {
-                                message.metadata.contains_key("reply_id")
-                            }
-                            _ => false,
+                        let question = event.as_ref().is_some_and(|event| {
+                            matches!(
+                                event,
+                                Event::Complete {
+                                    finish_reason: None,
+                                    ..
+                                }
+                            ) && execution::waiting_on_feedback(&state)
                         });
                         if save
                             && let Err(error) = save_checkpoint(

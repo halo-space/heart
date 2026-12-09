@@ -17,9 +17,9 @@ mod types;
 
 use facts::{
     agent_scene_for_reply_path, attempt_feedback, attempt_waiting, commit_feedback,
-    prepend_agent_observations, reply_duplicate,
+    prepend_agent_observations,
 };
-pub(crate) use facts::{attempt_question, messages_to_agent_input};
+pub(crate) use facts::{attempt_question, current_message, current_message_index};
 pub(crate) use retry::invoke_with_retry;
 use retry::{cancelled_observations, committed_tool_facts, terminal_observations};
 use subgraph::outgoing;
@@ -81,12 +81,13 @@ impl Engine {
             return Box::pin(self.publish(None, false)).await;
         }
         let delta = matches!(&event, Some(crate::event::Event::Delta { .. }));
-        let question = event.as_ref().and_then(|event| match event {
-            crate::event::Event::Complete { message, .. } => {
-                message.metadata.get("reply_id").and_then(Value::as_i64)
-            }
-            _ => None,
-        });
+        let question = matches!(
+            &event,
+            Some(crate::event::Event::Complete {
+                finish_reason: None,
+                ..
+            })
+        ) && attempt_question(&attempt)?;
         let feedback = if delta {
             false
         } else {
@@ -103,14 +104,6 @@ impl Engine {
         };
         if let Some(base) = base.filter(|_| attempt.agent.is_some()) {
             prepend_agent_observations(&mut attempt, base);
-        }
-        if let Some(id) = question
-            && !attempt_question(&attempt, id)?
-        {
-            return Err(Error::new(
-                "INVALID_STATE",
-                "Workflow question has no native waiting Step",
-            ));
         }
         if !delta {
             let execution = self.state.node_mut(node_id)?.execution_mut(exec_id)?;
@@ -160,9 +153,10 @@ impl Engine {
                 .expect("committed Workflow progress");
             commit_feedback(attempt, &run)?;
         }
-        if question.is_some() || feedback {
+        if question || feedback {
             if let Some(checkpoint) = &self.checkpoint {
                 checkpoint(
+                    self.state.session_id,
                     self.state.chat_id,
                     self.snapshot()?,
                     crate::Cancellation::new(),
@@ -302,7 +296,7 @@ impl Engine {
                     let executor = self
                         .workflow
                         .executor(id)
-                        .ok_or_else(|| Error::new("INVALID_STATE", "ToolNode owner is missing"))?;
+                        .ok_or_else(|| Error::new("INVALID_STATE", "Node owner is missing"))?;
                     let input = self.input_for(id, &execution.from)?;
                     for attempt in &execution.attempts {
                         executor.validate_recovery(input.clone(), attempt)?;
@@ -350,6 +344,7 @@ impl Engine {
         &mut self,
         response: Messages,
         input: Input,
+        message: crate::Message,
         cancellation: &crate::Cancellation,
     ) -> Result<(), Error> {
         if !self.accepts_saved_replies {
@@ -368,7 +363,10 @@ impl Engine {
             ));
         }
         if let Some(initial) = &self.state.initial {
-            let saved = messages_to_agent_input(initial).metadata;
+            let saved = current_message(initial)?
+                .map(crate::components::payload::from_message)
+                .unwrap_or_default()
+                .metadata;
             for key in ["user_id", "agent_id", "session_id"] {
                 if saved.contains_key(key) && input.metadata.get(key) != saved.get(key) {
                     return Err(Error::new(
@@ -388,23 +386,7 @@ impl Engine {
                 ))
             };
         }
-        // `reply_id` is an internal question locator, not part of the public
-        // reply contract. When a transport preserves it, use it to validate
-        // the submitted question. Otherwise consume the saved FIFO head, the
-        // same way a live Agent/Workflow interaction does.
-        let reply_id = match input.metadata.get("reply_id") {
-            Some(value) => value
-                .as_i64()
-                .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "reply_id must be an i64"))?,
-            None => wait::ids(&self.state)?
-                .first()
-                .copied()
-                .ok_or_else(|| Error::new("NOT_FOUND", "reply is not in the waiting order"))?,
-        };
-        if reply_duplicate(&self.state, &input)? {
-            return Ok(());
-        }
-        let mut paths = self.state.reply_paths(reply_id)?;
+        let mut paths = self.state.waiting_paths()?;
         if paths.len() != 1 {
             return Err(Error::new(
                 if paths.is_empty() {
@@ -421,15 +403,7 @@ impl Engine {
         }
         let path = paths.pop().expect("one validated reply path");
         let scene = agent_scene_for_reply_path(&self.state, &path)?;
-        if !crate::runtime::agent::reply::reply_duplicate(scene, &input)?
-            && wait::ids(&self.state)?.first() != Some(&reply_id)
-        {
-            return Err(Error::new(
-                "CONFLICT",
-                "replies must be submitted in the saved Workflow question order",
-            ));
-        }
-        let Some(_) = crate::runtime::agent::reply::prepare_restore(scene, &input)? else {
+        let Some(_) = crate::runtime::reply::load(scene, &message)? else {
             return Err(Error::new(
                 "NOT_FOUND",
                 "reply does not identify a saved waiting question",
@@ -478,9 +452,8 @@ impl Engine {
                 "workflow initial Messages cannot change after activation",
             ));
         }
-        if let Some(chat_id) = messages_to_agent_input(initial_messages)
-            .metadata
-            .get("chat_id")
+        if let Some(chat_id) =
+            current_message(initial_messages)?.and_then(|message| message.metadata.get("chat_id"))
             && chat_id.as_i64() != Some(self.state.chat_id)
         {
             return Err(Error::new(
@@ -528,7 +501,7 @@ impl Engine {
                 }
             } else if result
                 .as_ref()
-                .is_err_and(|error| error.code == "CANCELLED")
+                .is_err_and(|error| error.code == crate::ErrorCode::Cancelled)
             {
                 for event in cancelled_observations(&self.state) {
                     events::emit(event).await;
@@ -539,9 +512,9 @@ impl Engine {
         self.begin_memory(&initial_messages, &cancellation).await?;
         let result = Box::pin(self.run_inner(initial_messages, next_exec_id, cancellation)).await;
         if let Err(error) = &result
-            && error.code != "WAITING"
+            && error.code != crate::ErrorCode::Waiting
         {
-            if error.code == "CANCELLED" {
+            if error.code == crate::ErrorCode::Cancelled {
                 self.cancel_active();
                 self.state.status = graph::Status::Cancelled;
             } else if self.state.status != graph::Status::Failed {
@@ -573,7 +546,13 @@ impl Engine {
         }
         if let Some(checkpoint) = self.checkpoint.clone() {
             let state = self.snapshot()?;
-            checkpoint(self.state.chat_id, state, crate::Cancellation::new()).await?;
+            checkpoint(
+                self.state.session_id,
+                self.state.chat_id,
+                state,
+                crate::Cancellation::new(),
+            )
+            .await?;
         }
         self.close_memory(&result).await?;
         result

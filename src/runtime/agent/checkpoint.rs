@@ -6,12 +6,12 @@ use serde_json::{Map, Value};
 use crate::{Cancellation, Error, event::Event};
 
 type Save = Arc<
-    dyn Fn(i64, Value, Cancellation) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send>>
+    dyn Fn(i64, i64, Value, Cancellation) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send>>
         + Send
         + Sync,
 >;
 type Load = Arc<
-    dyn Fn(i64, Cancellation) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send>>
+    dyn Fn(i64, i64, Cancellation) -> Pin<Box<dyn Future<Output = Result<Value, Error>> + Send>>
         + Send
         + Sync,
 >;
@@ -27,46 +27,56 @@ impl Backend {
         let checkpoint = Arc::new(checkpoint);
         let writer = checkpoint.clone();
         Self {
-            save: Arc::new(move |id, state, cancellation| {
+            save: Arc::new(move |session_id, chat_id, state, cancellation| {
                 let checkpoint = writer.clone();
                 Box::pin(async move {
                     checkpoint.validate_state(&state)?;
-                    checkpoint.save(id, state, &cancellation).await
+                    checkpoint
+                        .save(session_id, chat_id, state, &cancellation)
+                        .await
                 })
             }),
-            load: Arc::new(move |id, cancellation| {
+            load: Arc::new(move |session_id, chat_id, cancellation| {
                 let checkpoint = checkpoint.clone();
-                Box::pin(async move { checkpoint.load(id, &cancellation).await })
+                Box::pin(async move { checkpoint.load(session_id, chat_id, &cancellation).await })
             }),
         }
     }
 
     pub(crate) async fn save(
         &self,
-        id: i64,
+        session_id: i64,
+        chat_id: i64,
         state: Value,
         cancellation: Cancellation,
     ) -> Result<(), Error> {
-        (self.save)(id, state, cancellation).await
+        (self.save)(session_id, chat_id, state, cancellation).await
     }
 
     pub(crate) async fn load(
         &self,
-        id: i64,
+        session_id: i64,
+        chat_id: i64,
         cancellation: Cancellation,
     ) -> Result<Option<Value>, Error> {
-        match (self.load)(id, cancellation).await {
+        match (self.load)(session_id, chat_id, cancellation).await {
             Ok(state) if state.is_object() && state["type"] == "agent" => {
                 if state
                     .get("chat_id")
-                    .is_some_and(|value| value.as_i64() != Some(id))
+                    .is_some_and(|value| value.as_i64() != Some(chat_id))
                 {
                     return Err(invalid("checkpoint identity does not match this run"));
+                }
+                if state
+                    .get("session_id")
+                    .is_some_and(|value| value.as_i64() != Some(session_id))
+                {
+                    return Err(invalid("checkpoint identity does not match this session"));
                 }
                 Ok(Some(state))
             }
             Ok(_) => Err(invalid("checkpoint is not an Agent state")),
-            Err(error) if error.code == "NOT_FOUND" => Ok(None),
+            Err(error) if error.code == crate::ErrorCode::NotFound => Ok(None),
             Err(error) => Err(error),
         }
     }
@@ -86,10 +96,10 @@ pub(crate) fn stream_mode(state: &Value) -> Result<bool, Error> {
 }
 
 /// Validate native waiting positions before any Model/Tool/Memory work. Until
-/// the targeted consumer is connected, an explicit human wait must not fall
+/// the targeted handler is connected, an explicit human wait must not fall
 /// through to generic continuation or silently lose its ordered index.
 pub(crate) fn check_waits(state: &Value) -> Result<(), Error> {
-    if crate::runtime::agent::wait::validate(state)? {
+    if crate::runtime::wait::validate(state)? {
         return Err(Error::new(
             "WAITING",
             "Agent is waiting for targeted external feedback",

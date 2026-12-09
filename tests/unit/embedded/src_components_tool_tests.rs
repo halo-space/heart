@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::*;
 use crate::components::message::Role;
-use crate::components::model::content::part::Part;
+use crate::components::model::parts::Part;
 use crate::tool::execute;
 
 #[test]
@@ -38,8 +38,7 @@ fn schema_checks_patterns_references_and_composition_before_hooks() {
         assert_eq!(
             block_on(execute(&tool, call, &Cancellation::new()))
                 .unwrap_err()
-                .code,
-            "INVALID_ARGUMENTS"
+                .code.as_str(), "INVALID_ARGUMENTS"
         );
     }
     assert!(!called.load(Ordering::SeqCst));
@@ -67,8 +66,7 @@ fn schema_checks_patterns_references_and_composition_before_hooks() {
             &Cancellation::new()
         ))
         .unwrap_err()
-        .code,
-        "INVALID_ARGUMENTS"
+        .code.as_str(), "INVALID_ARGUMENTS"
     );
     assert!(!called.load(Ordering::SeqCst));
 }
@@ -90,8 +88,7 @@ fn closed_empty_schema_rejects_extra_arguments() {
     assert!(validate_call(&definition, &call).is_ok());
     call.arguments.insert("extra".into(), json!(1));
     assert_eq!(
-        validate_call(&definition, &call).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        validate_call(&definition, &call).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
 }
 
@@ -108,7 +105,7 @@ fn invalid_or_unresolved_schemas_fail_before_model_registration() {
             parameters: serde_json::from_value(schema).unwrap(),
             ..definition()
         };
-        assert_eq!(definition.validate().unwrap_err().code, "INVALID_ARGUMENTS");
+        assert_eq!(definition.validate().unwrap_err().code.as_str(), "INVALID_ARGUMENTS");
     }
 }
 
@@ -130,7 +127,7 @@ fn tool_media_accepts_url_or_inline_base64_image_and_audio() {
     for media_type in ["image", "audio"] {
         let message = Message {
             role: Role::Tool,
-            content: vec![Part {
+            parts: vec![Part {
                 r#type: media_type.into(),
                 data: Map::from_iter([(
                     "source".into(),
@@ -150,7 +147,7 @@ fn tool_media_accepts_url_or_inline_base64_image_and_audio() {
     }
 
     let mut url = Message::new(Role::Tool);
-    url.content.push(Part {
+    url.parts.push(Part {
         r#type: "image".into(),
         data: Map::from_iter([(
             "source".into(),
@@ -161,7 +158,7 @@ fn tool_media_accepts_url_or_inline_base64_image_and_audio() {
     assert!(validate_message(&url).is_ok());
 
     let mut video = Message::new(Role::Tool);
-    video.content.push(Part {
+    video.parts.push(Part {
         r#type: "video".into(),
         data: Map::from_iter([(
             "source".into(),
@@ -169,7 +166,7 @@ fn tool_media_accepts_url_or_inline_base64_image_and_audio() {
         )]),
         mime_type: Some("video/mp4".into()),
     });
-    assert_eq!(validate_message(&video).unwrap_err().code, "UNSUPPORTED");
+    assert_eq!(validate_message(&video).unwrap_err().code.as_str(), "UNSUPPORTED");
 }
 
 struct HookTool {
@@ -191,7 +188,7 @@ impl Tool for HookTool {
         self.called.store(true, Ordering::SeqCst);
         Ok(Message {
             role: Role::Tool,
-            content: Vec::new(),
+            parts: Vec::new(),
             values: Map::from_iter([("city".into(), call.arguments["city"].clone())]),
             metadata: Map::new(),
             usage: None,
@@ -273,7 +270,7 @@ fn before_error_stops_call() {
         arguments: Map::from_iter([("city".into(), json!("Beijing"))]),
     };
     let error = block_on(execute(&tool, call, &Cancellation::new())).unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert!(!called.load(Ordering::SeqCst));
 }
 
@@ -290,7 +287,7 @@ fn arguments_are_validated_before_lifecycle() {
         arguments: Map::new(),
     };
     let error = block_on(execute(&tool, call, &Cancellation::new())).unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert!(!called.load(Ordering::SeqCst));
 }
 
@@ -319,8 +316,7 @@ fn schema_validation_rejects_wrong_types_and_unknown_properties() {
     assert_eq!(
         block_on(execute(&tool, wrong_type, &Cancellation::new()))
             .unwrap_err()
-            .code,
-        "INVALID_ARGUMENTS"
+            .code.as_str(), "INVALID_ARGUMENTS"
     );
     let unknown = Call {
         call_id: "call_2".into(),
@@ -333,8 +329,7 @@ fn schema_validation_rejects_wrong_types_and_unknown_properties() {
     assert_eq!(
         block_on(execute(&tool, unknown, &Cancellation::new()))
             .unwrap_err()
-            .code,
-        "INVALID_ARGUMENTS"
+            .code.as_str(), "INVALID_ARGUMENTS"
     );
     assert!(!called.load(Ordering::SeqCst));
 }
@@ -373,7 +368,7 @@ fn before_cannot_change_tool_identity() {
         arguments: Map::from_iter([(String::from("city"), json!("Beijing"))]),
     };
     let error = block_on(execute(&tool, call, &Cancellation::new())).unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert!(!called.load(Ordering::SeqCst));
 }
 
@@ -399,6 +394,6 @@ fn schema_validation_enforces_numeric_minimum() {
         arguments: Map::from_iter([(String::from("days"), json!(0))]),
     };
     let error = block_on(execute(&tool, call, &Cancellation::new())).unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert!(!called.load(Ordering::SeqCst));
 }

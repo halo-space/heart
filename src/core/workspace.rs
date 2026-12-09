@@ -161,7 +161,7 @@ impl Local {
     ) -> Result<String, Error> {
         let mut paths = match self.list("skills", true, cancellation).await {
             Ok(paths) => paths,
-            Err(error) if error.code == "NOT_FOUND" => Vec::new(),
+            Err(error) if error.code == crate::ErrorCode::NotFound => Vec::new(),
             Err(error) => return Err(error),
         };
         paths.sort();

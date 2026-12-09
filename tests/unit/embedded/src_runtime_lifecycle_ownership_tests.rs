@@ -1,17 +1,17 @@
 //! Live-provider lifecycle ownership: actual per-execution state and native APIs.
 use futures_util::StreamExt;
-use halo::agent::{Cancellation, Error, Message, Messages};
+use halo::agent::{Cancellation, Error, Input, Message, Messages, Payload};
 use halo::{
     agent::core::provider::vllm::{Config, Vllm, chat::Chat as VllmChat},
     agent::message::Role,
     agent::model::chat,
-    agent::model::content::part::Part,
+    agent::model::parts::Part,
     agent::node::{Node, Signal},
     agent::tool::{Call, Evaluation, Tool, ToolDefinition},
     agent::workflow::{
         Builder, Compile, Runtime,
         graph::{END, START},
-        tool::ToolNode,
+        tool::Node as ToolNode,
     },
     agent::{self},
 };
@@ -140,21 +140,14 @@ static IDS: AtomicI64 = AtomicI64::new(500_000);
 fn next_id() -> i64 {
     IDS.fetch_add(1, Ordering::SeqCst)
 }
-fn input() -> Messages {
-    let mut message = Message::new(Role::User);
-    message.metadata = json!({"chat_id":3001,"session_id":4001,"agent_id":5001})
-        .as_object()
-        .unwrap()
-        .clone();
-    message.content.push(Part {
-        r#type: "text".into(),
-        data: json!({"value":"original shared task"})
+fn input() -> Input {
+    Input {
+        metadata: json!({"agent_id":5001})
             .as_object()
             .unwrap()
             .clone(),
-        mime_type: None,
-    });
-    Messages::new([message])
+        payload: vec![Payload::text("original shared task")],
+    }
 }
 fn scene<'a>(snapshot: &'a Value, node: &str) -> &'a Value {
     &snapshot["nodes"][node]["executions"]
@@ -171,7 +164,7 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
     for react in [false, true] {
         let tool = shared();
         let model = live_model().expect("construct live VLLM Chat");
-        let runtime = super::tests::test_runtime(3001, graph(react, tool.clone(), model.clone()))
+        let runtime = Runtime::with_compile(graph(react, tool.clone(), model.clone()))
             .with_max_concurrency(2)
             .unwrap()
             .with_id_fn(next_id);
@@ -182,7 +175,7 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
             .collect::<Vec<_>>()
             .await;
         assert!(
-            matches!(events.last(),Some(Err(error)) if error.code=="WAITING"),
+            matches!(events.last(),Some(Err(error)) if error.code.as_str() == "WAITING"),
             "{events:?}"
         );
         let saved = runtime.snapshot().unwrap();
@@ -328,7 +321,7 @@ async fn absent_hooks_pass_through_direct_tool_mounted_capabilities_and_workflow
     assert!(eval.passed);
     assert_eq!(direct, capabilities);
     let mut selection = Message::new(Role::Assistant);
-    selection.content.push(Part {
+    selection.parts.push(Part {
         r#type: "tool_call".into(),
         data: serde_json::to_value(&call)
             .unwrap()
@@ -338,12 +331,12 @@ async fn absent_hooks_pass_through_direct_tool_mounted_capabilities_and_workflow
         mime_type: None,
     });
     let Signal::Complete(messages) = ToolNode::new(tool)
-        .call(Messages::new([selection]), c.clone())
+        .call(selection, c.clone())
         .await
         .unwrap()
     else {
         panic!("default Middlewares cannot wait")
     };
-    assert_eq!(messages.as_slice()[0].values, direct.values);
+    assert_eq!(messages.values, direct.values);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }

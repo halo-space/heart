@@ -1,6 +1,6 @@
 use super::*;
 use halo::agent::evaluation::{Evaluation, Evaluator};
-use halo::agent::plan::{Edge, Plan, PlanNode};
+use halo::agent::plan::{Edge, Plan, Node};
 use futures_executor::block_on;
 
 struct Accept;
@@ -31,8 +31,8 @@ fn evaluator_returns_final_result_judgment_without_node_identity() {
     assert!(evaluation.feedback.is_none());
 }
 
-fn node(id: &str, name: &str) -> PlanNode {
-    PlanNode {
+fn node(id: &str, name: &str) -> Node {
+    Node {
         node_id: id.into(),
         name: name.into(),
         objective: format!("run {name}"),
@@ -133,7 +133,7 @@ fn update_rejects_a_detached_downstream_closure_atomically() {
         .update("a", node("a", "revised"), vec![], vec!["b".into()])
         .unwrap_err();
 
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert_eq!(plan, before);
 }
 
@@ -208,7 +208,7 @@ fn react_rejects_max_concurrency_above_semaphore_limit() {
         Ok(_) => panic!("an oversized semaphore must be rejected"),
         Err(error) => error,
     };
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert_eq!(
         error.message,
         "agent max_concurrency must be positive and within the supported permit limit"

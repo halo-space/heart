@@ -57,13 +57,11 @@ fn provider() -> Result<DeepSeek, Error> {
 
 fn text(value: impl Into<String>) -> halo::agent::Message {
     let mut message = halo::agent::Message::new(halo::agent::message::Role::System);
-    message
-        .content
-        .push(halo::agent::model::content::part::Part {
-            r#type: "text".into(),
-            data: json!({"value": value.into()}).as_object().unwrap().clone(),
-            mime_type: None,
-        });
+    message.parts.push(halo::agent::model::parts::Part {
+        r#type: "text".into(),
+        data: json!({"value": value.into()}).as_object().unwrap().clone(),
+        mime_type: None,
+    });
     message
 }
 

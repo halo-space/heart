@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::event::Event;
 use crate::message::{Message, Role};
-use crate::model::{content::part::Part, token::Usage};
+use crate::model::{parts::Part, token::Usage};
 
 use super::{Error, transport_error};
 
@@ -110,9 +110,9 @@ async fn next_stream_event(mut state: StreamState) -> Option<(Result<Event, Erro
         if event_type == "step.delta" {
             match delta_part(value.get("delta"), state.kind) {
                 Ok(Some(part)) => {
-                    state.message.content.push(part.clone());
+                    state.message.parts.push(part.clone());
                     let mut delta = Message::new(Role::Assistant);
-                    delta.content.push(part);
+                    delta.parts.push(part);
                     return Some((Ok(Event::Delta { message: delta }), state));
                 }
                 Ok(None) => {}
@@ -169,12 +169,12 @@ fn output_message(value: &Value, kind: OutputKind) -> Result<(Message, Option<Us
         if let Some(content) = step.get("content").and_then(Value::as_array) {
             for item in content {
                 if let Some(part) = output_part(item, kind)? {
-                    message.content.push(part);
+                    message.parts.push(part);
                 }
             }
         }
     }
-    if message.content.is_empty() {
+    if message.parts.is_empty() {
         return Err(Error::new(
             "INVALID_RESPONSE",
             "Gemini response has no output",

@@ -21,11 +21,9 @@ pub(crate) mod model_steps;
 pub mod node;
 pub mod permission;
 pub mod preparation;
-pub(crate) mod reply;
 pub(crate) mod scope;
 pub mod status;
 pub(crate) mod step;
-pub mod wait;
 
 use std::collections::BTreeMap;
 
@@ -74,7 +72,7 @@ pub struct State {
     pub steps: Vec<node::Step>,
     /// Ordered unresolved human-feedback positions; questions remain in Steps.
     #[serde(default)]
-    pub waits: Vec<wait::Wait>,
+    pub waits: Vec<crate::runtime::wait::Wait>,
     pub error: Option<Error>,
     pub final_message: Option<Message>,
     #[serde(default)]

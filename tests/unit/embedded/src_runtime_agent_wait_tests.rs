@@ -4,7 +4,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 fn nested_wait_scene() -> (Value, i64) {
-    let reply_id = 701;
+    let question_id = 701;
     let mut question = Message::new(Role::Assistant);
     question.values.insert("question".into(), json!("请确认"));
     let mut record = node::Wait::new("input", question, 3).unwrap();
@@ -20,7 +20,7 @@ fn nested_wait_scene() -> (Value, i64) {
             id: "collect".into(),
             kind: "tool".into(),
             status: crate::runtime::agent::node::status::step::Status::Waiting,
-            waits: BTreeMap::from([(reply_id, record)]),
+            waits: BTreeMap::from([(question_id, record)]),
             ..Default::default()
         }],
         ..Default::default()
@@ -65,7 +65,7 @@ fn nested_wait_scene() -> (Value, i64) {
         }],
         ..Default::default()
     };
-    (serde_json::to_value(root).unwrap(), reply_id)
+    (serde_json::to_value(root).unwrap(), question_id)
 }
 
 fn nested_sibling_waits() -> (Value, [i64; 2]) {
@@ -78,8 +78,6 @@ fn nested_sibling_waits() -> (Value, [i64; 2]) {
     .clone();
     second_node["execution"]["attempts"][0]["agent"]["steps"][0]["waits"] =
         json!({second_id.to_string(): second_wait});
-    second_node["execution"]["attempts"][0]["agent"]["steps"][0]["waits"][&second_id.to_string()]
-        ["question"]["metadata"]["reply_id"] = json!(second_id);
     scene["nodes"]["reviewer_b"] = second_node;
     scene["waits"].as_array_mut().unwrap().push(json!({
         "nodes":[{"node_id":"reviewer_b","exec_id":78,"idx":0}],
@@ -90,11 +88,11 @@ fn nested_sibling_waits() -> (Value, [i64; 2]) {
 
 #[test]
 fn nested_child_feedback_is_resolved_through_its_native_owner_and_locator() {
-    let (scene, reply_id) = nested_wait_scene();
+    let (scene, question_id) = nested_wait_scene();
 
     assert!(validate(&scene).unwrap());
-    assert!(question(&scene, reply_id).unwrap());
-    assert_eq!(input_progress(&scene).get(&reply_id.to_string()), Some(&1));
+    assert!(question(&scene).unwrap());
+    assert_eq!(input_progress(&scene).get(&question_id.to_string()), Some(&1));
     assert!(has_input(&scene));
     assert!(has_waiting_input(&scene));
     assert_eq!(scene["waits"][0]["nodes"][0]["node_id"], "reviewer");
@@ -105,11 +103,11 @@ fn nested_feedback_rejects_stale_execution_and_unlocated_waits() {
     let (scene, _) = nested_wait_scene();
     let mut stale = scene.clone();
     stale["waits"][0]["nodes"][0]["exec_id"] = json!(78);
-    assert_eq!(validate(&stale).unwrap_err().code, "INVALID_STATE");
+    assert_eq!(validate(&stale).unwrap_err().code.as_str(), "INVALID_STATE");
 
     let mut unlocated = scene;
     unlocated["waits"] = json!([]);
-    assert_eq!(validate(&unlocated).unwrap_err().code, "INVALID_STATE");
+    assert_eq!(validate(&unlocated).unwrap_err().code.as_str(), "INVALID_STATE");
 }
 
 #[test]
@@ -121,8 +119,7 @@ fn sibling_child_waits_keep_their_native_owners_and_saved_fifo_order() {
     .expect("restore complete Runtime State");
 
     assert!(validate(&checkpoint).unwrap());
-    assert!(question(&checkpoint, first_id).unwrap());
-    assert!(question(&checkpoint, second_id).unwrap());
+    assert!(question(&checkpoint).unwrap());
     assert_eq!(
         input_progress(&checkpoint),
         std::collections::BTreeMap::from([(first_id.to_string(), 1), (second_id.to_string(), 1),])
@@ -132,5 +129,5 @@ fn sibling_child_waits_keep_their_native_owners_and_saved_fifo_order() {
 
     let mut duplicate = checkpoint;
     duplicate["waits"][1] = duplicate["waits"][0].clone();
-    assert_eq!(validate(&duplicate).unwrap_err().code, "INVALID_STATE");
+    assert_eq!(validate(&duplicate).unwrap_err().code.as_str(), "INVALID_STATE");
 }

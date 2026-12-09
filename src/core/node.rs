@@ -1,19 +1,19 @@
 //! Small concrete Nodes that exercise the shared Node contract.
 
 use crate::{
-    Cancellation, Error, Messages,
+    Cancellation, Error, Message,
     components::node::{Node, Signal},
 };
 
 /// Pass input through unchanged. Useful as a lightweight Workflow node.
 pub struct Echo;
 
-impl Node<Messages, Messages, Error> for Echo {
+impl Node<Error> for Echo {
     async fn call(
         &self,
-        input: Messages,
+        input: Message,
         _cancellation: Cancellation,
-    ) -> Result<Signal<Messages>, Error> {
+    ) -> Result<Signal<Message>, Error> {
         Ok(Signal::Complete(input))
     }
 }

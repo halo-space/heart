@@ -8,7 +8,7 @@ use halo::{
     agent::core::provider::vllm::Vllm,
     agent::event::Event,
     agent::message::{Message, Messages, Role},
-    agent::model::{chat, chat::Chat as _, content::part::Part},
+    agent::model::{chat, chat::Chat as _, parts::Part},
 };
 use serde_json::json;
 
@@ -37,7 +37,7 @@ async fn main() -> Result<(), halo::agent::model::Error> {
         ]),
     })?;
     let mut system = Message::new(Role::System);
-    system.content.push(Part {
+    system.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "You are a helpful assistant."})
             .as_object()
@@ -46,7 +46,7 @@ async fn main() -> Result<(), halo::agent::model::Error> {
         mime_type: None,
     });
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "介绍平路运河"})
             .as_object()
@@ -65,7 +65,7 @@ async fn main() -> Result<(), halo::agent::model::Error> {
     while let Some(event) = events.next().await {
         match event? {
             Event::Delta { message } => {
-                for part in message.content {
+                for part in message.parts {
                     print!("{}", part.data["value"].as_str().unwrap_or_default());
                 }
             }

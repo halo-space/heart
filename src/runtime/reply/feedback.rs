@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 pub(super) struct Delivery {
     pub count: usize,
     pub submitted: Vec<Value>,
-    pub sender: Option<mpsc::UnboundedSender<Input>>,
+    pub sender: Option<mpsc::UnboundedSender<Message>>,
 }
 
 /// A saved feedback continuation waiting to be reattached to its Tool call.
@@ -17,7 +17,7 @@ pub(super) struct Saved {
     pub call: Call,
     pub id: i64,
     pub record: Wait,
-    pub input: Option<Input>,
+    pub input: Option<Message>,
 }
 
 /// Poll-local owner information used by `ask`; it is never serialized.
@@ -165,7 +165,7 @@ pub(crate) async fn ask(
         }
         return Err(Error::new(
             "WAITING",
-            "saved feedback has no restored consumer",
+            "saved feedback has no loaded handler",
         ));
     }
     let id = current
@@ -177,20 +177,20 @@ pub(crate) async fn ask(
 
 /// Match the stable facts of a waiting question during recovery.
 ///
-/// `chat_id` and `reply_id` are transport/locator fields. They are validated
-/// separately and must not decide whether the restored question is the same
-/// operation, otherwise a new locator would cause the Tool to run again.
+/// Runtime identity is transport data. It must not decide whether the saved
+/// question is the same operation, otherwise a new input envelope could run
+/// the Tool again.
 fn question_match(left: &Wait, right: &Wait) -> bool {
     let mut left_meta = left.question.metadata.clone();
     let mut right_meta = right.question.metadata.clone();
-    for key in ["chat_id", "reply_id"] {
+    for key in ["session_id", "chat_id"] {
         left_meta.remove(key);
         right_meta.remove(key);
     }
     left.kind == right.kind
         && left.count == right.count
         && left.question.role == right.question.role
-        && left.question.content == right.question.content
+        && left.question.parts == right.question.parts
         && left.question.values == right.question.values
         && left_meta == right_meta
 }
@@ -200,8 +200,8 @@ async fn collect(
     call: &Call,
     id: i64,
     mut record: Wait,
-    first: Option<Input>,
-    restoring: bool,
+    first: Option<Message>,
+    loading: bool,
     cancellation: &Cancellation,
 ) -> Result<Messages, Error> {
     // The transient channel only carries live submissions. The durable facts
@@ -217,16 +217,12 @@ async fn collect(
         .question
         .metadata
         .insert("chat_id".into(), chat_id.into());
-    record
-        .question
-        .metadata
-        .insert("reply_id".into(), id.into());
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let mut submitted = record
         .feedback
         .as_slice()
         .iter()
-        .map(|message| serde_json::to_value(&message.content).expect("feedback serialization"))
+        .map(feedback_signature)
         .collect::<Vec<_>>();
     if let Some(input) = &first {
         let signature = feedback_signature(input);
@@ -239,10 +235,10 @@ async fn collect(
         if run.closed() {
             return Err(Error::new("CANCELLED", "feedback owner has ended"));
         }
-        if !restoring && questions.contains_key(&id) {
+        if !loading && questions.contains_key(&id) {
             return Err(Error::new(
                 "CONFLICT",
-                "id function reused an existing reply_id",
+                "id function reused an existing question id",
             ));
         }
         questions.insert(
@@ -282,7 +278,7 @@ async fn collect(
     loop {
         let input = if let Some(input) = first.take() {
             // Already reserved before the directory becomes active, so a live
-            // reply cannot claim this restored submission's capacity.
+            // reply cannot claim this saved submission's capacity.
             input
         } else {
             crate::cancellation::cancellable(
@@ -290,18 +286,18 @@ async fn collect(
                     receiver
                         .recv()
                         .await
-                        .ok_or_else(|| Error::new("CANCELLED", "feedback consumer ended"))
+                        .ok_or_else(|| Error::new("CANCELLED", "waiting handler ended"))
                 },
                 cancellation,
             )
             .await?
         };
-        let message = crate::components::agent_input::user_message(input.clone());
+        let message = input.clone();
         let (ack, consumed) = oneshot::channel();
         run.push(Change::Feedback {
             call: call.clone(),
             id,
-            input,
+            input: message.clone(),
             ack,
         });
         let complete = crate::cancellation::cancellable(
@@ -332,7 +328,7 @@ pub(super) fn submit(
     run: &Arc<super::RunState>,
     mut questions: std::sync::MutexGuard<'_, BTreeMap<i64, Question>>,
     id: i64,
-    input: Input,
+    message: Message,
     signature: Value,
 ) -> Result<(), Error> {
     let delivery = questions
@@ -363,19 +359,19 @@ pub(super) fn submit(
     let sender = delivery
         .sender
         .clone()
-        .ok_or_else(|| Error::new("NOT_FOUND", "feedback consumer has ended"))?;
+        .ok_or_else(|| Error::new("NOT_FOUND", "waiting handler has ended"))?;
     delivery.submitted.push(signature);
     // Enqueue while holding the same short, synchronous submission lock.
     // Dropping it between reservation and send would allow concurrent replies
     // to overtake each other. Tokio's channel send never waits for consumption.
-    if sender.send(input).is_err() {
+    if sender.send(message).is_err() {
         if let Some(question) = questions.get_mut(&id) {
             question.active = false;
             if let Some(delivery) = question.feedback.as_mut() {
                 delivery.submitted.pop();
             }
         }
-        return Err(Error::new("NOT_FOUND", "feedback consumer has ended"));
+        return Err(Error::new("NOT_FOUND", "waiting handler has ended"));
     }
     Ok(())
 }
@@ -480,7 +476,7 @@ pub(super) fn apply(
                     .ok_or_else(|| {
                         Error::new("INVALID_STATE", "feedback question no longer exists")
                     })?;
-                let complete = record.reply(crate::components::agent_input::user_message(input))?;
+                let complete = record.reply(input)?;
                 if complete {
                     if !step.waits.values().any(|record| {
                         record.status == crate::runtime::agent::node::status::wait::Status::Waiting
@@ -531,7 +527,7 @@ impl Handle {
 
     pub(crate) fn commit_scene_feedback(&self, scene: &Value) -> Result<(), Error> {
         if self.0.parent.is_none() {
-            self.commit_feedback(&super::restore::steps(scene)?);
+            self.commit_feedback(&super::load::steps(scene)?);
         }
         Ok(())
     }

@@ -1,5 +1,4 @@
 pub mod agent;
-pub(crate) mod agent_input;
 pub mod checkpoint;
 pub mod compression;
 pub mod document;
@@ -15,6 +14,7 @@ pub mod message;
 pub mod middleware;
 pub mod model;
 pub mod node;
+pub(crate) mod payload;
 pub mod permission;
 pub mod plan;
 pub mod prompt;

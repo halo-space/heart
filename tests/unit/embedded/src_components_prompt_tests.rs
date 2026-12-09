@@ -1,15 +1,15 @@
 use super::*;
 use crate::components::message::Role;
-use crate::components::model::content::part::Part;
+use crate::components::model::parts::Part;
 use serde_json::Map;
 use serde_json::json;
 
 fn message(text: &str) -> Message {
     Message {
         role: Role::User,
-        content: vec![Part {
+        parts: vec![Part {
             r#type: "text".into(),
-            data: crate::components::model::content::part::object(json!({"value": text})),
+            data: crate::components::model::parts::object(json!({"value": text})),
             mime_type: None,
         }],
         values: Map::new(),
@@ -32,27 +32,25 @@ fn renders_text_and_expands_messages_in_order() {
         )
         .unwrap();
     assert_eq!(result.0.len(), 2);
-    assert_eq!(result.0[0].content[0].data["value"], "问题：天气");
-    assert_eq!(result.0[1].content[0].data["value"], "历史");
+    assert_eq!(result.0[0].parts[0].data["value"], "问题：天气");
+    assert_eq!(result.0[1].parts[0].data["value"], "历史");
 }
 
 #[test]
 fn rejects_missing_and_non_scalar_variables_without_mutating_template() {
     let template = Template::new().message(message("{question}"));
     assert_eq!(
-        template.format(&Variables::new()).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        template.format(&Variables::new()).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
     let variables = Variables::new().value("question", json!({"text": "天气"}));
     assert_eq!(
-        template.format(&variables).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        template.format(&variables).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
     let template = Template::new().message(Message {
         role: Role::User,
-        content: vec![Part {
+        parts: vec![Part {
             r#type: "text".into(),
-            data: crate::components::model::content::part::object(
+            data: crate::components::model::parts::object(
                 json!({"value": ["not", "text"]}),
             ),
             mime_type: None,
@@ -62,8 +60,7 @@ fn rejects_missing_and_non_scalar_variables_without_mutating_template() {
         usage: None,
     });
     assert_eq!(
-        template.format(&Variables::new()).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        template.format(&Variables::new()).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
 }
 
@@ -73,5 +70,5 @@ fn supports_escaped_braces_and_repeated_variables() {
     let result = template
         .format(&Variables::new().value("name", json!("A")))
         .unwrap();
-    assert_eq!(result.0[0].content[0].data["value"], "{x} A A");
+    assert_eq!(result.0[0].parts[0].data["value"], "{x} A A");
 }

@@ -73,5 +73,5 @@ async fn workspace_rejects_unknown_mcp_tools_before_remote_dispatch() {
         )
         .await
         .expect_err("unknown tool should not be dispatched to MCP");
-    assert_eq!(error.code, "NOT_FOUND");
+    assert_eq!(error.code.as_str(), "NOT_FOUND");
 }

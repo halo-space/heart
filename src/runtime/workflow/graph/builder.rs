@@ -4,13 +4,13 @@
 //! Compilation validates the complete graph and produces the immutable
 //! `Compile` used by the runtime.
 
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use schemars::{JsonSchema, schema_for};
-use serde::{Serialize, de::DeserializeOwned};
+use schemars::schema_for;
 use serde_json::Value;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::Error;
@@ -27,12 +27,13 @@ use super::definition::{
 };
 use super::{END, GraphError, START};
 
+mod compile;
+
 pub struct Builder {
     definition_id: String,
     max_nodes: usize,
     dsl_nodes: BTreeMap<String, crate::runtime::workflow::dsl::Node>,
     nodes: BTreeMap<String, NodeDefinition>,
-    codecs: BTreeMap<String, (bool, bool)>,
     executors: BTreeMap<String, Arc<dyn ErasedNode>>,
     graph_nodes: BTreeMap<String, Arc<Compile>>,
     agents: BTreeMap<String, Arc<dyn ErasedAgent>>,
@@ -48,7 +49,6 @@ impl Builder {
             max_nodes: 100,
             dsl_nodes: BTreeMap::new(),
             nodes: BTreeMap::new(),
-            codecs: BTreeMap::new(),
             executors: BTreeMap::new(),
             graph_nodes: BTreeMap::new(),
             agents: BTreeMap::new(),
@@ -171,16 +171,14 @@ impl Builder {
         Ok(builder)
     }
 
-    /// Bind an ordinary typed Node to a function node declared by the DSL.
-    pub fn bind_node<I, O, E, N>(
+    /// Bind an ordinary Message Node to a function node declared by the DSL.
+    pub fn bind_node<E, N>(
         &mut self,
         node_id: impl Into<String>,
         node: N,
     ) -> Result<&mut Self, GraphError>
     where
-        N: Node<I, O, E> + Any,
-        I: DeserializeOwned + JsonSchema + Send + 'static,
-        O: Serialize + JsonSchema + Send + 'static,
+        N: Node<E> + Any,
         E: Into<Error> + Send + 'static,
     {
         let node_id = node_id.into();
@@ -221,7 +219,7 @@ impl Builder {
         self.add_agent_node_with_schema(node_id, agent)
     }
 
-    /// Bind a ToolNode (or another Messages -> Messages node) declared as a
+    /// Bind a Message Node declared as a
     /// `tool` node in the DSL.
     pub fn bind_tool<N>(
         &mut self,
@@ -229,7 +227,7 @@ impl Builder {
         node: N,
     ) -> Result<&mut Self, GraphError>
     where
-        N: Node<Messages, Messages, Error> + Any,
+        N: Node<Error> + Any,
     {
         let node_id = node_id.into();
         self.require_dsl_type(&node_id, "tool")?;
@@ -302,46 +300,38 @@ impl Builder {
         Ok(self)
     }
 
-    pub fn add_node<I, O, E, N>(
+    pub fn add_node<E, N>(
         &mut self,
         node_id: impl Into<String>,
         node: N,
     ) -> Result<&mut Self, GraphError>
     where
-        N: Node<I, O, E> + Any,
-        I: DeserializeOwned + JsonSchema + Send + 'static,
-        O: Serialize + JsonSchema + Send + 'static,
+        N: Node<E> + Any,
         E: Into<Error> + Send + 'static,
     {
-        let input = serde_json::to_value(schema_for!(I))
-            .map_err(|error| GraphError::new("SCHEMA_ERROR", error.to_string()))?;
-        let output = serde_json::to_value(schema_for!(O))
-            .map_err(|error| GraphError::new("SCHEMA_ERROR", error.to_string()))?;
+        let input = json!({"type": "object"});
+        let output = json!({"type": "object"});
         self.add_node_with_schemas(node_id, node, input, output)
     }
 
-    /// Adds an ordinary Node while preserving an explicitly supplied
-    /// Definition input/output Schema. The Node implementation remains the
-    /// same typed executor; the supplied schemas are used for its JSON
-    /// boundary validation and are stored in the compiled Definition. This is
-    /// used when a serializable DSL carries a more precise schema than the
-    /// erased JSON-object wrapper.
-    pub fn add_node_with_schema<I, O, E, N>(
+    /// Adds an ordinary Message Node while preserving an explicitly supplied
+    /// Definition input/output Schema. The schema validates `Message.values`
+    /// at the runtime boundary. Node implementations do not perform an
+    /// implicit Rust I/O decode/encode step.
+    pub fn add_node_with_schema<E, N>(
         &mut self,
         node_id: impl Into<String>,
         node: N,
         schema: Schema,
     ) -> Result<&mut Self, GraphError>
     where
-        N: Node<I, O, E> + Any,
-        I: DeserializeOwned + JsonSchema + Send + 'static,
-        O: Serialize + JsonSchema + Send + 'static,
+        N: Node<E> + Any,
         E: Into<Error> + Send + 'static,
     {
         self.add_node_with_schemas(node_id, node, schema.input, schema.output)
     }
 
-    fn add_node_with_schemas<I, O, E, N>(
+    fn add_node_with_schemas<E, N>(
         &mut self,
         node_id: impl Into<String>,
         node: N,
@@ -349,9 +339,7 @@ impl Builder {
         output: Value,
     ) -> Result<&mut Self, GraphError>
     where
-        N: Node<I, O, E> + Any,
-        I: DeserializeOwned + JsonSchema + Send + 'static,
-        O: Serialize + JsonSchema + Send + 'static,
+        N: Node<E> + Any,
         E: Into<Error> + Send + 'static,
     {
         let node_id = node_id.into();
@@ -369,17 +357,6 @@ impl Builder {
         if !already_declared && self.nodes.len() >= self.max_nodes {
             return Err(GraphError::new("MAX_NODES", "workflow node limit exceeded"));
         }
-        let input_messages = TypeId::of::<I>() == TypeId::of::<Messages>();
-        let output_messages = TypeId::of::<O>() == TypeId::of::<Messages>();
-        if (!input_messages && input["type"] != "object")
-            || (!output_messages && output["type"] != "object")
-        {
-            return Err(GraphError::new(
-                "INVALID_SCHEMA",
-                "ordinary Node I/O schema roots must be objects; Messages is the only exception",
-            ));
-        }
-
         // Both validators must compile before changing the Builder. The
         // immutable schema JSON still participates in the definition version;
         // executable validators never enter State or Checkpoint.
@@ -416,11 +393,9 @@ impl Builder {
                 },
             );
         }
-        self.codecs
-            .insert(node_id.clone(), (input_messages, output_messages));
         self.executors.insert(
             node_id,
-            Arc::new(adapters::Node::<N, I, O, E> {
+            Arc::new(adapters::Node::<N, E> {
                 node: Arc::new(node),
                 input_schema,
                 output_schema,
@@ -499,7 +474,6 @@ impl Builder {
                 },
             );
         }
-        self.codecs.insert(node_id.clone(), (false, true));
         self.agents.insert(
             node_id,
             Arc::new(adapters::Agent {
@@ -570,7 +544,6 @@ impl Builder {
                 },
             );
         }
-        self.codecs.insert(node_id.clone(), (true, true));
         self.graph_nodes.insert(node_id, Arc::new(workflow.clone()));
         Ok(self)
     }
@@ -889,401 +862,6 @@ impl Builder {
         }
         self.graph.failure_relations.push(relation);
         Ok(self)
-    }
-
-    pub fn compile(self) -> Result<Compile, GraphError> {
-        if self.definition_id.trim().is_empty() {
-            return Err(GraphError::new(
-                "INVALID_DEFINITION_ID",
-                "definition_id must be non-empty",
-            ));
-        }
-        if self.nodes.is_empty() {
-            return Err(GraphError::new(
-                "EMPTY_GRAPH",
-                "workflow must contain a node",
-            ));
-        }
-        self.validate_bindings_present()?;
-        self.validate_graph()?;
-        let version = self.version()?;
-        let definition = Definition {
-            definition_id: self.definition_id,
-            version,
-            nodes: self.nodes,
-            graph: self.graph,
-        };
-        Ok(Compile {
-            inner: Arc::new(CompileInner {
-                definition,
-                executors: self.executors,
-                graph_nodes: self.graph_nodes,
-                agents: self.agents,
-                codecs: self.codecs,
-                routes: self.routes,
-                loops: self.loops,
-            }),
-        })
-    }
-
-    fn node_mut(&mut self, node_id: &str) -> Result<&mut NodeDefinition, GraphError> {
-        self.nodes
-            .get_mut(node_id)
-            .ok_or_else(|| GraphError::new("UNKNOWN_NODE", format!("unknown node: {node_id}")))
-    }
-
-    fn dsl_node(&self, node_id: &str) -> Result<&crate::runtime::workflow::dsl::Node, GraphError> {
-        self.dsl_nodes.get(node_id).ok_or_else(|| {
-            GraphError::new(
-                "UNKNOWN_NODE",
-                format!("node is not declared by the DSL: {node_id}"),
-            )
-        })
-    }
-
-    fn dsl_schema(&self, node_id: &str) -> Result<Schema, GraphError> {
-        let node = self.dsl_node(node_id)?;
-        Ok(Schema {
-            input: node.schema.input.clone(),
-            output: node.schema.output.clone(),
-        })
-    }
-
-    fn require_dsl_type(&self, node_id: &str, expected: &str) -> Result<(), GraphError> {
-        let node = self.dsl_node(node_id)?;
-        if node.node_type != expected {
-            return Err(GraphError::new(
-                "INVALID_NODE_TYPE",
-                format!("node {node_id} is not a {expected} node"),
-            ));
-        }
-        Ok(())
-    }
-
-    fn validate_bindings_present(&self) -> Result<(), GraphError> {
-        for node_id in self.nodes.keys() {
-            let bound = self.executors.contains_key(node_id)
-                || self.agents.contains_key(node_id)
-                || self.graph_nodes.contains_key(node_id);
-            if !bound {
-                return Err(GraphError::new(
-                    "UNBOUND_NODE",
-                    format!("workflow node has no executable binding: {node_id}"),
-                ));
-            }
-        }
-        for condition in &self.graph.conditional_edges {
-            if !self.routes.contains_key(&condition.from) {
-                return Err(GraphError::new(
-                    "UNBOUND_CONDITION",
-                    format!("condition has no route binding: {}", condition.from),
-                ));
-            }
-        }
-        for loop_edge in &self.graph.loop_definitions {
-            if !self.loops.contains_key(&loop_edge.from) {
-                return Err(GraphError::new(
-                    "UNBOUND_LOOP",
-                    format!("loop has no predicate binding: {}", loop_edge.from),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn require_node(&self, node_id: &str) -> Result<(), GraphError> {
-        if self.nodes.contains_key(node_id) {
-            Ok(())
-        } else {
-            Err(GraphError::new(
-                "UNKNOWN_NODE",
-                format!("unknown node: {node_id}"),
-            ))
-        }
-    }
-
-    fn validate_edge(&self, edge: &Edge) -> Result<(), GraphError> {
-        if matches!(edge.from, Endpoint::End)
-            || matches!(edge.to, Endpoint::Start)
-            || matches!((&edge.from, &edge.to), (Endpoint::Start, Endpoint::End))
-        {
-            return Err(GraphError::new(
-                "INVALID_ENDPOINT",
-                "invalid START/END connection",
-            ));
-        }
-        if let Some(node_id) = edge.from.node() {
-            self.require_node(node_id)?;
-        }
-        if let Some(node_id) = edge.to.node() {
-            self.require_node(node_id)?;
-        }
-        Ok(())
-    }
-
-    fn validate_graph(&self) -> Result<(), GraphError> {
-        let mut entries = Vec::new();
-        let mut exits = BTreeSet::new();
-        let mut adjacency: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        let mut dag_adjacency: BTreeMap<&str, BTreeSet<&str>> = self
-            .nodes
-            .keys()
-            .map(|node_id| (node_id.as_str(), BTreeSet::new()))
-            .collect();
-        for edge in &self.graph.ordinary_edges {
-            match (&edge.from, &edge.to) {
-                (Endpoint::Start, Endpoint::Node(target)) => entries.push(target.as_str()),
-                (Endpoint::Node(source), Endpoint::End) => {
-                    exits.insert(source.as_str());
-                }
-                (Endpoint::Node(source), Endpoint::Node(target)) => {
-                    adjacency.entry(source).or_default().push(target);
-                    dag_adjacency.entry(source).or_default().insert(target);
-                }
-                _ => return Err(GraphError::new("INVALID_ENDPOINT", "invalid ordinary edge")),
-            }
-        }
-        if entries.is_empty() || exits.is_empty() {
-            return Err(GraphError::new(
-                "MISSING_BOUNDARY",
-                "workflow requires START and END connections",
-            ));
-        }
-        for join in &self.graph.join_edges {
-            for source in &join.from {
-                adjacency.entry(source).or_default().push(&join.to);
-                dag_adjacency.entry(source).or_default().insert(&join.to);
-            }
-        }
-        for relation in &self.graph.conditional_edges {
-            for target in &relation.to {
-                adjacency
-                    .entry(relation.from.as_str())
-                    .or_default()
-                    .push(target.as_str());
-                dag_adjacency
-                    .entry(relation.from.as_str())
-                    .or_default()
-                    .insert(target.as_str());
-            }
-        }
-        for relation in &self.graph.fan_out_definitions {
-            adjacency
-                .entry(relation.from.as_str())
-                .or_default()
-                .push(relation.to.as_str());
-            dag_adjacency
-                .entry(relation.from.as_str())
-                .or_default()
-                .insert(relation.to.as_str());
-        }
-        for relation in &self.graph.loop_definitions {
-            adjacency
-                .entry(relation.from.as_str())
-                .or_default()
-                .push(relation.to.as_str());
-        }
-        for relation in &self.graph.failure_relations {
-            for source in &relation.from {
-                for target in &relation.to {
-                    adjacency
-                        .entry(source.as_str())
-                        .or_default()
-                        .push(target.as_str());
-                    dag_adjacency
-                        .entry(source.as_str())
-                        .or_default()
-                        .insert(target.as_str());
-                }
-            }
-        }
-        let mut incoming = self
-            .nodes
-            .keys()
-            .map(|node_id| (node_id.as_str(), 0_usize))
-            .collect::<BTreeMap<_, _>>();
-        for targets in dag_adjacency.values() {
-            for target in targets {
-                *incoming
-                    .get_mut(target)
-                    .expect("validated graph target must exist") += 1;
-            }
-        }
-        let mut ready = incoming
-            .iter()
-            .filter_map(|(node_id, count)| (*count == 0).then_some(*node_id))
-            .collect::<VecDeque<_>>();
-        let mut visited = 0_usize;
-        while let Some(node_id) = ready.pop_front() {
-            visited += 1;
-            for target in dag_adjacency.get(node_id).into_iter().flatten() {
-                let count = incoming
-                    .get_mut(target)
-                    .expect("validated graph target must exist");
-                *count -= 1;
-                if *count == 0 {
-                    ready.push_back(target);
-                }
-            }
-        }
-        if visited != self.nodes.len() {
-            return Err(GraphError::new(
-                "GRAPH_CYCLE",
-                "workflow contains a cycle outside an explicit loop relation",
-            ));
-        }
-        let mut reachable = BTreeSet::new();
-        let mut queue: VecDeque<&str> = entries.into();
-        while let Some(node) = queue.pop_front() {
-            if reachable.insert(node) {
-                queue.extend(adjacency.get(node).into_iter().flatten().copied());
-            }
-        }
-        if self
-            .nodes
-            .keys()
-            .any(|node| !reachable.contains(node.as_str()))
-        {
-            return Err(GraphError::new(
-                "UNREACHABLE_NODE",
-                "every Node must be reachable from START",
-            ));
-        }
-        if !exits.iter().any(|exit| reachable.contains(exit)) {
-            return Err(GraphError::new(
-                "UNREACHABLE_END",
-                "END is not reachable from START",
-            ));
-        }
-        self.validate_bindings()
-    }
-
-    fn validate_bindings(&self) -> Result<(), GraphError> {
-        for (target_id, target) in &self.nodes {
-            let input_messages = self.codecs[target_id].0;
-            if input_messages && !target.attrs.input.is_empty() {
-                return Err(GraphError::new(
-                    "INVALID_BINDING",
-                    "Messages input cannot use attrs.input field bindings",
-                ));
-            }
-            let properties = target.schema.input["properties"].as_object();
-            let incoming: BTreeSet<&str> = self
-                .graph
-                .ordinary_edges
-                .iter()
-                .filter(|edge| edge.to.node() == Some(target_id))
-                .filter_map(|edge| edge.from.node())
-                .chain(
-                    self.graph
-                        .join_edges
-                        .iter()
-                        .filter(|join| &join.to == target_id)
-                        .flat_map(|join| join.from.iter().map(String::as_str)),
-                )
-                .chain(
-                    self.graph
-                        .conditional_edges
-                        .iter()
-                        .filter(|relation| relation.to.iter().any(|target| target == target_id))
-                        .map(|relation| relation.from.as_str()),
-                )
-                .chain(
-                    self.graph
-                        .fan_out_definitions
-                        .iter()
-                        .filter(|relation| relation.to == *target_id)
-                        .map(|relation| relation.from.as_str()),
-                )
-                .chain(
-                    self.graph
-                        .loop_definitions
-                        .iter()
-                        .filter(|relation| relation.to == *target_id)
-                        .map(|relation| relation.from.as_str()),
-                )
-                .collect();
-            let entry = self.graph.ordinary_edges.iter().any(|edge| {
-                matches!(edge.from, Endpoint::Start) && edge.to.node() == Some(target_id)
-            });
-            for (field, binding) in &target.attrs.input {
-                if !properties.is_some_and(|properties| properties.contains_key(field)) {
-                    return Err(GraphError::new(
-                        "INVALID_BINDING",
-                        format!("undeclared input field: {target_id}.{field}"),
-                    ));
-                }
-                let source_id = binding.from.node_id.as_str();
-                if source_id == START {
-                    if !entry {
-                        return Err(GraphError::new(
-                            "INVALID_BINDING",
-                            format!("START is not an incoming source of {target_id}"),
-                        ));
-                    }
-                    // START values come from the Workflow's initial Messages,
-                    // so they have no compiled predecessor output schema.
-                    continue;
-                }
-                if !incoming.contains(source_id) {
-                    return Err(GraphError::new(
-                        "INVALID_BINDING",
-                        format!("{source_id} is not an incoming source of {target_id}"),
-                    ));
-                }
-                let source = &self.nodes[source_id];
-                if !self.codecs[source_id].1
-                    && source.schema.output["properties"]
-                        .get(&binding.from.field)
-                        .is_none()
-                {
-                    return Err(GraphError::new(
-                        "INVALID_BINDING",
-                        format!(
-                            "undeclared output field: {source_id}.{}",
-                            binding.from.field
-                        ),
-                    ));
-                }
-            }
-            // With no explicit field mapping, a structured node receives the
-            // values produced by its active predecessor relation. This also
-            // covers a loop target whose first execution starts at START and
-            // later executions arrive through the back edge. Explicit
-            // mappings still need every required field to be declared.
-            let uses_default_source = target.attrs.input.is_empty() && !incoming.is_empty();
-            if !entry && !input_messages && !target.agent && !uses_default_source {
-                for field in target.schema.input["required"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some(field) = field.as_str()
-                        && !target.attrs.input.contains_key(field)
-                    {
-                        return Err(GraphError::new(
-                            "MISSING_INPUT",
-                            format!("required input field is not bound: {target_id}.{field}"),
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn version(&self) -> Result<String, GraphError> {
-        let value = serde_json::json!({
-            "definition_id": self.definition_id,
-            "dsl_nodes": &self.dsl_nodes,
-            "nodes": self.nodes,
-            "graph": self.graph,
-            "codecs": self.codecs,
-        });
-        let canonical = canonicalize(value);
-        let bytes = serde_json::to_vec(&canonical)
-            .map_err(|error| GraphError::new("SERIALIZATION", error.to_string()))?;
-        Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
     }
 }
 

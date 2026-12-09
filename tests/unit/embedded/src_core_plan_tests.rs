@@ -2,7 +2,7 @@ use super::{decode_plan, stream_request};
 use crate::components::agent::{Input, Payload};
 use crate::components::{
     message::{Message, Messages, Role},
-    model::content::part::{Part, object},
+    model::parts::{Part, object},
     plan::Plan,
 };
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ fn valid_plan() -> Value {
 
 fn assistant_text(value: &str) -> Message {
     let mut message = Message::new(Role::Assistant);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: object(json!({"value": value})),
         mime_type: None,
@@ -36,8 +36,7 @@ fn complete_message_decoder_accepts_only_a_complete_valid_plan() {
     assert_eq!(
         decode_plan(&assistant_text(&invalid.to_string()))
             .unwrap_err()
-            .code,
-        "INVALID_ARGUMENTS"
+            .code.as_str(), "INVALID_ARGUMENTS"
     );
 }
 
@@ -78,7 +77,7 @@ fn planner_request_contains_query_current_graph_and_feedback_as_data() {
         Some(crate::components::model::chat::ResponseFormat::JsonObject)
     );
     assert_eq!(request.messages.0[1].metadata["session_id"], 7);
-    let context = request.messages.0[2].content[0].data["value"]
+    let context = request.messages.0[2].parts[0].data["value"]
         .as_str()
         .unwrap();
     let context: Value = serde_json::from_str(context).unwrap();

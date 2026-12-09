@@ -23,7 +23,7 @@ fn provider_errors_keep_gemini_status_without_raw_body() {
             }
         }),
     );
-    assert_eq!(error.code, "UNAVAILABLE");
+    assert_eq!(error.code.as_str(), "UNAVAILABLE");
     assert_eq!(
         error.details.as_deref(),
         Some("http_status=503; provider_status=UNAVAILABLE")
@@ -58,7 +58,7 @@ fn media_input_preserves_source_contract() {
 #[test]
 fn tts_body_uses_gemini_interactions_audio_shape() {
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: object(json!({"value": "你好"})),
         mime_type: None,
@@ -99,12 +99,12 @@ fn audio_output_uses_raw_base64_source() {
 #[test]
 fn multimodal_body_preserves_image_url_input() {
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: object(json!({"value": "描述图片"})),
         mime_type: None,
     });
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "image".into(),
         data: object(json!({
             "source": {
@@ -131,13 +131,13 @@ fn multimodal_body_preserves_image_url_input() {
 #[test]
 fn chat_body_uses_the_shared_chat_request_contract() {
     let mut system = Message::new(Role::System);
-    system.content.push(Part {
+    system.parts.push(Part {
         r#type: "text".into(),
         data: object(json!({"value": "你是助手"})),
         mime_type: None,
     });
     let mut user = Message::new(Role::User);
-    user.content.push(Part {
+    user.parts.push(Part {
         r#type: "text".into(),
         data: object(json!({"value": "你好"})),
         mime_type: None,
@@ -163,7 +163,7 @@ fn chat_body_uses_the_shared_chat_request_contract() {
 #[test]
 fn multimodal_body_accepts_audio_base64_input() {
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "audio".into(),
         data: object(json!({
             "source": {
@@ -190,7 +190,7 @@ fn multimodal_body_accepts_audio_base64_input() {
 #[test]
 fn asr_body_reuses_audio_input_and_requests_text_output() {
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "audio".into(),
         data: object(json!({
             "source": {"kind": "base64", "value": "AAAA"}
@@ -214,7 +214,7 @@ fn multimodal_body_accepts_video_and_document_input() {
         ("file", "document", "application/pdf"),
     ] {
         let mut message = Message::new(Role::User);
-        message.content.push(Part {
+        message.parts.push(Part {
             r#type: part_type.into(),
             data: object(json!({
                 "source": {
@@ -244,7 +244,7 @@ fn multimodal_body_maps_tool_image_to_function_result() {
     let mut tool = Message::new(Role::Tool);
     tool.metadata.insert("call_id".into(), json!("call_001"));
     tool.metadata.insert("name".into(), json!("get_screenshot"));
-    tool.content.push(Part {
+    tool.parts.push(Part {
         r#type: "image".into(),
         data: object(json!({
             "source": {
@@ -277,7 +277,7 @@ fn multimodal_body_maps_tool_image_to_function_result() {
 fn multimodal_body_uses_the_latest_turn_id_for_continuation() {
     let mut message = Message::new(Role::Assistant);
     message.metadata.insert("turn_id".into(), json!("turn_001"));
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: object(json!({"value": "上一轮回答"})),
         mime_type: None,
@@ -319,7 +319,7 @@ fn multimodal_body_rejects_unsupported_output_modalities() {
     let request = model::multimodal::Request {
         messages: Messages::new([{
             let mut message = Message::new(Role::User);
-            message.content.push(Part {
+            message.parts.push(Part {
                 r#type: "text".into(),
                 data: object(json!({"value": "描述图片"})),
                 mime_type: None,
@@ -334,5 +334,5 @@ fn multimodal_body_rejects_unsupported_output_modalities() {
         &request,
     )
     .unwrap_err();
-    assert_eq!(error.code, "UNSUPPORTED");
+    assert_eq!(error.code.as_str(), "UNSUPPORTED");
 }

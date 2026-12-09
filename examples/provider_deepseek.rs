@@ -8,7 +8,7 @@ use halo::{
     agent::core::provider::deepseek::DeepSeek,
     agent::event::Event,
     agent::message::{Message, Messages, Role},
-    agent::model::{chat, chat::Chat as _, content::part::Part},
+    agent::model::{chat, chat::Chat as _, parts::Part},
 };
 use serde_json::json;
 
@@ -34,7 +34,7 @@ async fn main() -> Result<(), halo::agent::model::Error> {
     )?;
 
     let mut system = Message::new(Role::System);
-    system.content.push(Part {
+    system.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "You are a helpful assistant."})
             .as_object()
@@ -43,7 +43,7 @@ async fn main() -> Result<(), halo::agent::model::Error> {
         mime_type: None,
     });
     let mut user = Message::new(Role::User);
-    user.content.push(Part {
+    user.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "请只回复：DeepSeek Rust 适配测试成功"})
             .as_object()
@@ -62,7 +62,7 @@ async fn main() -> Result<(), halo::agent::model::Error> {
     while let Some(event) = events.next().await {
         match event? {
             Event::Delta { message } => {
-                for part in message.content {
+                for part in message.parts {
                     let value = part.data["value"].as_str().unwrap_or_default();
                     match part.r#type.as_str() {
                         "think" => eprint!("[think] {value}"),

@@ -5,7 +5,7 @@ use crate::runtime::agent::lifecycle::{Failure, tool_prepare};
 use crate::runtime::middlewares::Middlewares;
 use halo::agent::middleware;
 use halo::agent::permission;
-use halo::agent::state::node::{Step, status::Status};
+use crate::runtime::agent::node::{Step, status::Status};
 use halo::agent::tool::{Call, Tool, ToolDefinition};
 use halo::agent::{Cancellation, Error, Message, Messages};
 use serde_json::{Map, Value};

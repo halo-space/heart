@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Message, message::Role, runtime::agent::wait::Node};
+use crate::{Message, message::Role, runtime::wait::Node};
 use futures_util::future::poll_fn;
 use serde_json::json;
 

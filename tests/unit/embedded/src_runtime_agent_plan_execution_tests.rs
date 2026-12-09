@@ -14,7 +14,7 @@ use halo::agent::{Cancellation, Error, Message, Messages};
 use halo::{
     agent::function::Function,
     agent::plan::Plan,
-    agent::state::node::status::Status,
+    runtime::agent::node::status::Status,
     agent::tool::{self, Call, Tool, ToolDefinition},
 };
 use serde::{Deserialize, Serialize};
@@ -143,8 +143,7 @@ fn concurrent_same_capability_nodes_feed_a_typed_function_without_merging_messag
             .unwrap();
         assert_eq!(graph.state("advice").unwrap().status, Status::Pending);
         assert_eq!(
-            graph.source_messages("advice").unwrap_err().code,
-            "INVALID_STATE"
+            graph.source_messages("advice").unwrap_err().code.as_str(), "INVALID_STATE"
         );
 
         weather.beijing.notify_one();
@@ -211,8 +210,7 @@ fn invalid_tool_input_records_direct_error_and_preserves_independent_branch() {
         assert_eq!(state.execution.as_ref().unwrap().error, Some(error));
         assert_eq!(graph.ready_nodes(), vec!["shanghai"]);
         assert_eq!(
-            graph.source_messages("advice").unwrap_err().code,
-            "INVALID_STATE"
+            graph.source_messages("advice").unwrap_err().code.as_str(), "INVALID_STATE"
         );
         graph.start("shanghai", 102).unwrap();
         weather.shanghai.notify_one();

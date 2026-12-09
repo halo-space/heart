@@ -6,7 +6,7 @@ use halo::{
     agent::message::{Message, Messages, Role},
     agent::model::{
         chat::{self, Chat as _},
-        content::part::Part,
+        parts::Part,
     },
 };
 use serde_json::{Map, json};
@@ -31,7 +31,7 @@ async fn main() -> Result<(), halo::agent::model::Error> {
         options: Map::new(),
     })?;
     let mut system = Message::new(Role::System);
-    system.content.push(Part {
+    system.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "You are a helpful assistant."})
             .as_object()
@@ -40,7 +40,7 @@ async fn main() -> Result<(), halo::agent::model::Error> {
         mime_type: None,
     });
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "你好"}).as_object().unwrap().clone(),
         mime_type: None,
@@ -55,7 +55,7 @@ async fn main() -> Result<(), halo::agent::model::Error> {
     while let Some(event) = events.next().await {
         match event? {
             Event::Delta { message } => {
-                for part in message.content {
+                for part in message.parts {
                     if part.r#type == "text" {
                         print!("{}", part.data["value"].as_str().unwrap_or_default());
                     }

@@ -39,7 +39,7 @@ impl<C: Chat> evaluation::Evaluator for Evaluator<C> {
     ) -> Result<Evaluation, Error> {
         crate::cancellation::check(cancellation)?;
         let messages = Messages::new([
-            crate::components::agent_input::user_message(input.clone()),
+            crate::components::payload::user_message(input.clone()),
             super::structured::text(
                 Role::User,
                 serde_json::json!({"result": result}).to_string(),

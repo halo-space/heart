@@ -264,19 +264,13 @@ const TESTS: &[(&str, &str, &str, &str)] = &[
         "test",
     ),
     (
-        "src/runtime/agent/reply/restore.rs",
-        "tests/unit/embedded/src_runtime_agent_reply_restore_tests.rs",
-        "tests",
-        "test",
-    ),
-    (
-        "src/runtime/agent/reply.rs",
+        "src/runtime/reply.rs",
         "tests/unit/embedded/src_runtime_agent_reply_tests.rs",
         "tests",
         "test",
     ),
     (
-        "src/runtime/agent/reply.rs",
+        "src/runtime/reply.rs",
         "tests/unit/embedded/src_runtime_agent_external_reply_tests.rs",
         "external_reply_tests",
         "test",
@@ -312,7 +306,7 @@ const TESTS: &[(&str, &str, &str, &str)] = &[
         "test",
     ),
     (
-        "src/runtime/agent/wait.rs",
+        "src/runtime/wait.rs",
         "tests/unit/embedded/src_runtime_agent_wait_tests.rs",
         "tests",
         "test",
@@ -360,27 +354,9 @@ const TESTS: &[(&str, &str, &str, &str)] = &[
         "test",
     ),
     (
-        "src/runtime/workflow/tool.rs",
-        "tests/unit/embedded/src_runtime_workflow_tool_tests.rs",
-        "tests",
-        "test",
-    ),
-    (
-        "src/runtime/workflow.rs",
-        "tests/unit/embedded/src_runtime_workflow_runtime_tests.rs",
-        "tests",
-        "test",
-    ),
-    (
         "src/runtime/workflow.rs",
         "tests/support/workflow.rs",
         "workflow_support",
-        "test",
-    ),
-    (
-        "src/runtime/workflow.rs",
-        "tests/unit/embedded/src_runtime_workflow_batch_tests.rs",
-        "batch_tests",
         "test",
     ),
     (
@@ -393,12 +369,6 @@ const TESTS: &[(&str, &str, &str, &str)] = &[
         "src/runtime/workflow.rs",
         "tests/unit/embedded/src_runtime_lifecycle_ownership_tests.rs",
         "lifecycle_ownership_tests",
-        "test",
-    ),
-    (
-        "src/runtime/workflow.rs",
-        "tests/unit/embedded/src_runtime_workflow_graph_retry_tests.rs",
-        "graph_retry_tests",
         "test",
     ),
     (
@@ -470,6 +440,12 @@ fn copy_tests(source: &Path, target: &Path) {
             text = text
                 .lines()
                 .map(|line| {
+                    // Embedded tests are copied into the source mirror, while
+                    // the same files are also included directly by
+                    // `tests/unit.rs`. Keep paths that already start at the
+                    // mirror crate root intact when rewriting public `halo`
+                    // imports.
+                    let line = line.replace("halo::crate::", "crate::");
                     let line = line.replace("halo::", "crate::halo::");
                     if let Some(rest) = line.strip_prefix("//!") {
                         format!("//{rest}")

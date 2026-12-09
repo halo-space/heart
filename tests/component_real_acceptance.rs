@@ -12,7 +12,7 @@ use halo::agent::{
     event::Event,
     memory::{self, extraction::Extractor as _},
     message::Role,
-    model::{chat, content::part::Part},
+    model::{chat, parts::Part},
     plan::Planner as _,
     reason::Reasoner as _,
 };
@@ -36,7 +36,7 @@ fn deepseek_chat() -> impl chat::Chat {
 
 fn text(role: Role, value: &str) -> Message {
     let mut message = Message::new(role);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": value}).as_object().unwrap().clone(),
         mime_type: None,
@@ -46,7 +46,7 @@ fn text(role: Role, value: &str) -> Message {
 
 fn assistant_text(message: &Message) -> String {
     message
-        .content
+        .parts
         .iter()
         .filter(|part| part.r#type == "text")
         .filter_map(|part| part.data.get("value").and_then(Value::as_str))

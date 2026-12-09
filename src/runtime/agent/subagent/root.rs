@@ -37,7 +37,7 @@ impl Root {
                                 .as_ref()
                                 .and_then(|execution| execution.attempts.last())
                                 .and_then(|attempt| attempt.agent.as_ref())
-                                .is_some_and(crate::runtime::agent::wait::has_waiting_input)
+                                .is_some_and(crate::runtime::wait::has_waiting_input)
                     })
                     .count()
             })
@@ -60,7 +60,7 @@ impl Root {
                     .any(|node| node.status == Status::Waiting)
             })
     }
-    pub(crate) fn restore(snapshot: &Value) -> Result<Self, Error> {
+    pub(crate) fn load(snapshot: &Value) -> Result<Self, Error> {
         let execution: Option<crate::runtime::agent::node::Execution> = snapshot
             .get("execution")
             .cloned()
@@ -166,7 +166,7 @@ impl Root {
         &self,
         steps: &[Step],
         call: &Call,
-    ) -> Result<crate::runtime::agent::wait::Node, Error> {
+    ) -> Result<crate::runtime::wait::Node, Error> {
         let execution = self.0.lock().expect("root execution lock poisoned");
         let nodes = &execution
             .as_ref()
@@ -188,7 +188,7 @@ impl Root {
 
     pub(crate) fn sync_waits(
         &self,
-        waits: &mut Vec<crate::runtime::agent::wait::Wait>,
+        waits: &mut Vec<crate::runtime::wait::Wait>,
         observation: &Observation,
     ) -> Result<(), Error> {
         let execution = self.0.lock().expect("root execution lock poisoned");
@@ -206,7 +206,7 @@ impl Root {
         usage: Option<Usage>,
         error: Option<Error>,
     ) -> Option<crate::runtime::agent::node::Execution> {
-        let error = error.filter(|error| error.code != "WAITING");
+        let error = error.filter(|error| error.code != crate::ErrorCode::Waiting);
         let mut execution = self.0.lock().expect("root execution lock poisoned");
         let execution = execution.as_mut()?;
         let attempt = execution
@@ -257,7 +257,7 @@ pub(crate) fn cancel_pending(nodes: &mut BTreeMap<String, State>) {
 
 pub(crate) fn sync_waits(
     nodes: &BTreeMap<String, State>,
-    waits: &mut Vec<crate::runtime::agent::wait::Wait>,
+    waits: &mut Vec<crate::runtime::wait::Wait>,
     observation: &Observation,
 ) -> Result<(), Error> {
     let Some(scene) = &observation.scene else {
@@ -272,12 +272,12 @@ pub(crate) fn sync_waits(
         .attempts
         .last()
         .ok_or_else(|| Error::new("INVALID_STATE", "waiting child has no current Attempt"))?;
-    let coordinate = crate::runtime::agent::wait::Node {
+    let coordinate = crate::runtime::wait::Node {
         node_id: observation.source.0.clone(),
         exec_id: child.exec_id,
         idx: attempt.idx,
     };
-    let mut desired: Vec<crate::runtime::agent::wait::Wait> = scene
+    let mut desired: Vec<crate::runtime::wait::Wait> = scene
         .get("waits")
         .cloned()
         .map(serde_json::from_value)
@@ -409,14 +409,14 @@ pub(crate) fn complete(
             None,
         ),
         Err(failure) => (
-            match failure.error.code.as_str() {
-                "WAITING" => Status::Waiting,
-                "CANCELLED" => Status::Cancelled,
+            match failure.error.code {
+                crate::ErrorCode::Waiting => Status::Waiting,
+                crate::ErrorCode::Cancelled => Status::Cancelled,
                 _ => Status::Failed,
             },
             failure.scene.clone(),
             failure.usage.clone(),
-            (failure.error.code != "WAITING").then(|| failure.error.clone()),
+            (failure.error.code != crate::ErrorCode::Waiting).then(|| failure.error.clone()),
         ),
     };
     let usage = scene
@@ -468,10 +468,7 @@ pub(crate) fn resume_calls(
 ) -> Result<Vec<(usize, Call)>, Error> {
     let batch = messages.0.iter().rposition(|message| {
         message.role == Role::Assistant
-            && message
-                .content
-                .iter()
-                .any(|part| part.r#type == "tool_call")
+            && message.parts.iter().any(|part| part.r#type == "tool_call")
     });
     let mut calls = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -494,7 +491,7 @@ pub(crate) fn resume_calls(
             .and_then(|batch| messages.0.get(batch))
             .map(|message| {
                 message
-                    .content
+                    .parts
                     .iter()
                     .filter(|part| part.r#type == "tool_call")
                     .enumerate()
@@ -604,7 +601,7 @@ pub(crate) fn source(
     nodes: &BTreeMap<String, State>,
     steps: &[Step],
     call: &Call,
-) -> Result<crate::runtime::agent::wait::Node, Error> {
+) -> Result<crate::runtime::wait::Node, Error> {
     let step = steps
         .iter()
         .rev()
@@ -624,7 +621,7 @@ pub(crate) fn source(
         .attempts
         .last()
         .ok_or_else(|| Error::new("INVALID_STATE", "child has no current Attempt"))?;
-    Ok(crate::runtime::agent::wait::Node {
+    Ok(crate::runtime::wait::Node {
         node_id: id.clone(),
         exec_id: execution.exec_id,
         idx: attempt.idx,

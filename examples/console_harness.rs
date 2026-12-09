@@ -30,7 +30,7 @@ fn next_id() -> i64 {
 
 fn text(message: &halo::agent::Message) -> String {
     message
-        .content
+        .parts
         .iter()
         .filter(|part| part.r#type == "text" || part.r#type == "think")
         .filter_map(|part| part.data.get("value").and_then(Value::as_str))
@@ -57,7 +57,7 @@ fn input(chat_id: i64, value: String) -> Input {
     }
 }
 
-fn reply(chat_id: i64, reply_id: i64, approved: bool) -> Input {
+fn reply(chat_id: i64, approved: bool) -> Input {
     Input {
         metadata: json!({
             "tenant_id": 9_500_000,
@@ -65,7 +65,6 @@ fn reply(chat_id: i64, reply_id: i64, approved: bool) -> Input {
             "agent_id": 9_500_002,
             "chat_id": chat_id,
             "session_id": 9_500_001,
-            "reply_id": reply_id,
         })
         .as_object()
         .expect("static reply metadata object")
@@ -101,7 +100,7 @@ where
     while let Some(event) = events.next().await {
         match event? {
             Event::Delta { message } => {
-                for part in message.content {
+                for part in message.parts {
                     if let Some(value) = part.data.get("value").and_then(Value::as_str) {
                         match part.r#type.as_str() {
                             "think" => eprint!("\x1b[90m{value}\x1b[0m"),
@@ -117,7 +116,7 @@ where
                 usage,
                 finish_reason,
             } => {
-                if let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64) {
+                if finish_reason.is_none() {
                     println!("\n\n[permission] {}", text(&message));
                     print!("Allow this operation? [y/N] ");
                     std::io::Write::flush(&mut std::io::stdout())
@@ -133,7 +132,7 @@ where
                         .reply(
                             9_500_001,
                             chat_id,
-                            halo::agent::Messages::from(reply(chat_id, reply_id, approved)),
+                            reply(chat_id, approved),
                             Cancellation::new(),
                         )
                         .await?;

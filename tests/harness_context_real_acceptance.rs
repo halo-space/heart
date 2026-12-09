@@ -50,7 +50,7 @@ fn input(chat_id: i64, session_id: i64, text: &str) -> Input {
 
 fn text(message: &Message) -> String {
     message
-        .content
+        .parts
         .iter()
         .filter(|part| part.r#type == "text")
         .filter_map(|part| part.data.get("value").and_then(Value::as_str))
@@ -390,19 +390,23 @@ async fn real_harness_file_checkpoint_restores_waiting_run() {
         .await
         .expect("start real Harness run");
     let mut observed = Vec::new();
-    let reply_id = loop {
+    loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(90), events.next())
             .await
             .expect("real model should reach Permission waiting")
             .unwrap_or_else(|| panic!("Harness ended before Permission waiting: {observed:#?}"))
             .unwrap_or_else(|error| panic!("real Harness event failed: {error:?}"));
         observed.push(event.clone());
-        if let Event::Complete { message, .. } = event
-            && let Some(reply_id) = message.metadata.get("reply_id").and_then(Value::as_i64)
-        {
-            break reply_id;
+        if matches!(
+            event,
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        ) {
+            break;
         }
-    };
+    }
     assert_eq!(
         calls.load(Ordering::SeqCst),
         0,
@@ -410,10 +414,14 @@ async fn real_harness_file_checkpoint_restores_waiting_run() {
     );
     let checkpoint = halo::agent::core::checkpoint::file::File::new(&checkpoint_root)
         .expect("reopen file Checkpoint");
-    let waiting =
-        halo::agent::checkpoint::Checkpoint::load(&checkpoint, chat_id, &Cancellation::new())
-            .await
-            .expect("waiting scene should be persisted");
+    let waiting = halo::agent::checkpoint::Checkpoint::load(
+        &checkpoint,
+        session_id,
+        chat_id,
+        &Cancellation::new(),
+    )
+    .await
+    .expect("waiting scene should be persisted");
     assert_eq!(waiting["status"], "waiting");
     drop(events);
     drop(agent);
@@ -428,7 +436,6 @@ async fn real_harness_file_checkpoint_restores_waiting_run() {
         .env("HEART_HARNESS_CHECKPOINT_ROOT", &checkpoint_root)
         .env("HEART_HARNESS_CHAT_ID", chat_id.to_string())
         .env("HEART_HARNESS_SESSION_ID", session_id.to_string())
-        .env("HEART_HARNESS_REPLY_ID", reply_id.to_string())
         .output()
         .expect("start fresh Harness process");
     assert!(
@@ -437,10 +444,14 @@ async fn real_harness_file_checkpoint_restores_waiting_run() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let completed =
-        halo::agent::checkpoint::Checkpoint::load(&checkpoint, chat_id, &Cancellation::new())
-            .await
-            .expect("completed scene should remain persisted");
+    let completed = halo::agent::checkpoint::Checkpoint::load(
+        &checkpoint,
+        session_id,
+        chat_id,
+        &Cancellation::new(),
+    )
+    .await
+    .expect("completed scene should remain persisted");
     assert_eq!(completed["status"], "succeeded");
 }
 
@@ -459,10 +470,6 @@ async fn real_harness_file_checkpoint_worker() {
         .expect("worker session id")
         .parse::<i64>()
         .expect("worker session id is i64");
-    let reply_id = std::env::var("HEART_HARNESS_REPLY_ID")
-        .expect("worker reply id")
-        .parse::<i64>()
-        .expect("worker reply id is i64");
     let calls = Arc::new(AtomicUsize::new(0));
     let resumed = harness::builder()
         .model(chat())
@@ -492,7 +499,6 @@ async fn real_harness_file_checkpoint_worker() {
         metadata: Map::from_iter([
             ("chat_id".into(), json!(chat_id)),
             ("session_id".into(), json!(session_id)),
-            ("reply_id".into(), json!(reply_id)),
         ]),
         payload: vec![Payload {
             r#type: "json".into(),
@@ -517,16 +523,13 @@ async fn real_harness_file_checkpoint_worker() {
             .expect("restarted approval event");
     assert!(matches!(
         restored_question,
-        Event::Complete { ref message, .. }
-            if message.metadata.get("reply_id").and_then(Value::as_i64) == Some(reply_id)
+        Event::Complete {
+            finish_reason: None,
+            ..
+        }
     ));
     resumed
-        .reply(
-            session_id,
-            chat_id,
-            halo::agent::Messages::from(reply),
-            Cancellation::new(),
-        )
+        .reply(session_id, chat_id, reply, Cancellation::new())
         .await
         .expect("restarted Harness should submit approval");
     let mut final_text = String::new();
@@ -534,9 +537,13 @@ async fn real_harness_file_checkpoint_worker() {
         .await
         .expect("restarted Harness should finish")
     {
-        if let Event::Complete { message, .. } = event.expect("resumed event")
+        if let Event::Complete {
+            message,
+            finish_reason,
+            ..
+        } = event.expect("resumed event")
             && message.role == Role::Assistant
-            && !message.metadata.contains_key("reply_id")
+            && finish_reason.is_some()
         {
             final_text = text(&message);
         }

@@ -47,7 +47,7 @@ async fn main() -> Result<(), Error> {
     let mut stale = original;
     stale.title = Some("晚到的旧标题".into());
     let conflict = sessions.update(stale, &cancellation).await.unwrap_err();
-    assert_eq!(conflict.code, "CONFLICT");
+    assert_eq!(conflict.code.as_str(), "CONFLICT");
     assert_eq!(sessions.read(101, &cancellation).await?, committed);
     println!(
         "stale update: {}; current summary: {:?}",

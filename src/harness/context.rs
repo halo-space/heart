@@ -20,7 +20,7 @@ use crate::components::goal::Store;
 use crate::components::message::{Message, Messages, Role};
 use crate::components::model::Error;
 use crate::components::model::chat::{Chat, Request};
-use crate::components::model::content::part::{Part, object};
+use crate::components::model::parts::{Part, object};
 use futures_core::Stream as EventStream;
 
 tokio::task_local! {
@@ -110,7 +110,7 @@ where
                 && let Some(context) = state.context(chat_id)?
             {
                 let mut context_message = Message::new(Role::System);
-                context_message.content.push(Part {
+                context_message.parts.push(Part {
                     r#type: "text".into(),
                     data: object(serde_json::json!({"value": context})),
                     mime_type: None,

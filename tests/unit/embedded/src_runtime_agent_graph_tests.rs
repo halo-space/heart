@@ -1,12 +1,12 @@
 use super::*;
-use crate::components::plan::{Edge, PlanNode};
+use crate::components::plan::{Edge, Node};
 
 fn plan(edges: &[(&str, &str)]) -> Plan {
     let mut nodes = BTreeMap::new();
     for id in ["a", "b", "c"] {
         nodes.insert(
             id.to_owned(),
-            PlanNode {
+            Node {
                 node_id: id.to_owned(),
                 name: id.to_owned(),
                 objective: format!("run {id}"),
@@ -74,7 +74,7 @@ fn invalid_transition_does_not_mutate_state() {
     graph.start("a", 101).unwrap();
     graph.succeed("a", Messages::default(), None).unwrap();
     let error = graph.resume("a").unwrap_err();
-    assert_eq!(error.code, "INVALID_STATE");
+    assert_eq!(error.code.as_str(), "INVALID_STATE");
     assert_eq!(graph.state("a").unwrap().status, Status::Succeeded);
 }
 
@@ -174,7 +174,7 @@ fn batch_start_is_atomic_and_enforces_concurrency() {
         },
     ];
     let error = graph.start_batch(1, &starts).unwrap_err();
-    assert_eq!(error.code, "CONCURRENCY_LIMIT");
+    assert_eq!(error.code.as_str(), "CONCURRENCY_LIMIT");
     assert_eq!(graph.state("a").unwrap().status, Status::Ready);
     assert_eq!(graph.state("b").unwrap().status, Status::Ready);
 
@@ -228,7 +228,7 @@ fn replacing_plan_keeps_old_execution_history_without_reuse() {
         version: 2,
         nodes: BTreeMap::from([(
             "new".into(),
-            PlanNode {
+            Node {
                 node_id: "new".into(),
                 name: "a".into(),
                 objective: "new objective".into(),
@@ -282,7 +282,7 @@ fn restored_graph_accepts_task_names_without_mounted_tools_validation() {
         version: 3,
         nodes: BTreeMap::from([(
             "billing".into(),
-            PlanNode {
+            Node {
                 node_id: "billing".into(),
                 name: "billing".into(),
                 objective: "charge the account".into(),
@@ -330,7 +330,7 @@ fn source_messages_require_all_sources_to_have_committed_success() {
     graph.start("a", 101).unwrap();
     graph.succeed("a", Messages::default(), None).unwrap();
     let error = graph.source_messages("c").unwrap_err();
-    assert_eq!(error.code, "INVALID_STATE");
+    assert_eq!(error.code.as_str(), "INVALID_STATE");
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn invalid_plan_replacement_is_atomic() {
         version: 2,
         nodes: BTreeMap::from([(
             "a".into(),
-            PlanNode {
+            Node {
                 node_id: "a".into(),
                 name: "a".into(),
                 objective: "a".into(),
@@ -352,7 +352,7 @@ fn invalid_plan_replacement_is_atomic() {
         }],
     };
     let error = graph.update(invalid).unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert_eq!(graph.plan.version, 1);
     assert!(graph.history().is_empty());
 }
@@ -362,11 +362,11 @@ fn execution_identity_cannot_be_shared_by_different_nodes() {
     let mut graph = Graph::new(plan(&[])).unwrap();
     graph.start("a", 101).unwrap();
     let before = graph.clone();
-    assert_eq!(graph.start("b", 101).unwrap_err().code, "CONFLICT");
+    assert_eq!(graph.start("b", 101).unwrap_err().code.as_str(), "CONFLICT");
     assert_eq!(graph, before);
     graph.wait("a").unwrap();
     let before = graph.clone();
-    assert_eq!(graph.start("b", 101).unwrap_err().code, "CONFLICT");
+    assert_eq!(graph.start("b", 101).unwrap_err().code.as_str(), "CONFLICT");
     assert_eq!(graph, before);
 }
 
@@ -384,7 +384,7 @@ fn duplicate_execution_identity_rejects_the_whole_batch() {
             exec_id: 101,
         },
     ];
-    assert_eq!(graph.start_batch(2, &starts).unwrap_err().code, "CONFLICT");
+    assert_eq!(graph.start_batch(2, &starts).unwrap_err().code.as_str(), "CONFLICT");
     assert_eq!(graph, before);
 }
 
@@ -419,7 +419,7 @@ fn historical_identity_remains_reserved_after_replan_and_restore() {
     graph.update(replacement).unwrap();
     let mut graph: Graph = serde_json::from_value(serde_json::to_value(graph).unwrap()).unwrap();
     let before = graph.clone();
-    assert_eq!(graph.start("a", 101).unwrap_err().code, "CONFLICT");
+    assert_eq!(graph.start("a", 101).unwrap_err().code.as_str(), "CONFLICT");
     assert_eq!(graph, before);
     let starts = [
         Start {
@@ -431,7 +431,7 @@ fn historical_identity_remains_reserved_after_replan_and_restore() {
             exec_id: 101,
         },
     ];
-    assert_eq!(graph.start_batch(2, &starts).unwrap_err().code, "CONFLICT");
+    assert_eq!(graph.start_batch(2, &starts).unwrap_err().code.as_str(), "CONFLICT");
     assert_eq!(graph, before);
     graph.start("a", 103).unwrap();
     assert_eq!(
@@ -453,7 +453,7 @@ fn plan_update_never_replaces_running_or_waiting_nodes() {
             graph.wait("a").unwrap();
         }
         let before = graph.clone();
-        assert_eq!(graph.update(plan(&[])).unwrap_err().code, "INVALID_STATE");
+        assert_eq!(graph.update(plan(&[])).unwrap_err().code.as_str(), "INVALID_STATE");
         assert_eq!(graph, before);
     }
 }
@@ -468,8 +468,7 @@ fn source_success_requires_a_successful_current_attempt() {
     )]));
     let before = graph.clone();
     assert_eq!(
-        graph.source_messages("c").unwrap_err().code,
-        "INVALID_STATE"
+        graph.source_messages("c").unwrap_err().code.as_str(), "INVALID_STATE"
     );
     assert_eq!(graph, before);
 
@@ -478,8 +477,7 @@ fn source_success_requires_a_successful_current_attempt() {
     state.execution.as_mut().unwrap().attempts[0].status = Status::Failed;
     let before = graph.clone();
     assert_eq!(
-        graph.source_messages("c").unwrap_err().code,
-        "INVALID_STATE"
+        graph.source_messages("c").unwrap_err().code.as_str(), "INVALID_STATE"
     );
     assert_eq!(graph, before);
 }
@@ -525,8 +523,7 @@ fn failed_or_waiting_sources_cannot_publish_saved_messages() {
         )]));
         let before = graph.clone();
         assert_eq!(
-            graph.source_messages("c").unwrap_err().code,
-            "INVALID_STATE"
+            graph.source_messages("c").unwrap_err().code.as_str(), "INVALID_STATE"
         );
         assert_eq!(graph, before);
     }

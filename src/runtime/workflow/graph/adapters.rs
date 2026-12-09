@@ -7,7 +7,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use futures_core::Stream;
-use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::Cancellation;
@@ -16,7 +15,7 @@ use crate::components::agent;
 use crate::components::event::Event;
 use crate::components::message::{Messages, Role};
 use crate::components::model::token::Usage;
-use crate::components::node::{Signal, View};
+use crate::components::node::{Node as NodeContract, Signal};
 use crate::runtime::workflow::node::{Step, StepAttempt};
 
 #[doc(hidden)]
@@ -52,7 +51,6 @@ pub trait ErasedAgent: Send + Sync + 'static {
         input: agent::Input,
         cancellation: Cancellation,
         restore: Option<Value>,
-        view: View,
     ) -> AgentFuture;
 }
 
@@ -66,17 +64,17 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
         input: agent::Input,
         cancellation: Cancellation,
         restore: Option<Value>,
-        view: View,
     ) -> AgentFuture {
         let agent = Arc::clone(&self.agent);
         Box::pin(async move {
             let interaction =
                 crate::runtime::workflow::events::interaction().map(|run| run.child());
             if let Some(scene) = restore.as_ref() {
-                let prepared = if input.metadata.contains_key("reply_id") {
-                    crate::runtime::agent::reply::prepare_restore(scene, &input)
+                let prepared = if input.payload.is_empty() {
+                    let message = crate::components::payload::user_message(input.clone());
+                    crate::runtime::reply::load(scene, &message)
                 } else {
-                    crate::runtime::agent::reply::prepare_pending(scene)
+                    crate::runtime::reply::waiting(scene)
                 };
                 let restored = match prepared {
                     Ok(Some(restored)) => Some(restored),
@@ -95,7 +93,7 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                     interaction
                         .as_ref()
                         .expect("embedded Agent reply interaction")
-                        .restore_approvals(restored);
+                        .load(restored);
                 }
             }
             let scope = crate::runtime::agent::scope::Scope::new(restore)
@@ -117,14 +115,7 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                 let mut steps = Vec::new();
                 let mut usage = None;
                 let stream = match agent
-                    .run_with_view(
-                        session_id,
-                        chat_id,
-                        input,
-                        true,
-                        cancellation.clone(),
-                        &view,
-                    )
+                    .run(session_id, chat_id, input, true, cancellation.clone())
                     .await
                 {
                     Ok(stream) => stream,
@@ -156,7 +147,7 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                                 if crate::runtime::workflow::events::has_parent()
                                     && let Some(scene) = observed.latest_shared()
                                     && published.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &scene))
-                                    && crate::runtime::agent::wait::has_input(&scene)
+                                    && crate::runtime::wait::has_input(&scene)
                                 {
                                     published = Some(scene);
                                     std::task::Poll::Ready(Some(Update::Scene))
@@ -221,31 +212,16 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                                 usage: call_usage.clone(),
                                 finish_reason: finish_reason.clone(),
                             };
-                            if message.metadata.contains_key("reply_id") {
+                            if finish_reason.is_none() {
                                 let attempt =
                                     agent_attempt(&observed, &steps, &messages, usage.clone());
-                                let valid = message
-                                    .metadata
-                                    .get("reply_id")
-                                    .and_then(Value::as_i64)
-                                    .zip(attempt.agent.as_ref())
-                                    .is_some_and(|(id, scene)| {
-                                        crate::runtime::agent::wait::question(scene, id)
-                                            .unwrap_or(false)
+                                let waiting = attempt
+                                    .agent
+                                    .as_ref()
+                                    .is_some_and(|scene| {
+                                        crate::runtime::wait::question(scene).unwrap_or(false)
                                     });
-                                if !valid {
-                                    return AgentRun {
-                                        result: Err(Error::new(
-                                            "INVALID_STATE",
-                                            "embedded question has no actual waiting Step",
-                                        )),
-                                        messages,
-                                        steps,
-                                        usage,
-                                        scene: None,
-                                    };
-                                }
-                                if !crate::runtime::workflow::events::has_parent() {
+                                if waiting && !crate::runtime::workflow::events::has_parent() {
                                     return AgentRun {
                                         result: Err(Error::new(
                                             "WAITING",
@@ -257,8 +233,8 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                                         scene: None,
                                     };
                                 }
-                                if let Err(error) =
-                                    crate::runtime::workflow::events::progress(attempt, Some(notification)).await
+                                if waiting && let Err(error) =
+                                    crate::runtime::workflow::events::progress(attempt, Some(notification.clone())).await
                                 {
                                     return AgentRun {
                                         result: Err(error),
@@ -268,7 +244,9 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                                         scene: None,
                                     };
                                 }
-                                continue;
+                                if waiting {
+                                    continue;
+                                }
                             }
                             // The incoming Agent stream is already an observation
                             // projection. Keep its source on the forwarded copy,
@@ -427,8 +405,6 @@ fn agent_attempt(
 pub trait ErasedNode: Send + Sync + 'static {
     fn call(&self, input: Value, cancellation: Cancellation) -> BoxFuture;
 
-    fn call_with_view(&self, input: Value, cancellation: Cancellation, view: View) -> BoxFuture;
-
     fn validate_recovery(
         &self,
         _input: Value,
@@ -450,18 +426,16 @@ pub trait ErasedNode: Send + Sync + 'static {
 }
 
 #[allow(dead_code)]
-pub(crate) struct Node<N, I, O, E> {
+pub(crate) struct Node<N, E> {
     pub(super) node: Arc<N>,
     pub(super) input_schema: jsonschema::Validator,
     pub(super) output_schema: jsonschema::Validator,
-    pub(super) marker: std::marker::PhantomData<fn(I, O, E)>,
+    pub(super) marker: std::marker::PhantomData<fn(E)>,
 }
 
-impl<N, I, O, E> ErasedNode for Node<N, I, O, E>
+impl<N, E> ErasedNode for Node<N, E>
 where
-    N: crate::components::node::Node<I, O, E> + Any,
-    I: DeserializeOwned + Send + 'static,
-    O: Serialize + Send + 'static,
+    N: NodeContract<E> + Any,
     E: Into<Error> + Send + 'static,
 {
     fn validate_recovery(
@@ -469,43 +443,35 @@ where
         input: Value,
         facts: &crate::runtime::workflow::node::Attempt,
     ) -> Result<(), Error> {
-        if let Some(tool) = (self.node.as_ref() as &dyn Any)
-            .downcast_ref::<crate::runtime::workflow::tool::ToolNode>()
+        if let Some(tool) =
+            (self.node.as_ref() as &dyn Any).downcast_ref::<crate::runtime::workflow::tool::Node>()
         {
-            let input = serde_json::from_value::<Messages>(input)
-                .map_err(|_| Error::new("INVALID_STATE", "invalid ToolNode recovery input"))?;
+            let input = serde_json::from_value::<crate::Message>(input)
+                .map_err(|_| Error::new("INVALID_STATE", "invalid Node recovery input"))?;
+            let input = Messages::new([input]);
             tool.validate_recovery(&input, facts).map(|_| ())?;
         }
         Ok(())
     }
 
     fn call(&self, input: Value, cancellation: Cancellation) -> BoxFuture {
-        self.call_with_view(input, cancellation, View::default())
-    }
-
-    fn call_with_view(&self, input: Value, cancellation: Cancellation, view: View) -> BoxFuture {
-        // Validate before deserialization and before calling user code; Serde
-        // alone does not enforce JSON Schema ranges, lengths or patterns.
-        if let Err(error) = crate::components::node::schema::validate(
-            &self.input_schema,
-            &input,
-            "INVALID_ARGUMENTS",
-            "node input violates its declared schema",
-        ) {
-            return Box::pin(async move { Err(error) });
-        }
         let node = Arc::clone(&self.node);
+        let input_schema = self.input_schema.clone();
         let output_schema = self.output_schema.clone();
         Box::pin(async move {
-            let input: I = serde_json::from_value(input)
+            let message = serde_json::from_value::<crate::Message>(input)
                 .map_err(|error| Error::new("INVALID_ARGUMENTS", error.to_string()))?;
-            match node
-                .call_with_view(input, &view, cancellation)
-                .await
-                .map_err(Into::into)?
-            {
+            // The DSL schema describes business values carried by the Message,
+            // while role, parts and metadata remain part of the stable envelope.
+            crate::components::node::schema::validate(
+                &input_schema,
+                &Value::Object(message.values.clone()),
+                "INVALID_ARGUMENTS",
+                "node input values violate their declared schema",
+            )?;
+            match node.call(message, cancellation).await.map_err(Into::into)? {
                 Signal::Complete(output) => {
-                    let value = serde_json::to_value(output)
+                    let value = serde_json::to_value(&output.values)
                         .map_err(|error| Error::new("INVALID_OUTPUT", error.to_string()))?;
                     crate::components::node::schema::validate(
                         &output_schema,
@@ -513,7 +479,9 @@ where
                         "INVALID_OUTPUT",
                         "node output violates its declared schema",
                     )?;
-                    Ok(Signal::Complete(value))
+                    Ok(Signal::Complete(serde_json::to_value(output).map_err(
+                        |error| Error::new("INVALID_OUTPUT", error.to_string()),
+                    )?))
                 }
                 Signal::Wait(wait) => Ok(Signal::Wait(wait)),
             }
@@ -527,9 +495,9 @@ where
         committed: crate::runtime::workflow::node::Attempt,
     ) -> Option<RecoveryFuture<'a>> {
         let tool = (self.node.as_ref() as &dyn Any)
-            .downcast_ref::<crate::runtime::workflow::tool::ToolNode>()?;
-        let input = match serde_json::from_value::<Messages>(input) {
-            Ok(input) => input,
+            .downcast_ref::<crate::runtime::workflow::tool::Node>()?;
+        let input = match serde_json::from_value::<crate::Message>(input) {
+            Ok(input) => Messages::new([input]),
             Err(error) => {
                 return Some(Box::pin(async move {
                     Err(crate::runtime::workflow::tool::RecoveryError {

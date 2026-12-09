@@ -38,7 +38,7 @@ pub(crate) fn messages_to_input(messages: &Messages) -> Result<Value, Error> {
                     Error::new("INVALID_ARGUMENTS", "function result name is missing")
                 })?;
             let result = message
-                .content
+                .parts
                 .iter()
                 .map(part_to_input)
                 .collect::<Result<Vec<_>, _>>()?;
@@ -50,7 +50,7 @@ pub(crate) fn messages_to_input(messages: &Messages) -> Result<Value, Error> {
             }));
             continue;
         }
-        for part in &message.content {
+        for part in &message.parts {
             if part.r#type == "tool_call" && message.role == Role::Assistant {
                 let call_id = part
                     .data

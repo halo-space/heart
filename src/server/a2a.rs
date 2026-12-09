@@ -453,9 +453,7 @@ where
             .reply(
                 context.session_id,
                 context.chat_id,
-                crate::components::message::Messages::new([
-                    crate::components::agent_input::user_message(input),
-                ]),
+                input,
                 self.live.cancellation(task_id)?,
             )
             .await?;
@@ -568,7 +566,7 @@ fn ids(request: &SendMessageRequest) -> Result<(i64, i64), Error> {
 
 fn status_message(error: &Error) -> Message {
     let mut metadata = Map::new();
-    metadata.insert("code".into(), Value::String(error.code.clone()));
+    metadata.insert("code".into(), Value::String(error.code.to_string()));
     Message {
         role: Role::Agent,
         parts: vec![Part::text(error.message.clone())],
@@ -585,7 +583,7 @@ pub(crate) fn error_status(context: &Context, error: &Error) -> StreamResponse {
         task_id: context.task_id(),
         context_id: context.context_id(),
         status: TaskStatus {
-            state: if error.code == "CANCELLED" {
+            state: if error.code == crate::ErrorCode::Cancelled {
                 TaskState::Canceled
             } else {
                 TaskState::Failed

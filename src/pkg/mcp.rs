@@ -272,7 +272,7 @@ impl Client {
         .await;
         if result
             .as_ref()
-            .is_err_and(|error| error.code == "CANCELLED")
+            .is_err_and(|error| error.code == crate::ErrorCode::Cancelled)
         {
             let notification =
                 ClientNotification::CancelledNotification(rmcp::model::CancelledNotification::new(

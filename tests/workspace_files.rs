@@ -86,7 +86,8 @@ async fn check_listing(workspace: &core::workspace::Local) {
             .list("missing", true, &cancellation)
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "NOT_FOUND"
     );
     assert_eq!(
@@ -94,7 +95,8 @@ async fn check_listing(workspace: &core::workspace::Local) {
             .list("readme.txt", false, &cancellation)
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "INVALID_ARGUMENTS"
     );
     for path in ["../escape", "/outside", "src/../escape"] {
@@ -103,7 +105,8 @@ async fn check_listing(workspace: &core::workspace::Local) {
                 .list(path, true, &cancellation)
                 .await
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -264,7 +267,7 @@ async fn exact_edits_preserve_files_on_missing_or_ambiguous_matches() {
         )
         .await
         .unwrap_err();
-        assert_eq!(error.code, code);
+        assert_eq!(error.code.as_str(), code);
         let result = run(&capabilities, "read", json!({"path":"draft.txt"}))
             .await
             .unwrap();
@@ -338,7 +341,11 @@ async fn invalid_search_and_scope_arguments_return_errors_without_commands() {
         ("list", json!({"path":"/outside"})),
     ] {
         assert_eq!(
-            run(&capabilities, name, args).await.unwrap_err().code,
+            run(&capabilities, name, args)
+                .await
+                .unwrap_err()
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -355,7 +362,7 @@ async fn invalid_search_and_scope_arguments_return_errors_without_commands() {
         )
         .await
         .unwrap_err();
-    assert_eq!(error.code, "CANCELLED");
+    assert_eq!(error.code.as_str(), "CANCELLED");
 }
 
 #[cfg(unix)]
@@ -390,7 +397,8 @@ async fn local_listing_glob_and_grep_do_not_follow_outside_symlinks() {
         )
         .await
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "PERMISSION_DENIED"
     );
 }

@@ -23,7 +23,7 @@ use crate::components::evaluation::{Evaluation, Evaluator};
 use crate::components::event::Event;
 use crate::components::message::{Message, Messages, Role};
 use crate::components::model::chat::{Chat, Request, ToolChoice};
-use crate::components::model::content::part::{Part, object as part_data};
+use crate::components::model::parts::{Part, object as part_data};
 use crate::components::tool::{Call, Evaluation as ToolEvaluation, ToolDefinition, validate_call};
 use crate::components::{mcp::Server, skill::Skill};
 use crate::core::dispatch::{Dispatch, ToolInputs};
@@ -301,7 +301,7 @@ where
 }
 
 pub struct Agent<M> {
-    replies: crate::runtime::agent::reply::Hub,
+    replies: crate::runtime::reply::Hub,
     model: std::sync::Arc<M>,
     system_prompt: Option<String>,
     dispatch: std::sync::Arc<Dispatch>,
@@ -351,11 +351,11 @@ where
         &self,
         session_id: i64,
         chat_id: i64,
-        response: Messages,
+        response: Input,
         cancellation: Cancellation,
     ) -> Result<(), Error> {
-        let input = crate::runtime::agent::identity::response(response, session_id, chat_id);
-        self.replies.submit(input, &cancellation)
+        let message = crate::runtime::agent::identity::response(response, session_id, chat_id)?;
+        self.replies.submit(message, &cancellation)
     }
 
     async fn run(
@@ -392,7 +392,7 @@ where
         }
         let embedded = crate::runtime::agent::scope::active();
         let embedded_restoring = embedded
-            && crate::runtime::agent::scope::interaction().is_some_and(|run| run.is_restoring());
+            && crate::runtime::agent::scope::interaction().is_some_and(|run| run.is_loading());
         if !embedded {
             self.replies.ensure_idle(&input.metadata)?;
         }
@@ -406,16 +406,20 @@ where
             .as_ref()
             .map(|_| checkpoint_id(&input.metadata))
             .transpose()?;
-        let restored = match crate::runtime::agent::scope::restore() {
+        let restored = match crate::runtime::agent::scope::load() {
             Some(snapshot) => Some(snapshot),
             None => match (&checkpoint, checkpoint_id) {
-                (Some(checkpoint), Some(id)) => checkpoint.load(id, cancellation.clone()).await?,
+                (Some(checkpoint), Some((session_id, chat_id))) => {
+                    checkpoint
+                        .load(session_id, chat_id, cancellation.clone())
+                        .await?
+                }
                 _ => None,
             },
         };
         let restoring_waiting = restored.as_ref().is_some_and(is_waiting_snapshot);
         let external_wait = restored.as_ref().is_some_and(is_external_wait_snapshot);
-        let mut restored_approvals = None;
+        let mut waiting_state = None;
         if let Some(snapshot) = &restored {
             if !checkpoint_identity_matches(snapshot, &input.metadata) {
                 return Err(Error::new(
@@ -427,7 +431,7 @@ where
                 && snapshot
                     .get("query")
                     .is_some_and(|query| serde_json::to_value(&input).ok().as_ref() != Some(query))
-                && !crate::runtime::agent::reply::reply_duplicate(snapshot, &input)?
+                && !crate::runtime::reply::duplicate()?
             {
                 return Err(Error::new(
                     "CONFLICT",
@@ -436,15 +440,15 @@ where
             }
             if embedded {
                 if embedded_restoring {
-                    crate::runtime::agent::wait::validate(snapshot)?;
+                    crate::runtime::wait::validate(snapshot)?;
                 } else {
                     crate::runtime::agent::checkpoint::check_waits(snapshot)?;
                 }
             } else {
-                // A fresh run only rebuilds the waiting consumers. Replies are
+                // A fresh run only rebuilds the waiting handles. Replies are
                 // submitted through `Agent::reply`, which consumes the FIFO
                 // head without treating the run's original input as approval data.
-                restored_approvals = crate::runtime::agent::reply::prepare_pending(snapshot)?;
+                waiting_state = crate::runtime::reply::waiting(snapshot)?;
             }
             if let Some(result) = crate::runtime::agent::checkpoint::terminal(snapshot)? {
                 let mut result = result;
@@ -472,7 +476,7 @@ where
             .unwrap_or_else(|| input.clone());
         let discovered_dispatch = self.dispatch.with_discovered_skills(&cancellation).await;
         let mut preparation = match &restored {
-            Some(snapshot) => crate::runtime::agent::preparation::State::restore(snapshot)?,
+            Some(snapshot) => crate::runtime::agent::preparation::State::load(snapshot)?,
             None => Some(crate::runtime::agent::preparation::State::new(
                 original.clone(),
                 discovered_dispatch.as_ref().map_or_else(
@@ -492,12 +496,12 @@ where
         } else {
             Some(self.replies.start(original.metadata.clone())?)
         };
-        let targeted_restore = restored_approvals.is_some() || embedded_restoring;
-        if let Some(restore) = restored_approvals {
+        let targeted_wait = waiting_state.is_some() || embedded_restoring;
+        if let Some(state) = waiting_state {
             interaction
                 .as_ref()
-                .expect("root restore interaction")
-                .restore_approvals(restore);
+                .expect("root reply interaction")
+                .load(state);
         }
         let preparing = preparation.as_ref().is_some_and(|state| {
             state.stage != crate::runtime::agent::preparation::Stage::Complete
@@ -561,7 +565,7 @@ where
             preparation,
             _interaction_owner: interaction
                 .as_ref()
-                .map(crate::runtime::agent::reply::Handle::owner),
+                .map(crate::runtime::reply::Handle::owner),
             interaction,
             waits: Vec::new(),
             stream,
@@ -640,15 +644,15 @@ where
             state.trace.property("chat_id", chat_id.to_string());
         }
         if let Some(snapshot) = restored {
-            restore_state(&mut state, snapshot)?;
+            load_state(&mut state, snapshot)?;
             if preparing {
                 state.messages = prepared_messages.clone();
                 state.task_base = prepared_messages;
             }
-            if external_wait && !targeted_restore && !preparing {
+            if external_wait && !targeted_wait && !preparing {
                 // Until the saved question-to-Step association is available,
                 // reject ambiguous feedback rather than append it to every
-                // waiting task. Match fill_ready's possible input consumers;
+                // waiting task. Match fill_ready's possible input handlers;
                 // saved Tool phases keep their existing continuation path.
                 let ambiguous = state.graph.as_ref().is_some_and(|graph| {
                     state
@@ -676,24 +680,25 @@ where
                 if ambiguous {
                     return Err(Error::new(
                         "CONFLICT",
-                        "feedback has multiple possible waiting consumers",
+                        "feedback has multiple possible waiting handlers",
                     ));
                 }
                 state.resume_input = Some(input);
                 if state.graph.is_none()
                     && let Some(resume_input) = state.resume_input.clone()
                 {
-                    let message = crate::components::agent_input::user_message(resume_input);
+                    let message = crate::components::payload::user_message(resume_input);
                     state.messages.push(message.clone());
                     state.task_base.push(message);
                 }
             }
         }
-        if state
-            .planning_error
-            .as_ref()
-            .is_some_and(|error| !matches!(error.code.as_str(), "WAITING" | "CANCELLED"))
-        {
+        if state.planning_error.as_ref().is_some_and(|error| {
+            !matches!(
+                error.code,
+                crate::ErrorCode::Waiting | crate::ErrorCode::Cancelled
+            )
+        }) {
             // Preserve direct preparation errors, but close the same native
             // scene/Chat.state as an error emitted later from the run stream.
             let (result, _) = Box::pin(next_react_event(state))

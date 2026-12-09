@@ -20,7 +20,7 @@ pub(crate) fn summary(output: &Messages) -> Result<String, Error> {
             return Err(invalid());
         }
         let mut text = String::new();
-        for part in &message.content {
+        for part in &message.parts {
             match part.r#type.as_str() {
                 "think" => (),
                 "text" => text.push_str(
@@ -50,7 +50,7 @@ pub(crate) fn safe_messages(messages: Vec<Message>) -> Vec<Message> {
     for (index, message) in messages.iter().enumerate() {
         let calls = if message.role == Role::Assistant {
             message
-                .content
+                .parts
                 .iter()
                 .filter(|part| part.r#type == "tool_call")
                 .filter_map(|part| part.data.get("call_id").and_then(Value::as_str))
@@ -85,7 +85,7 @@ pub(crate) fn truncate_tool_results(mut messages: Vec<Message>) -> Vec<Message> 
         if !matches!(message.role, Role::Tool | Role::Function) {
             continue;
         }
-        for part in &mut message.content {
+        for part in &mut message.parts {
             for value in part.data.values_mut() {
                 truncate_value(value);
             }

@@ -157,7 +157,7 @@ async fn local_workspace_discovers_skills_and_reads_adjacent_resources() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
 }
 
 struct DatabaseSkills;
@@ -243,7 +243,7 @@ async fn skill_read_error_is_returned_directly_by_workspace_execution() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.code, "SKILL_READ_FAILED");
+    assert_eq!(error.code.as_str(), "SKILL_READ_FAILED");
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
 

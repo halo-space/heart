@@ -61,7 +61,7 @@ async fn only_acknowledged_hook_transformations_advance_the_cursor() {
         )
         .await
         .expect_err("second hook is configured to fail");
-    assert_eq!(error.code, "HOOK_FAILED");
+    assert_eq!(error.code.as_str(), "HOOK_FAILED");
     assert_eq!(acknowledged.len(), 1);
     assert_eq!(acknowledged[0].0, 1);
     assert_eq!(acknowledged[0].1["values"]["first"], true);

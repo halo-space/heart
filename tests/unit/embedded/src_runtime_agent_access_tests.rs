@@ -166,7 +166,7 @@ async fn deny_is_a_normal_decision_and_policy_failure_stays_technical() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, Failure::Policy(error) if error.code == "UNAVAILABLE"));
+    assert!(matches!(error, Failure::Policy(error) if error.code.as_str() == "UNAVAILABLE"));
 }
 
 #[tokio::test]
@@ -191,7 +191,7 @@ async fn permission_hook_cannot_redirect_the_authorized_operation() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, Failure::Middleware(error) if error.code == "INVALID_ARGUMENTS"));
+    assert!(matches!(error, Failure::Middleware(error) if error.code.as_str() == "INVALID_ARGUMENTS"));
     assert!(requests.lock().unwrap().is_empty());
 }
 
@@ -220,7 +220,7 @@ async fn tool_gate_distinguishes_allow_deny_ask_and_matching_approval() {
         .await;
         match expected {
             Some(code) => {
-                assert!(matches!(result, Err(Failure::Policy(error)) if error.code == code))
+                assert!(matches!(result, Err(Failure::Policy(error)) if error.code.as_str() == code))
             }
             None => assert!(result.is_ok()),
         }
@@ -256,7 +256,7 @@ async fn after_hook_cannot_rewrite_a_decision_into_authorizing_another_operation
         |_| std::future::ready(Ok(())),
     )
     .await;
-    assert!(matches!(result, Err(Failure::Middleware(error)) if error.code == "INVALID_ARGUMENTS"));
+    assert!(matches!(result, Err(Failure::Middleware(error)) if error.code.as_str() == "INVALID_ARGUMENTS"));
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
 
@@ -283,7 +283,7 @@ async fn permission_hook_failures_are_control_errors_at_their_actual_stage() {
         )
         .await
         .unwrap_err();
-        assert!(matches!(error, Failure::Middleware(error) if error.code == "HOOK_FAILED"));
+        assert!(matches!(error, Failure::Middleware(error) if error.code.as_str() == "HOOK_FAILED"));
         assert_eq!(
             requests.lock().unwrap().len(),
             usize::from(stage == "after")
@@ -331,7 +331,7 @@ async fn pending_permission_check_is_cancellable_without_retrying_policy() {
     .await
     .unwrap_err();
     cancel_task.await.expect("cancel task");
-    assert!(matches!(error, Failure::Policy(error) if error.code == "CANCELLED"));
+    assert!(matches!(error, Failure::Policy(error) if error.code.as_str() == "CANCELLED"));
 }
 
 #[tokio::test]
@@ -388,7 +388,7 @@ async fn permission_resume_reuses_acknowledged_hooks_and_rechecks_current_policy
     )
     .await
     .unwrap_err();
-    assert!(matches!(first, Failure::Policy(error) if error.code == "WAITING"));
+    assert!(matches!(first, Failure::Policy(error) if error.code.as_str() == "WAITING"));
     let saved = saved.expect("the current permission state must be checkpointable");
     assert_eq!(saved.stage, "check");
     assert!(saved.output.is_none());
@@ -467,7 +467,7 @@ fn restored_unfinished_permission_requires_policy_at_its_nested_owner() {
 
     for scene in [&agent_scene, &nested_scene] {
         let error = super::validate_scene(scene, false).unwrap_err();
-        assert_eq!(error.code, "INVALID_STATE");
+        assert_eq!(error.code.as_str(), "INVALID_STATE");
         assert!(super::validate_scene(scene, true).is_ok());
     }
 }

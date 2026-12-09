@@ -85,7 +85,8 @@ async fn skill_loads_from_local_workspace_and_checks_directory_name() {
             .await
             .err()
             .unwrap()
-            .code,
+            .code
+            .as_str(),
         "INVALID_ARGUMENTS"
     );
     assert_eq!(
@@ -93,7 +94,8 @@ async fn skill_loads_from_local_workspace_and_checks_directory_name() {
             .await
             .err()
             .unwrap()
-            .code,
+            .code
+            .as_str(),
         "NOT_FOUND"
     );
 }
@@ -104,7 +106,10 @@ fn skill_read_observes_cancellation() {
     let cancellation = Cancellation::new();
     cancellation.cancel();
     assert_eq!(
-        block_on(skill.read(&cancellation)).unwrap_err().code,
+        block_on(skill.read(&cancellation))
+            .unwrap_err()
+            .code
+            .as_str(),
         "CANCELLED"
     );
 }

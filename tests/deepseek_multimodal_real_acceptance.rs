@@ -8,7 +8,7 @@ use halo::agent::core::provider::deepseek::DeepSeek;
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Role};
 use halo::agent::model::chat;
-use halo::agent::model::content::part::Part;
+use halo::agent::model::parts::Part;
 use halo::agent::{Error, Messages};
 use serde_json::{Map, Value, json};
 
@@ -26,7 +26,7 @@ fn text(value: &str) -> Part {
 
 fn media_message(kind: &str, source_kind: &str, source_value: &str, mime: Option<&str>) -> Message {
     let mut user = Message::new(Role::User);
-    user.content.push(text(match kind {
+    user.parts.push(text(match kind {
         "file" => "请读取这个文件并用一句话说明内容。",
         _ => "请用一句话描述这张图片。",
     }));
@@ -37,7 +37,7 @@ fn media_message(kind: &str, source_kind: &str, source_value: &str, mime: Option
     if kind == "file" {
         source.insert("filename".into(), json!("sample.png"));
     }
-    user.content.push(Part {
+    user.parts.push(Part {
         r#type: kind.into(),
         data: Map::from_iter([("source".into(), Value::Object(source))]),
         mime_type: mime.map(str::to_owned),
@@ -57,7 +57,7 @@ async fn complete_text(model: &impl chat::Chat, messages: Messages) -> Result<St
     let mut text = String::new();
     while let Some(event) = events.next().await {
         if let Event::Complete { message, .. } = event? {
-            for part in message.content {
+            for part in message.parts {
                 if part.r#type == "text"
                     && let Some(value) = part.data.get("value").and_then(Value::as_str)
                 {
@@ -79,11 +79,11 @@ fn messages_with_media(
     mime: Option<&str>,
 ) -> Messages {
     let mut system = Message::new(Role::System);
-    system.content.push(text("你是一个简短的视觉理解助手。"));
+    system.parts.push(text("你是一个简短的视觉理解助手。"));
     let mut user = media_message(kind, source_kind, source_value, mime);
     let mut content = vec![text("请用一句话描述这个输入。")];
-    content.extend(user.content);
-    user.content = content;
+    content.extend(user.parts);
+    user.parts = content;
     Messages::new([system, user])
 }
 

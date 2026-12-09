@@ -5,7 +5,7 @@
 use futures_executor::block_on;
 use halo::agent::evaluation::{Evaluation, Evaluator as _};
 use halo::agent::message::Role;
-use halo::agent::model::content::part::Part;
+use halo::agent::model::parts::Part;
 use halo::agent::plan::Plan;
 use halo::agent::{Cancellation, Error, Message, Messages};
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ fn plan_value() -> Value {
 fn evaluation(passed: bool) -> Evaluation {
     let feedback = (!passed).then(|| {
         let mut message = Message::new(Role::User);
-        message.content.push(Part {
+        message.parts.push(Part {
             r#type: "text".into(),
             data: serde_json::from_value(json!({"value":"需要补充来源"})).unwrap(),
             mime_type: None,

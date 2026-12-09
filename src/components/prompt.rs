@@ -76,7 +76,7 @@ impl Variables {
 
 fn render_message(message: &Message, variables: &Variables) -> Result<Message, Error> {
     let mut message = message.clone();
-    for part in &mut message.content {
+    for part in &mut message.parts {
         if let Some(value) = part.data.get_mut("value") {
             if let Some(text) = value.as_str() {
                 *value = Value::String(render_text(text, variables)?);

@@ -131,13 +131,11 @@ impl Tool for AskForApproval {
             .filter(|value| *value == 1)
             .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "count must be 1"))?;
         let mut prompt = Message::new(Role::Assistant);
-        prompt
-            .content
-            .push(halo::agent::model::content::part::Part {
-                r#type: "text".into(),
-                data: json!({"value": question}).as_object().unwrap().clone(),
-                mime_type: None,
-            });
+        prompt.parts.push(halo::agent::model::parts::Part {
+            r#type: "text".into(),
+            data: json!({"value": question}).as_object().unwrap().clone(),
+            mime_type: None,
+        });
         let _feedback = halo::agent::wait::ask(prompt, count as usize, cancellation).await?;
         self.resumed.notify_one();
         loop {
@@ -272,16 +270,7 @@ fn message(session_id: i64, chat_id: i64, message_id: &str) -> Value {
 }
 
 fn reply_message(session_id: i64, task_id: &str, message_id: &str) -> Value {
-    reply_message_with_id(session_id, task_id, message_id, None)
-}
-
-fn reply_message_with_id(
-    session_id: i64,
-    task_id: &str,
-    message_id: &str,
-    reply_id: Option<i64>,
-) -> Value {
-    let mut value = json!({
+    json!({
         "message": {
             "role": "ROLE_USER",
             "parts": [{"text": "批准，继续执行"}],
@@ -289,22 +278,7 @@ fn reply_message_with_id(
             "contextId": session_id.to_string(),
             "taskId": task_id
         }
-    });
-    if let Some(reply_id) = reply_id {
-        value["message"]["metadata"]["reply_id"] = reply_id.into();
-    }
-    value
-}
-
-fn waiting_reply_id(task: &Value) -> Result<i64, Error> {
-    task["result"]["artifacts"]
-        .as_array()
-        .and_then(|artifacts| {
-            artifacts
-                .iter()
-                .find_map(|artifact| artifact["metadata"]["reply_id"].as_i64())
-        })
-        .ok_or_else(|| Error::new("INVALID_RESPONSE", "A2A waiting task returned no reply_id"))
+    })
 }
 
 async fn start() -> Result<(String, tokio::task::JoinHandle<()>), Error> {
@@ -592,8 +566,8 @@ async fn real_http_duplicate_reply_is_idempotent_while_waiting() -> Result<(), E
         .as_str()
         .ok_or_else(|| Error::new("INVALID_RESPONSE", "message/send returned no task id"))?
         .to_owned();
-    let waiting = wait_for_state(&client, &endpoint, &task_id, "TASK_STATE_INPUT_REQUIRED").await?;
-    let reply_id = waiting_reply_id(&waiting)?;
+    let _waiting =
+        wait_for_state(&client, &endpoint, &task_id, "TASK_STATE_INPUT_REQUIRED").await?;
 
     let first = client.clone();
     let first_endpoint = endpoint.clone();
@@ -604,7 +578,7 @@ async fn real_http_duplicate_reply_is_idempotent_while_waiting() -> Result<(), E
             .json(&request(
                 22,
                 "message/send",
-                reply_message_with_id(31_004, &first_task_id, "reply-1", Some(reply_id)),
+                reply_message(31_004, &first_task_id, "reply-1"),
             ))
             .send()
             .await
@@ -617,7 +591,7 @@ async fn real_http_duplicate_reply_is_idempotent_while_waiting() -> Result<(), E
         .json(&request(
             23,
             "message/send",
-            reply_message_with_id(31_004, &task_id, "reply-1", Some(reply_id)),
+            reply_message(31_004, &task_id, "reply-1"),
         ))
         .send()
         .await
@@ -629,7 +603,7 @@ async fn real_http_duplicate_reply_is_idempotent_while_waiting() -> Result<(), E
     assert_eq!(duplicate_body["result"]["id"], task_id);
     assert!(duplicate_body["error"].is_null());
 
-    let mut conflict = reply_message_with_id(31_004, &task_id, "reply-1", Some(reply_id));
+    let mut conflict = reply_message(31_004, &task_id, "reply-1");
     conflict["message"]["parts"][0]["text"] = json!("不同的批准内容");
     let conflict = client
         .post(&endpoint)

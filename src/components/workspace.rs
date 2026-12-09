@@ -17,7 +17,7 @@ pub type Error = crate::Error;
 pub type ToolFuture<'a> =
     Pin<Box<dyn Future<Output = Result<(Message, Evaluation), Error>> + Send + 'a>>;
 
-/// Future returned while a Workspace discovers its Skill catalog. Discovery
+/// Future returned while a Workspace discovers its Skill definitions. Discovery
 /// may read a local directory, query a database, or call a remote service.
 pub type SkillFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<SkillDefinition>, Error>> + Send + 'a>>;
@@ -39,8 +39,8 @@ pub struct Definition {
     pub metadata: Map<String, Value>,
 }
 
-/// Common workspace identity, catalog and execution boundary. The selected
-/// concrete implementation owns file or database operations. Its catalog is
+/// Common workspace identity, definitions and execution boundary. The selected
+/// concrete implementation owns file or database operations. Its definitions are
 /// deliberately expressed as the three resource kinds the Agent can mount:
 /// ordinary Tools, connected MCP servers and Skills. The public names are
 /// simply `tool`, `mcp` and `skill`; the heterogeneous dispatch table stays

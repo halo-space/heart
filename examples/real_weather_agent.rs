@@ -208,7 +208,7 @@ async fn run() -> Result<(), Error> {
     while let Some(event) = events.next().await {
         match event? {
             Event::Delta { message } => {
-                for part in message.content {
+                for part in message.parts {
                     print!(
                         "{}",
                         part.data

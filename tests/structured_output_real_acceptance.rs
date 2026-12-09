@@ -12,12 +12,12 @@ use halo::agent::core::provider::{
 };
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Messages, Role};
-use halo::agent::model::{chat, chat::ResponseFormat, content::part::Part};
+use halo::agent::model::{chat, chat::ResponseFormat, parts::Part};
 use serde_json::{Map, Value, json};
 
 fn text(role: Role, value: &str) -> Message {
     let mut message = Message::new(role);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: Map::from_iter([(String::from("value"), json!(value))]),
         mime_type: None,
@@ -39,7 +39,7 @@ async fn complete(model: &impl chat::Chat, request: chat::Request) -> Result<Mes
 
 fn json_object(message: &Message) -> Value {
     let value = message
-        .content
+        .parts
         .iter()
         .find(|part| part.r#type == "text")
         .and_then(|part| part.data.get("value"))

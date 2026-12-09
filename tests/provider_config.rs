@@ -25,13 +25,18 @@ fn provider_configuration_rejects_unsafe_urls_and_redacts_credentials() {
             })
             .err()
             .unwrap()
-            .code,
+            .code
+            .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
 
     assert_eq!(
-        OpenAI::new(openai::Config::default()).err().unwrap().code,
+        OpenAI::new(openai::Config::default())
+            .err()
+            .unwrap()
+            .code
+            .as_str(),
         "AUTHENTICATION"
     );
 }

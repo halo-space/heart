@@ -30,10 +30,10 @@ fn react_and_configured_tools_are_agent_assembly_not_runtime_kinds() {
 
 #[test]
 fn agent_graph_projection_keeps_the_static_plan_json_shape() {
-    use halo::agent::plan::{Plan, PlanNode};
+    use halo::agent::plan::{Node, Plan};
     let mut plan = Plan::new(1).unwrap();
     plan.add(
-        PlanNode {
+        Node {
             node_id: "a".into(),
             name: "search".into(),
             objective: "find information".into(),

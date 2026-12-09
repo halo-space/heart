@@ -129,7 +129,7 @@ pub(crate) async fn prepare_call<T: Tool>(
 /// message history. Tool media is deliberately narrower than model input:
 /// only URL or inline Base64 images and audio are accepted.
 pub(crate) fn validate_message(message: &Message) -> Result<(), Error> {
-    for part in &message.content {
+    for part in &message.parts {
         match part.r#type.as_str() {
             "image" | "audio" => {
                 let source = part

@@ -11,7 +11,7 @@ use halo::agent::{
     tool::{Call, Tool, ToolDefinition},
 };
 use halo::agent::{Cancellation, Error, Message};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::{
     Arc,
     atomic::{AtomicI64, AtomicUsize, Ordering},
@@ -72,13 +72,11 @@ impl Tool for AskForApproval {
             .filter(|question| !question.trim().is_empty())
             .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "question is required"))?;
         let mut prompt = Message::new(Role::Assistant);
-        prompt
-            .content
-            .push(halo::agent::model::content::part::Part {
-                r#type: "text".into(),
-                data: json!({"value":question}).as_object().unwrap().clone(),
-                mime_type: None,
-            });
+        prompt.parts.push(halo::agent::model::parts::Part {
+            r#type: "text".into(),
+            data: json!({"value":question}).as_object().unwrap().clone(),
+            mime_type: None,
+        });
         let count = call.arguments["count"]
             .as_u64()
             .and_then(|count| usize::try_from(count).ok())
@@ -140,9 +138,13 @@ async fn real_agent_waits_for_feedback_then_continues(count: usize, chat_id: i64
             .unwrap_or_else(|| panic!("Agent stream ended before approval; events: {observed:#?}"))
             .expect("Agent event succeeds");
         observed.push(event.clone());
-        if let Event::Complete { message, .. } = event
-            && message.metadata.get("reply_id").is_some()
-        {
+        if matches!(
+            event,
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        ) {
             break;
         }
     }
@@ -154,12 +156,7 @@ async fn real_agent_waits_for_feedback_then_continues(count: usize, chat_id: i64
         }))
         .unwrap();
         agent
-            .reply(
-                813002,
-                chat_id,
-                halo::agent::Messages::from(reply),
-                cancellation.clone(),
-            )
+            .reply(813002, chat_id, reply, cancellation.clone())
             .await
             .expect("deliver user feedback to the waiting run");
     }
@@ -176,17 +173,16 @@ async fn real_agent_waits_for_feedback_then_continues(count: usize, chat_id: i64
     let final_message = tail
         .iter()
         .filter_map(|event| match event.as_ref().unwrap() {
-            Event::Complete { message, .. }
-                if message.role == Role::Assistant
-                    && !message.metadata.contains_key("reply_id") =>
-            {
-                Some(message)
-            }
+            Event::Complete {
+                message,
+                finish_reason,
+                ..
+            } if message.role == Role::Assistant && finish_reason.is_some() => Some(message),
             _ => None,
         })
         .next_back()
         .expect("Agent must emit a final assistant message after reply");
-    assert!(!final_message.content.is_empty() || !final_message.values.is_empty());
+    assert!(!final_message.parts.is_empty() || !final_message.values.is_empty());
     println!("LIVE_AGENT_REPLY_FINAL={final_message:?}");
 }
 
@@ -248,9 +244,13 @@ async fn real_parent_delegates_feedback_to_child_and_continues_after_reply() {
             .unwrap_or_else(|| panic!("stream ended before child asked; events: {observed:#?}"))
             .expect("parent/child execution succeeds while asking");
         observed.push(event.clone());
-        if let Event::Complete { message, .. } = event
-            && message.metadata.get("reply_id").is_some()
-        {
+        if matches!(
+            event,
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        ) {
             break;
         }
     }
@@ -261,12 +261,7 @@ async fn real_parent_delegates_feedback_to_child_and_continues_after_reply() {
     }))
     .expect("valid child feedback");
     parent
-        .reply(
-            813002,
-            813004,
-            halo::agent::Messages::from(reply),
-            cancellation,
-        )
+        .reply(813002, 813004, reply, cancellation)
         .await
         .expect("deliver feedback to the waiting child Step");
 
@@ -278,22 +273,25 @@ async fn real_parent_delegates_feedback_to_child_and_continues_after_reply() {
     assert!(tail.iter().all(Result::is_ok), "child run failed: {tail:?}");
     assert!(
         tail.iter().any(
-            |event| matches!(event.as_ref().unwrap(), Event::Complete { message, .. }
-            if message.role == Role::Assistant && !message.metadata.contains_key("reply_id")
-                && (!message.content.is_empty() || !message.values.is_empty()))
+            |event| matches!(event.as_ref().unwrap(), Event::Complete { message, finish_reason, .. }
+            if message.role == Role::Assistant && finish_reason.is_some()
+                && (!message.parts.is_empty() || !message.values.is_empty()))
         ),
         "parent must produce a final message from the child's real feedback: {tail:?}"
     );
     assert!(
-        observed
-            .iter()
-            .any(|event| matches!(event, Event::Complete { message, .. }
-            if message.metadata.contains_key("reply_id"))),
+        observed.iter().any(|event| matches!(
+            event,
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        )),
         "the user-facing wait must be emitted on the original parent stream"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1, "child Tool runs once");
     let saved = checkpoint
-        .load(813004, &halo::agent::Cancellation::new())
+        .load(813002, 813004, &halo::agent::Cancellation::new())
         .await
         .expect("final parent/child State remains checkpointed");
     assert_eq!(saved["status"], "succeeded");
@@ -347,21 +345,22 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
         )
         .await
         .expect("start live parent Agent");
-    let reply_id = loop {
+    loop {
         let event = tokio::time::timeout(std::time::Duration::from_secs(90), events.next())
             .await
             .expect("real child must ask for feedback")
             .unwrap_or_else(|| panic!("stream ended before the child question"))
             .expect("parent/child execution succeeds while asking");
-        if let Event::Complete { message, .. } = event
-            && let Some(id) = message
-                .metadata
-                .get("reply_id")
-                .and_then(|value| value.as_i64())
-        {
-            break id;
+        if matches!(
+            event,
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        ) {
+            break;
         }
-    };
+    }
 
     let first_reply: Input = serde_json::from_value(json!({
         "metadata":{"chat_id":813005,"session_id":813002},
@@ -372,14 +371,14 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
         .reply(
             813002,
             813005,
-            halo::agent::Messages::from(first_reply),
+            first_reply,
             halo::agent::Cancellation::new(),
         )
         .await
         .expect("save first feedback");
     assert!(futures_util::poll!(events.next()).is_pending());
     let partial = checkpoint
-        .load(813005, &halo::agent::Cancellation::new())
+        .load(813002, 813005, &halo::agent::Cancellation::new())
         .await
         .expect("outer checkpoint contains the child scene");
     assert_eq!(partial["waits"].as_array().unwrap().len(), 1);
@@ -404,12 +403,11 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
             .expect("restore the parent from its outer Checkpoint"),
     );
     let restored_poll = futures_util::poll!(restored_events.as_mut().next());
-    if let std::task::Poll::Ready(Some(Ok(Event::Complete { message, .. }))) = &restored_poll {
-        assert_eq!(
-            message.metadata.get("reply_id").and_then(Value::as_i64),
-            Some(reply_id),
-            "recovery may re-deliver the same waiting question, but cannot allocate a new one"
-        );
+    if let std::task::Poll::Ready(Some(Ok(Event::Complete {
+        finish_reason: None,
+        ..
+    }))) = &restored_poll
+    {
     } else if !restored_poll.is_pending() {
         panic!("restored child did not establish its saved feedback wait: {restored_poll:?}");
     }
@@ -417,7 +415,7 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
         .reply(
             813002,
             813005,
-            halo::agent::Messages::from(second_reply),
+            second_reply,
             halo::agent::Cancellation::new(),
         )
         .await
@@ -426,7 +424,7 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
         restored_events.collect::<Vec<_>>().await
     })
     .await
-    .expect("restored child wait should continue without a new process-local consumer");
+    .expect("restored child wait should continue without a new process-local handler");
     assert!(
         tail.iter().all(Result::is_ok),
         "restored run failed: {tail:?}"
@@ -437,17 +435,20 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
         "restore re-enters the waiting Tool once to consume its saved wait"
     );
     assert!(
-        tail.iter().all(
-            |event| !matches!(event.as_ref().unwrap(), Event::Complete { message, .. }
-            if message.metadata.contains_key("reply_id"))
-        ),
+        tail.iter().all(|event| !matches!(
+            event.as_ref().unwrap(),
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        )),
         "restoring the partial wait must not present a second question"
     );
     assert!(
         tail.iter().any(
-            |event| matches!(event.as_ref().unwrap(), Event::Complete { message, .. }
-            if message.role == Role::Assistant && !message.metadata.contains_key("reply_id")
-                && (!message.content.is_empty() || !message.values.is_empty()))
+            |event| matches!(event.as_ref().unwrap(), Event::Complete { message, finish_reason, .. }
+            if message.role == Role::Assistant && finish_reason.is_some()
+                && (!message.parts.is_empty() || !message.values.is_empty()))
         ),
         "restored child and parent must both finish from the saved feedback facts"
     );

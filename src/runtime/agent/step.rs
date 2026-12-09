@@ -105,12 +105,14 @@ pub(crate) fn evaluated(steps: &mut [Step], id: &str, evaluation: &ToolEvaluatio
 
 pub(crate) fn stopped(steps: &mut [Step], id: &str, error: &Error) {
     if let Some(step) = current(steps, id) {
-        step.status = match error.code.as_str() {
-            "WAITING" => crate::runtime::agent::node::status::step::Status::Waiting,
-            "CANCELLED" => crate::runtime::agent::node::status::step::Status::Cancelled,
+        step.status = match error.code {
+            crate::ErrorCode::Waiting => crate::runtime::agent::node::status::step::Status::Waiting,
+            crate::ErrorCode::Cancelled => {
+                crate::runtime::agent::node::status::step::Status::Cancelled
+            }
             _ => crate::runtime::agent::node::status::step::Status::Failed,
         };
-        step.error = (error.code != "WAITING").then(|| error.clone());
+        step.error = (error.code != crate::ErrorCode::Waiting).then(|| error.clone());
     }
 }
 
@@ -175,10 +177,7 @@ pub(crate) fn resume_calls(
     // replayed, and execution stage/success are read exclusively from Steps.
     let batch = messages.0.iter().rposition(|message| {
         message.role == Role::Assistant
-            && message
-                .content
-                .iter()
-                .any(|part| part.r#type == "tool_call")
+            && message.parts.iter().any(|part| part.r#type == "tool_call")
     });
     let mut pending = Vec::new();
     let mut ids = BTreeSet::new();
@@ -194,7 +193,7 @@ pub(crate) fn resume_calls(
             .and_then(|index| messages.0.get(index))
             .ok_or_else(|| invalid("Tool steps have no selecting model Complete"))?;
         let indexes = message
-            .content
+            .parts
             .iter()
             .filter(|part| part.r#type == "tool_call")
             .enumerate()
@@ -207,7 +206,7 @@ pub(crate) fn resume_calls(
             return Err(invalid("Tool step does not match one selected Call"));
         }
         let selected = message
-            .content
+            .parts
             .iter()
             .filter(|part| part.r#type == "tool_call")
             .nth(indexes[0])

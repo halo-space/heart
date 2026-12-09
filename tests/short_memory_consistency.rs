@@ -113,7 +113,8 @@ fn stale_session_summary_cannot_overwrite_a_newer_snapshot() {
     assert_eq!(
         block_on(store.update(stale, &cancellation))
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CONFLICT"
     );
     assert_eq!(block_on(store.read(101, &cancellation)).unwrap(), current);
@@ -148,7 +149,8 @@ fn concurrent_session_updates_from_one_snapshot_have_one_winner() {
             .filter_map(|result| result.as_ref().err())
             .next()
             .unwrap()
-            .code,
+            .code
+            .as_str(),
         "CONFLICT"
     );
 }
@@ -193,19 +195,24 @@ fn chat_updates_and_deletes_are_physical_and_cancellation_safe() {
     assert_eq!(
         block_on(store.update(value.clone(), &cancelled))
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
     assert_eq!(
         block_on(store.delete(value.id, &cancelled))
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
     assert_eq!(block_on(store.read(value.id, &active)).unwrap(), value);
     block_on(store.delete(value.id, &active)).unwrap();
     assert_eq!(
-        block_on(store.read(value.id, &active)).unwrap_err().code,
+        block_on(store.read(value.id, &active))
+            .unwrap_err()
+            .code
+            .as_str(),
         "NOT_FOUND"
     );
 }

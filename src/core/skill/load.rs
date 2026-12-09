@@ -42,7 +42,7 @@ pub(crate) trait Loader: Send + Sync {
 }
 
 /// Adapts one concrete `skill::Loader` and keeps its versioned list cache.
-pub(crate) mod adapter {
+pub(crate) mod cache {
     use std::sync::Arc;
     use tokio::sync::RwLock;
 
@@ -52,7 +52,7 @@ pub(crate) mod adapter {
     }
 }
 
-impl<S: crate::components::skill::Loader + 'static> Loader for adapter::Loader<S> {
+impl<S: crate::components::skill::Loader + 'static> Loader for cache::Loader<S> {
     fn discover(&self, cancellation: Cancellation) -> DiscoveryFuture {
         let loader = Arc::clone(&self.loader);
         let cache = Arc::clone(&self.cache);
@@ -68,7 +68,7 @@ impl<S: crate::components::skill::Loader + 'static> Loader for adapter::Loader<S
             let skills: Vec<Arc<dyn Skill>> = definitions
                 .into_iter()
                 .map(|definition| {
-                    Arc::new(Loaded {
+                    Arc::new(LoaderSkill {
                         loader: Arc::clone(&loader),
                         definition,
                     }) as Arc<dyn Skill>
@@ -84,12 +84,12 @@ impl<S: crate::components::skill::Loader + 'static> Loader for adapter::Loader<S
 }
 
 /// A Skill definition whose body is read from its Loader by name.
-struct Loaded<S> {
+struct LoaderSkill<S> {
     loader: Arc<S>,
     definition: SkillDefinition,
 }
 
-impl<S: crate::components::skill::Loader + 'static> Skill for Loaded<S> {
+impl<S: crate::components::skill::Loader + 'static> Skill for LoaderSkill<S> {
     fn definition(&self) -> &SkillDefinition {
         &self.definition
     }
@@ -125,12 +125,12 @@ impl<S: crate::components::skill::Skill + 'static> Skill for Direct<S> {
 }
 
 /// A Skill exposed by a Workspace's own Skill read capability.
-pub(crate) struct Workspace {
+pub(crate) struct WorkspaceSkill {
     pub(crate) workspace: Arc<dyn crate::workspace::Workspace>,
     pub(crate) definition: SkillDefinition,
 }
 
-impl Skill for Workspace {
+impl Skill for WorkspaceSkill {
     fn definition(&self) -> &SkillDefinition {
         &self.definition
     }

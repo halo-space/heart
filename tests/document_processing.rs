@@ -77,7 +77,10 @@ fn parser_construction_rejects_malformed_and_unsupported_configurations() {
         json!({"format":"text","engine":"text","options":{"unknown":true}}),
     ] {
         assert_eq!(
-            document::parser::new("general", config).unwrap_err().code,
+            document::parser::new("general", config)
+                .unwrap_err()
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -97,7 +100,8 @@ fn parser_construction_rejects_malformed_and_unsupported_configurations() {
         assert_eq!(
             document::parser::new(method, json!({"format":format,"engine":engine}))
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "UNSUPPORTED"
         );
     }
@@ -266,7 +270,8 @@ fn liteparse_options_are_validated_before_parsing() {
         assert_eq!(
             document::parser::new("general", json!({"format":"pdf","options":options}))
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -333,7 +338,8 @@ fn utf8_bom_is_decoded_but_invalid_encoding_is_not_lossily_replaced() {
             parser("one", "text", "text", json!({})).parse(&[0xff, 0xfe], &Cancellation::new())
         )
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "PARSE_ERROR"
     );
 }
@@ -418,7 +424,8 @@ fn csv_rejects_ambiguous_headers_missing_columns_and_incomplete_late_rows() {
                 parser("qa", "csv", "csv", json!({})).parse(input.as_bytes(), &Cancellation::new())
             )
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
             "PARSE_ERROR"
         );
     }
@@ -433,7 +440,8 @@ fn csv_options_cannot_panic_by_indexing_empty_or_multibyte_delimiters() {
                 json!({"format":"csv","engine":"csv","options":{"delimiter":delimiter}})
             )
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -443,7 +451,8 @@ fn csv_options_cannot_panic_by_indexing_empty_or_multibyte_delimiters() {
             json!({"format":"json","engine":"json","options":{"question":"x","answer":"x"}})
         )
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "INVALID_ARGUMENTS"
     );
 }
@@ -498,14 +507,16 @@ fn malformed_json_or_late_row_fails_the_whole_call() {
                     .parse(input.as_bytes(), &Cancellation::new())
             )
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
             "PARSE_ERROR"
         );
     }
     assert_eq!(
         block_on(parser("one", "json", "json", json!({})).parse(b"{broken", &Cancellation::new()))
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "PARSE_ERROR"
     );
 }
@@ -539,7 +550,8 @@ fn cancelled_parser_returns_no_success_even_for_empty_or_invalid_input() {
         assert_eq!(
             block_on(parser("general", "text", "text", json!({})).parse(input, &cancellation))
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "CANCELLED"
         );
     }
@@ -696,7 +708,8 @@ fn custom_transform_error_is_returned_once_without_partial_result_or_retry() {
             &Cancellation::new()
         ))
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "CUSTOM_ERROR"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -716,14 +729,16 @@ fn cancellation_from_hook_stops_later_documents_without_returning_partial_succes
     assert_eq!(
         block_on(transform.transform(vec![document("a"), document("b")], &cancellation))
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(
         block_on(document::transformer::new().transform(Vec::new(), &cancellation))
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
 }

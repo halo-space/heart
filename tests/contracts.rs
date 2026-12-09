@@ -1,10 +1,10 @@
 use futures_executor::block_on;
 use halo::agent::event::Event;
 use halo::agent::message::Role;
-use halo::agent::model::content::part::Part;
+use halo::agent::model::parts::Part;
 use halo::agent::model::token::Usage;
 use halo::agent::node::{Echo, Node, Signal};
-use halo::agent::{Cancellation, Message, Messages};
+use halo::agent::{Cancellation, ErrorCode, Message, Messages};
 use serde_json::json;
 
 #[test]
@@ -19,7 +19,7 @@ fn message_keeps_values_metadata_and_usage_as_siblings() {
         output_details: None,
         details: Default::default(),
     });
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "ok"}).as_object().unwrap().clone(),
         mime_type: None,
@@ -66,13 +66,33 @@ fn public_component_error_aliases_and_usage_details_are_stable() {
 }
 
 #[test]
+fn error_codes_are_typed_and_keep_the_string_wire_shape() {
+    let waiting = halo::agent::Error::new(ErrorCode::Waiting, "needs input");
+    assert_eq!(waiting.code, ErrorCode::Waiting);
+    assert_eq!(serde_json::to_value(&waiting).unwrap()["code"], "WAITING");
+
+    let custom = halo::agent::Error::new("PROVIDER_BUSY", "try again");
+    assert_eq!(custom.code, ErrorCode::Custom("PROVIDER_BUSY".into()));
+    assert_eq!(
+        serde_json::to_value(&custom).unwrap()["code"],
+        "PROVIDER_BUSY"
+    );
+    assert_eq!(
+        serde_json::from_value::<halo::agent::Error>(serde_json::to_value(custom).unwrap())
+            .unwrap()
+            .code,
+        ErrorCode::Custom("PROVIDER_BUSY".into())
+    );
+}
+
+#[test]
 fn cancellation_is_shared_and_node_returns_complete() {
     let cancellation = Cancellation::new();
     let child = cancellation.clone();
     child.cancel();
     assert!(cancellation.is_cancelled());
 
-    let input = Messages::new([Message::new(Role::User)]);
+    let input = Message::new(Role::User);
     let result = block_on(Echo.call(input.clone(), cancellation.clone()));
     assert_eq!(result, Ok(Signal::Complete(input)));
 }
@@ -110,7 +130,7 @@ fn independent_events_preserve_the_public_wire_format() {
 
 #[test]
 fn content_uses_the_canonical_nested_part_path() {
-    let _part = halo::agent::model::content::part::Part {
+    let _part = halo::agent::model::parts::Part {
         r#type: "text".into(),
         data: json!({"value": "ok"}).as_object().unwrap().clone(),
         mime_type: None,
@@ -118,7 +138,7 @@ fn content_uses_the_canonical_nested_part_path() {
 }
 
 #[test]
-fn text_constructors_keep_the_shared_content_shape() {
+fn text_constructors_keep_the_shared_parts_shape() {
     let part = Part::text("hello");
     assert_eq!(part.r#type, "text");
     assert_eq!(part.data["value"], "hello");
@@ -132,16 +152,16 @@ fn text_constructors_keep_the_shared_content_shape() {
 
 #[test]
 fn part_object_preserves_objects_and_wraps_scalar_values() {
-    let object = halo::agent::model::content::part::object(json!({"value": "ok"}));
+    let object = halo::agent::model::parts::object(json!({"value": "ok"}));
     assert_eq!(object["value"], "ok");
 
-    let scalar = halo::agent::model::content::part::object(json!("ok"));
+    let scalar = halo::agent::model::parts::object(json!("ok"));
     assert_eq!(scalar["value"], "ok");
 }
 
 #[test]
 fn part_serializes_media_type_beside_object_data() {
-    let part = halo::agent::model::content::part::Part {
+    let part = halo::agent::model::parts::Part {
         r#type: "image".into(),
         data: json!({"source": {"kind": "url", "value": "https://example.invalid/a.png"}})
             .as_object()

@@ -3,7 +3,7 @@ use crate::runtime::agent::node::status::Status;
 use crate::runtime::agent::node::{State, Step};
 use crate::{
     Cancellation, Error, Message,
-    components::agent::{Agent, Input, View},
+    components::agent::{Agent, Input},
     event::Event,
     message::Role,
     model::token::{InputDetails, OutputDetails, Usage},
@@ -41,7 +41,6 @@ trait ErasedAgent: Send + Sync {
         chat_id: i64,
         input: Input,
         cancellation: Cancellation,
-        view: View,
     ) -> RunFuture;
 }
 
@@ -61,13 +60,12 @@ where
         chat_id: i64,
         input: Input,
         cancellation: Cancellation,
-        view: View,
     ) -> RunFuture {
         let agent = Arc::clone(&self.0);
         Box::pin(async move {
             // Parent run owns outward mode filtering for delegated events.
             let stream = agent
-                .run_with_view(session_id, chat_id, input, true, cancellation, &view)
+                .run(session_id, chat_id, input, true, cancellation)
                 .await?;
             Ok(Box::pin(stream) as ErasedStream)
         })
@@ -202,21 +200,18 @@ impl SubAgent {
         self.name == name
     }
 
-    pub(crate) fn run_with_view(
+    pub(crate) fn run(
         &self,
         session_id: i64,
         chat_id: i64,
         input: Input,
         cancellation: Cancellation,
-        view: View,
     ) -> RunFuture {
         let runner = Arc::clone(&self.runner);
         let serial = Arc::clone(&self.serial);
         Box::pin(async move {
             let guard = serial.lock_owned().await;
-            let stream = runner
-                .run(session_id, chat_id, input, cancellation, view)
-                .await?;
+            let stream = runner.run(session_id, chat_id, input, cancellation).await?;
             Ok(Box::pin(SerializedStream {
                 inner: stream,
                 _guard: guard,

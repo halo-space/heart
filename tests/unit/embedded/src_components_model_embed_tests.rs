@@ -7,13 +7,13 @@ fn validates_single_input_and_dimension() {
         dimensions: None,
         options: Map::new(),
     };
-    assert_eq!(request.validate().unwrap_err().code, "INVALID_ARGUMENTS");
+    assert_eq!(request.validate().unwrap_err().code.as_str(), "INVALID_ARGUMENTS");
     let request = Request {
         input: "北京".into(),
         dimensions: Some(0),
         options: Map::new(),
     };
-    assert_eq!(request.validate().unwrap_err().code, "INVALID_ARGUMENTS");
+    assert_eq!(request.validate().unwrap_err().code.as_str(), "INVALID_ARGUMENTS");
 }
 
 #[test]
@@ -26,7 +26,6 @@ fn vector_uses_values_and_source_uses_metadata() {
     assert_eq!(
         message(vec![0.1], "example", "embed-v1", Some(2))
             .unwrap_err()
-            .code,
-        "INVALID_RESPONSE"
+            .code.as_str(), "INVALID_RESPONSE"
     );
 }

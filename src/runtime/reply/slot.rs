@@ -1,4 +1,4 @@
-//! Admission slots shared by nested live reply consumers.
+//! Admission slots shared by nested live reply handles.
 
 use super::*;
 

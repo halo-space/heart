@@ -30,7 +30,7 @@ pub trait Skill: Send + Sync {
 /// exact instructions and resources subsequently read during this Agent run.
 pub trait Loader: Send + Sync {
     /// Return a stable source version or fingerprint for the current Skill
-    /// catalog. Workspace-backed loaders use this value to reuse a parsed
+    /// definitions. Workspace-backed loaders use this value to reuse a parsed
     /// snapshot across executions and refresh only after the source changes.
     /// A default value derived from the definitions keeps existing loaders
     /// source-compatible; database-backed loaders should override it with a

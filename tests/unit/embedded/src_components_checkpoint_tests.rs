@@ -5,18 +5,19 @@ struct Probe;
 impl Checkpoint for Probe {
     async fn save(
         &self,
-        _id: i64,
+        _session_id: i64,
+        _chat_id: i64,
         _state: Value,
         _cancellation: &Cancellation,
     ) -> Result<(), Error> {
         Ok(())
     }
 
-    async fn load(&self, _id: i64, _cancellation: &Cancellation) -> Result<Value, Error> {
+    async fn load(&self, _session_id: i64, _chat_id: i64, _cancellation: &Cancellation) -> Result<Value, Error> {
         Err(Error::new("NOT_FOUND", "probe has no state"))
     }
 
-    async fn delete(&self, _id: i64, _cancellation: &Cancellation) -> Result<(), Error> {
+    async fn delete(&self, _session_id: i64, _chat_id: i64, _cancellation: &Cancellation) -> Result<(), Error> {
         Ok(())
     }
 }
@@ -28,8 +29,7 @@ fn validates_runtime_state_shape_through_the_contract() {
         checkpoint
             .validate_state(&Value::String("state".into()))
             .unwrap_err()
-            .code,
-        "INVALID_ARGUMENTS"
+            .code.as_str(), "INVALID_ARGUMENTS"
     );
     assert!(
         checkpoint

@@ -5,13 +5,13 @@ use super::adapt;
 use crate::Error;
 use crate::components::event::Event as HeartEvent;
 use crate::components::message::{Message, Role};
-use crate::components::model::content::part::Part;
+use crate::components::model::parts::Part;
 use crate::components::protocol::a2a::{Context, StreamResponse, TaskState, TaskStatus};
 
 #[tokio::test]
 async fn starts_task_and_finishes_after_the_source_ends() {
     let mut message = Message::new(Role::Assistant);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "北京晴天"}).as_object().unwrap().clone(),
         mime_type: None,
@@ -64,7 +64,7 @@ async fn maps_waiting_without_creating_a_tool_result_wrapper() {
 #[tokio::test]
 async fn continues_after_waiting_when_the_live_run_resumes() {
     let mut message = Message::new(Role::Assistant);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "已恢复"}).as_object().unwrap().clone(),
         mime_type: None,
@@ -115,7 +115,7 @@ async fn maps_cancellation_to_canceled() {
 #[tokio::test]
 async fn maps_cancelled_complete_to_canceled_instead_of_completed() {
     let mut message = Message::new(Role::Assistant);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "已收到的部分输出"})
             .as_object()
@@ -151,7 +151,7 @@ async fn maps_cancelled_complete_to_canceled_instead_of_completed() {
 #[tokio::test]
 async fn preserves_tool_call_as_structured_a2a_data() {
     let mut message = Message::new(Role::Assistant);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "tool_call".into(),
         data: json!({
             "call_id": "call-1",
@@ -182,10 +182,9 @@ async fn preserves_tool_call_as_structured_a2a_data() {
 }
 
 #[tokio::test]
-async fn maps_reply_id_complete_to_input_required() {
+async fn maps_waiting_complete_to_input_required() {
     let mut message = Message::new(Role::Assistant);
-    message.metadata.insert("reply_id".into(), json!(42));
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "请批准"}).as_object().unwrap().clone(),
         mime_type: None,
@@ -260,13 +259,13 @@ async fn keeps_function_data_as_an_artifact_part() {
 #[tokio::test]
 async fn keeps_delta_and_complete_in_one_artifact_without_message_id() {
     let mut delta = Message::new(Role::Assistant);
-    delta.content.push(Part {
+    delta.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "北京"}).as_object().unwrap().clone(),
         mime_type: None,
     });
     let mut complete = Message::new(Role::Assistant);
-    complete.content.push(Part {
+    complete.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "北京今天晴朗"})
             .as_object()
@@ -302,12 +301,12 @@ async fn keeps_delta_and_complete_in_one_artifact_without_message_id() {
 #[tokio::test]
 async fn does_not_expose_think_parts_to_a2a() {
     let mut message = Message::new(Role::Assistant);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "think".into(),
         data: json!({"value": "内部思考"}).as_object().unwrap().clone(),
         mime_type: None,
     });
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "公开答案"}).as_object().unwrap().clone(),
         mime_type: None,
@@ -332,7 +331,7 @@ async fn does_not_expose_think_parts_to_a2a() {
 #[tokio::test]
 async fn rejects_unknown_heart_content_types() {
     let mut message = Message::new(Role::Assistant);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "audio".into(),
         data: json!({"value": "unsupported"}).as_object().unwrap().clone(),
         mime_type: None,

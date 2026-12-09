@@ -169,7 +169,7 @@ impl Dispatch {
     /// asynchronously for each run; the dispatch table never assumes local
     /// file paths.
     pub(crate) fn skill<S: Loader + 'static>(mut self, loader: S) -> Self {
-        self.skill_loaders.push(Arc::new(load::adapter::Loader {
+        self.skill_loaders.push(Arc::new(load::cache::Loader {
             loader: Arc::new(loader),
             cache: Arc::new(RwLock::new(None)),
         }));
@@ -210,7 +210,7 @@ impl Dispatch {
         let definitions = workspace.skill(cancellation).await?;
         let mut skills = self.skills.clone();
         skills.extend(definitions.into_iter().map(|definition| {
-            Arc::new(load::Workspace {
+            Arc::new(load::WorkspaceSkill {
                 workspace: Arc::clone(workspace),
                 definition,
             }) as Arc<dyn load::Skill>

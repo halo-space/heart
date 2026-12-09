@@ -10,8 +10,8 @@ use halo::agent::message::{Message, Role};
 use halo::agent::model::{
     asr::{self, Asr as _},
     chat::{self, Chat},
-    content::part::Part,
     multimodal::{self, Multimodal as _},
+    parts::Part,
     tts::{self, Tts as _},
 };
 use halo::agent::{Error, Messages};
@@ -28,7 +28,7 @@ fn required(name: &str) -> Result<String, Error> {
 
 fn text_message(text: &str) -> Message {
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: Map::from_iter([(String::from("value"), json!(text))]),
         mime_type: None,
@@ -53,7 +53,7 @@ fn image_message(data_url: String) -> Result<Message, Error> {
         .map(|(_, payload)| payload.to_owned())
         .unwrap_or(data_url);
     let mut message = text_message("请描述这张真实图片。");
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "image".into(),
         data: Map::from_iter([(
             String::from("source"),
@@ -84,7 +84,7 @@ fn audio_message(data_url: String) -> Result<Message, Error> {
         .map(|(_, payload)| payload.to_owned())
         .unwrap_or(data_url);
     let mut message = text_message("请描述这段真实音频。");
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "audio".into(),
         data: Map::from_iter([(
             String::from("source"),
@@ -112,7 +112,7 @@ fn video_message(data_url: String) -> Result<Message, Error> {
         .map(|(_, payload)| payload.to_owned())
         .unwrap_or(data_url);
     let mut message = text_message("请描述这段真实视频。");
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "video".into(),
         data: Map::from_iter([(
             String::from("source"),
@@ -124,7 +124,7 @@ fn video_message(data_url: String) -> Result<Message, Error> {
 }
 
 fn has_audio(message: &Message) -> bool {
-    message.content.iter().any(|part| {
+    message.parts.iter().any(|part| {
         part.r#type == "audio"
             && part
                 .data
@@ -169,7 +169,7 @@ async fn gemini_chat_returns_real_text_complete() {
         ))
         .unwrap();
     let mut system = Message::new(Role::System);
-    system.content.push(Part {
+    system.parts.push(Part {
         r#type: "text".into(),
         data: Map::from_iter([(String::from("value"), json!("你是一个简短的助手。"))]),
         mime_type: None,
@@ -190,7 +190,7 @@ async fn gemini_chat_returns_real_text_complete() {
     }
     let message = complete.expect("Gemini Chat must emit Complete");
     assert!(
-        message.content.iter().any(|part| part.r#type == "text"),
+        message.parts.iter().any(|part| part.r#type == "text"),
         "Gemini Chat response must contain text"
     );
 }
@@ -211,7 +211,7 @@ async fn gemini_chat_continues_with_turn_id() {
         .unwrap();
 
     let mut system = Message::new(Role::System);
-    system.content.push(Part {
+    system.parts.push(Part {
         r#type: "text".into(),
         data: Map::from_iter([(String::from("value"), json!("你是一个简短的助手。"))]),
         mime_type: None,
@@ -251,7 +251,7 @@ async fn gemini_chat_continues_with_turn_id() {
         "continued Gemini Chat Complete must include turn_id"
     );
     assert!(
-        second.content.iter().any(|part| {
+        second.parts.iter().any(|part| {
             part.r#type == "text"
                 && part
                     .data
@@ -324,7 +324,7 @@ async fn gemini_multimodal_returns_real_complete() {
     }
     let message = complete.expect("Gemini multimodal must emit Complete");
     assert!(
-        message.content.iter().any(|part| part.r#type == "text"),
+        message.parts.iter().any(|part| part.r#type == "text"),
         "Gemini multimodal response must contain text"
     );
 }
@@ -358,7 +358,7 @@ async fn gemini_multimodal_accepts_real_audio_input() {
     }
     let message = complete.expect("Gemini audio multimodal must emit Complete");
     assert!(
-        message.content.iter().any(|part| part.r#type == "text"),
+        message.parts.iter().any(|part| part.r#type == "text"),
         "Gemini audio multimodal response must contain text"
     );
 }
@@ -374,7 +374,7 @@ async fn gemini_asr_returns_real_text_complete() {
         std::env::var("GEMINI_MULTIMODAL_MODEL").unwrap_or_else(|_| "gemini-3.5-flash-lite".into());
     let asr = provider.asr(asr::Config::new(model_name)).unwrap();
     let mut message = audio_message(required("GEMINI_TEST_AUDIO_DATA_URL").unwrap()).unwrap();
-    message.content[0].data["value"] =
+    message.parts[0].data["value"] =
         json!("请完整转写这段音频中的语音，只输出转写文本，不要描述音频。");
     let mut events = asr
         .stream(asr::Request {
@@ -392,7 +392,7 @@ async fn gemini_asr_returns_real_text_complete() {
     }
     let message = complete.expect("Gemini ASR must emit Complete");
     assert!(
-        message.content.iter().any(|part| part.r#type == "text"),
+        message.parts.iter().any(|part| part.r#type == "text"),
         "Gemini ASR must return transcript text"
     );
 }
@@ -426,7 +426,7 @@ async fn gemini_multimodal_accepts_real_video_input() {
     }
     let message = complete.expect("Gemini video multimodal must emit Complete");
     assert!(
-        message.content.iter().any(|part| part.r#type == "text"),
+        message.parts.iter().any(|part| part.r#type == "text"),
         "Gemini video multimodal response must contain text"
     );
 }

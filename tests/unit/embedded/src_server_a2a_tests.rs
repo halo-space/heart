@@ -35,5 +35,5 @@ fn routes_existing_task_to_reply() {
 #[test]
 fn rejects_a_different_task() {
     let error = dispatch(Context::new(2001, 3001, "task-1"), request(Some("task-2"))).unwrap_err();
-    assert_eq!(error.code, "CONFLICT");
+    assert_eq!(error.code.as_str(), "CONFLICT");
 }

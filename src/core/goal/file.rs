@@ -74,7 +74,7 @@ impl File {
         .await
         {
             Ok(bytes) => bytes,
-            Err(error) if error.code == "NOT_FOUND" => return Ok(None),
+            Err(error) if error.code == crate::ErrorCode::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         let state: State = serde_json::from_slice(&bytes)

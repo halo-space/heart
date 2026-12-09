@@ -17,7 +17,7 @@ pub(crate) fn project_message(message: &Message) -> Message {
     // Do not deep-copy potentially large business arrays only to discard them.
     Message {
         role: message.role.clone(),
-        content: message.content.clone(),
+        parts: message.parts.clone(),
         values: message.values.clone(),
         metadata: message.metadata.clone(),
         usage: message.usage.clone(),
@@ -34,7 +34,7 @@ pub(super) struct Relay(Arc<RelayInner>);
 #[derive(Default)]
 struct RelayInner {
     pending: Mutex<VecDeque<Progress>>,
-    consumer: AtomicWaker,
+    waker: AtomicWaker,
 }
 pub(super) struct Progress {
     pub node_id: String,
@@ -47,7 +47,7 @@ pub(super) struct Progress {
 }
 impl Relay {
     pub(super) fn poll(&self, cx: &mut std::task::Context<'_>) -> Poll<Progress> {
-        self.0.consumer.register(cx.waker());
+        self.0.waker.register(cx.waker());
         self.0
             .pending
             .lock()
@@ -74,19 +74,19 @@ tokio::task_local! {
     static CURRENT: Output;
     static TRACE: Root;
     static SOURCE: (i64, String, i64);
-    static INTERACTION: crate::runtime::agent::reply::Handle;
+    static INTERACTION: crate::runtime::reply::Handle;
     static RELAY:Relay;
     static ATTEMPT:u32;
 }
 
 pub(super) async fn with_interaction<F: Future>(
-    interaction: crate::runtime::agent::reply::Handle,
+    interaction: crate::runtime::reply::Handle,
     future: F,
 ) -> F::Output {
     INTERACTION.scope(interaction, future).await
 }
 pub(super) async fn with_optional_interaction<F: Future>(
-    interaction: Option<crate::runtime::agent::reply::Handle>,
+    interaction: Option<crate::runtime::reply::Handle>,
     future: F,
 ) -> F::Output {
     match interaction {
@@ -94,7 +94,7 @@ pub(super) async fn with_optional_interaction<F: Future>(
         None => future.await,
     }
 }
-pub(super) fn interaction() -> Option<crate::runtime::agent::reply::Handle> {
+pub(super) fn interaction() -> Option<crate::runtime::reply::Handle> {
     INTERACTION.try_with(Clone::clone).ok()
 }
 pub(super) async fn with_relay<F: Future>(relay: Relay, future: F) -> F::Output {
@@ -161,7 +161,7 @@ async fn handoff(
             entered,
             ack,
         });
-    relay.0.consumer.wake();
+    relay.0.waker.wake();
     received
         .await
         .map_err(|_| Error::new("CANCELLED", "Workflow execution owner ended"))?

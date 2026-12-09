@@ -22,12 +22,17 @@ pub(super) fn checkpoint_state(
             ..
         }) if reason == "cancelled" => crate::runtime::agent::status::Status::Cancelled,
         Ok(Event::Complete { .. }) => crate::runtime::agent::status::Status::Succeeded,
-        Err(error) if error.code == "CANCELLED" => crate::runtime::agent::status::Status::Cancelled,
-        Err(error) if error.code == "WAITING" => crate::runtime::agent::status::Status::Waiting,
+        Err(error) if error.code == crate::ErrorCode::Cancelled => {
+            crate::runtime::agent::status::Status::Cancelled
+        }
+        Err(error) if error.code == crate::ErrorCode::Waiting => {
+            crate::runtime::agent::status::Status::Waiting
+        }
         Err(_) => crate::runtime::agent::status::Status::Failed,
         Ok(Event::Delta { .. }) => crate::runtime::agent::status::Status::Running,
     };
     let mut state = json!({
+        "session_id": input.and_then(|input| input.metadata.get("session_id")).and_then(Value::as_i64),
         "chat_id": input.and_then(|input| input.metadata.get("chat_id")).and_then(Value::as_i64),
         "type": "agent",
         "status": status,
@@ -87,14 +92,17 @@ pub(super) fn waiting_checkpoint_state(
 
 pub(super) fn checkpoint_future(
     checkpoint: Option<CheckpointSave>,
-    checkpoint_id: Option<i64>,
+    checkpoint_key: Option<(i64, i64)>,
     state: Value,
 ) -> CheckpointFuture {
     Box::pin(async move {
         if crate::runtime::agent::scope::capture(state.clone()) {
             Ok(())
-        } else if let (Some(checkpoint), Some(id)) = (checkpoint, checkpoint_id) {
-            checkpoint.save(id, state, Cancellation::new()).await
+        } else if let (Some(checkpoint), Some((session_id, chat_id))) = (checkpoint, checkpoint_key)
+        {
+            checkpoint
+                .save(session_id, chat_id, state, Cancellation::new())
+                .await
         } else {
             Ok(())
         }
@@ -104,7 +112,7 @@ pub(super) fn checkpoint_future(
 pub(crate) fn checkpoint_pending_subagents(
     snapshot: &Value,
 ) -> Result<std::collections::BTreeMap<String, PendingSubAgent>, Error> {
-    let root = Root::restore(snapshot)?;
+    let root = Root::load(snapshot)?;
     let mut messages = checkpoint_messages(snapshot)?;
     let steps = checkpoint_steps(snapshot)?;
     Ok(root

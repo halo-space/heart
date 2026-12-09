@@ -8,8 +8,8 @@ use halo::agent::core::provider::openai::OpenAI;
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Role};
 use halo::agent::model::{
-    content::part::Part,
     multimodal::{self, Multimodal as _},
+    parts::Part,
 };
 use halo::agent::{Error, Messages};
 use serde_json::{Map, json};
@@ -66,11 +66,11 @@ async fn real_openai_compatible_multimodal_returns_text() {
         std::env::var("HEART_MULTIMODAL_IMAGE_MIME").unwrap_or_else(|_| "image/png".into());
 
     let mut system = Message::new(Role::System);
-    system.content.push(text("You describe images briefly."));
+    system.parts.push(text("You describe images briefly."));
     let mut user = Message::new(Role::User);
-    user.content
+    user.parts
         .push(text("Describe this image in one sentence."));
-    user.content.push(image(kind, value, &mime_type));
+    user.parts.push(image(kind, value, &mime_type));
 
     let mut events = model
         .stream(multimodal::Request {
@@ -88,5 +88,5 @@ async fn real_openai_compatible_multimodal_returns_text() {
         }
     }
     let message = complete.expect("multimodal provider must emit Complete");
-    assert!(message.content.iter().any(|part| part.r#type == "text"));
+    assert!(message.parts.iter().any(|part| part.r#type == "text"));
 }

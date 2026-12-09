@@ -52,8 +52,7 @@ fn short_memory_stores_keep_their_own_crud_boundaries() {
     assert_eq!(
         block_on(sessions.update(changed_type, &cancellation))
             .unwrap_err()
-            .code,
-        "INVALID_ARGUMENTS"
+            .code.as_str(), "INVALID_ARGUMENTS"
     );
 
     let chats = super::chat::Memory::new();
@@ -82,7 +81,6 @@ fn short_memory_stores_keep_their_own_crud_boundaries() {
     assert!(chat.created_time > 0);
     block_on(chats.delete(201, &cancellation)).expect("chat delete");
     assert_eq!(
-        block_on(chats.read(201, &cancellation)).unwrap_err().code,
-        "NOT_FOUND"
+        block_on(chats.read(201, &cancellation)).unwrap_err().code.as_str(), "NOT_FOUND"
     );
 }

@@ -8,7 +8,7 @@ use halo::agent::core::provider::deepseek::DeepSeek;
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Role};
 use halo::agent::model::chat::{self, Chat as _};
-use halo::agent::model::content::part::Part;
+use halo::agent::model::parts::Part;
 use halo::agent::{Error, Messages};
 use serde_json::{Map, Value, json};
 
@@ -40,7 +40,7 @@ fn image_tool_message(data_url: String) -> Result<Message, Error> {
     message
         .metadata
         .insert("name".into(), json!("get_screenshot"));
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "image".into(),
         data: Map::from_iter([("source".into(), json!({"kind": "base64", "value": value}))]),
         mime_type: Some(mime_type),
@@ -66,13 +66,13 @@ async fn deepseek_reads_real_image_from_tool_message() {
         .unwrap();
 
     let mut system = Message::new(Role::System);
-    system.content.push(text("你是一个简短的视觉理解助手。"));
+    system.parts.push(text("你是一个简短的视觉理解助手。"));
     let mut user = Message::new(Role::User);
-    user.content.push(text(
+    user.parts.push(text(
         "截图工具已经返回结果，请根据工具图片回答截图中有什么。",
     ));
     let mut assistant = Message::new(Role::Assistant);
-    assistant.content.push(Part {
+    assistant.parts.push(Part {
         r#type: "tool_call".into(),
         data: Map::from_iter([
             ("call_id".into(), json!("call_1")),
@@ -98,7 +98,7 @@ async fn deepseek_reads_real_image_from_tool_message() {
     let mut answer = String::new();
     while let Some(event) = events.next().await {
         if let Event::Complete { message, .. } = event.unwrap() {
-            for part in message.content {
+            for part in message.parts {
                 if part.r#type == "text"
                     && let Some(value) = part.data.get("value").and_then(Value::as_str)
                 {

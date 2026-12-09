@@ -14,8 +14,8 @@ mod state;
 
 pub(crate) use checkpoint::{
     cancel_children, checkpoint_id, checkpoint_identity_matches, checkpoint_snapshot,
-    is_external_wait_snapshot, is_waiting_snapshot, restore_output, restore_state,
-    running_snapshot, save_checkpoint, waiting_snapshot,
+    is_external_wait_snapshot, is_waiting_snapshot, load_output, load_state, running_snapshot,
+    save_checkpoint, waiting_snapshot,
 };
 pub(crate) use message::{
     ErrorDetails, collect_delta, decode_call, tool_error_message, tool_success_message,
@@ -44,13 +44,13 @@ pub(crate) enum Planning {
 }
 
 pub(crate) enum ToolProgress {
-    Interaction(crate::runtime::agent::reply::Change),
+    Interaction(Box<crate::runtime::reply::Change>),
     Observation(Box<crate::runtime::agent::subagent::Observation>),
     Called(
         usize,
         Call,
         Box<Result<(Call, Message), Failure>>,
-        Option<crate::runtime::agent::reply::Slot>,
+        Option<crate::runtime::reply::Slot>,
     ),
     Evaluated(String, Result<ToolEvaluation, Error>),
     SubAgent(
@@ -70,7 +70,7 @@ pub(crate) struct PendingSubAgent {
 // Private per-call dependencies, not a new component Context or Runtime state.
 #[derive(Clone)]
 pub(crate) struct ToolExecution {
-    interaction: Option<crate::runtime::agent::reply::Handle>,
+    interaction: Option<crate::runtime::reply::Handle>,
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
     dispatch: std::sync::Arc<Dispatch>,
     hooks: Middlewares,
@@ -232,7 +232,7 @@ pub(crate) fn subagent_error_message(call: &Call, error: &Error) -> Message {
     });
     Message {
         role: Role::Tool,
-        content: vec![Part {
+        parts: vec![Part {
             r#type: "text".into(),
             data: part_data(json!({"value": error_value.to_string()})),
             mime_type: None,

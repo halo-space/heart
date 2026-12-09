@@ -6,7 +6,7 @@ use crate::{
     Cancellation, Error, Message,
     mcp::Definition,
     message::Role,
-    model::content::part::{Part, object as part_data},
+    model::parts::{Part, object as part_data},
     pkg,
     tool::{Call, ToolDefinition},
 };
@@ -113,7 +113,7 @@ impl crate::components::mcp::Server for Server {
         }
         for part in result.content {
             if let pkg::mcp::Content::Text(text) = part {
-                message.content.push(Part {
+                message.parts.push(Part {
                     r#type: "text".into(),
                     data: part_data(json!({"value": text})),
                     mime_type: None,

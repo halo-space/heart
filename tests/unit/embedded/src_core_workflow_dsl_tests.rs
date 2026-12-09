@@ -48,7 +48,7 @@ fn rejects_unknown_top_level_field() {
     let mut value = valid_document();
     value["unexpected"] = json!(true);
     let error = parse(&value).unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
 }
 
 #[test]
@@ -76,8 +76,7 @@ fn rejects_duplicate_edges_and_self_edges() {
         {"from": "search", "to": "END"}
     ]);
     assert_eq!(
-        parse(&value).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        parse(&value).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
 
     let mut value = valid_document();
@@ -87,8 +86,7 @@ fn rejects_duplicate_edges_and_self_edges() {
         {"from": "search", "to": "END"}
     ]);
     assert_eq!(
-        parse(&value).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        parse(&value).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
 }
 
@@ -110,8 +108,7 @@ fn rejects_join_mixed_with_ordinary_incoming_edge() {
     ]);
     value["join_edges"] = json!([{"from": ["search", "other"], "to": "other"}]);
     assert_eq!(
-        parse(&value).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        parse(&value).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
 }
 

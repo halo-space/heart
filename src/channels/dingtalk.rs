@@ -136,7 +136,7 @@ impl Reply {
                         continue;
                     }
                     let text = message
-                        .content
+                        .parts
                         .iter()
                         .filter(|part| part.r#type == "text")
                         .filter_map(|part| part.data.get("value").and_then(Value::as_str))

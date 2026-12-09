@@ -40,3 +40,5 @@ pub mod part {
         }
     }
 }
+
+pub use part::{Part, object};

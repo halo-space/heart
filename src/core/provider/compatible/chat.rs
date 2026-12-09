@@ -16,7 +16,7 @@ use crate::model::token::Usage;
 use crate::model::{
     self,
     chat::{Request, ResponseFormat, ToolChoice},
-    content::part::{Part, object as part_data},
+    parts::{Part, object as part_data},
 };
 
 type Error = model::Error;
@@ -290,12 +290,12 @@ fn encode_messages(kind: Kind, mut messages: &[Message]) -> Result<Vec<Value>, E
             let (prefix, conversation) = messages.split_at(count);
             let mut system = prefix[0].clone();
             for message in &prefix[1..] {
-                system.content.push(Part {
+                system.parts.push(Part {
                     r#type: "text".into(),
                     data: part_data(json!({"value": "\n\n"})),
                     mime_type: None,
                 });
-                system.content.extend_from_slice(&message.content);
+                system.parts.extend_from_slice(&message.parts);
             }
             encoded.push(encode_message(kind, &system)?);
             messages = conversation;
@@ -320,17 +320,17 @@ pub(super) fn encode_message(kind: Kind, message: &Message) -> Result<Value, Err
             .filter(|id| !id.is_empty())
             .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "tool message requires call_id"))?;
         let content =
-            if message.content.is_empty() {
+            if message.parts.is_empty() {
                 let mut values = message.values.clone();
                 values.remove("call_id");
                 values.remove("name");
                 Value::String(serde_json::to_string(&values).map_err(|_| {
                     Error::new("INVALID_ARGUMENTS", "tool result cannot be encoded")
                 })?)
-            } else if message.content.iter().all(|part| part.r#type == "text") {
+            } else if message.parts.iter().all(|part| part.r#type == "text") {
                 Value::String(
                     message
-                        .content
+                        .parts
                         .iter()
                         .map(part_value)
                         .collect::<Result<Vec<_>, _>>()?
@@ -339,7 +339,7 @@ pub(super) fn encode_message(kind: Kind, message: &Message) -> Result<Value, Err
             } else if kind == Kind::DeepSeek {
                 Value::Array(
                     message
-                        .content
+                        .parts
                         .iter()
                         .map(encode_deepseek_tool_part)
                         .collect::<Result<Vec<_>, _>>()?,
@@ -370,7 +370,7 @@ pub(super) fn encode_message(kind: Kind, message: &Message) -> Result<Value, Err
     let mut think = String::new();
     let mut refusal = String::new();
     let mut has_media = false;
-    for part in &message.content {
+    for part in &message.parts {
         match part.r#type.as_str() {
             "text" => content.push(json!({"type": "text", "text": part_value(part)?})),
             // OpenAI-compatible deployments may return DeepSeek-style
@@ -527,7 +527,7 @@ pub(super) fn encode_message(kind: Kind, message: &Message) -> Result<Value, Err
         // DeepSeek keeps text-only requests in its compact string form. Once a
         // media part is present, preserve the OpenAI-compatible content array.
         output["content"] = message
-            .content
+            .parts
             .iter()
             .filter(|part| part.r#type == "text")
             .map(part_value)
@@ -568,14 +568,14 @@ impl Accumulator {
     fn push_text(&mut self, kind: &str, text: &str) {
         if let Some(last) = self
             .message
-            .content
+            .parts
             .last_mut()
             .filter(|part| part.r#type == kind)
         {
             let previous = last.data.get("value").and_then(Value::as_str).unwrap_or("");
             last.data["value"] = format!("{previous}{text}").into();
         } else {
-            self.message.content.push(Part {
+            self.message.parts.push(Part {
                 r#type: kind.into(),
                 data: part_data(json!({"value": text})),
                 mime_type: None,
@@ -655,7 +655,7 @@ impl Accumulator {
                     .ok_or_else(|| Error::new("INVALID_RESPONSE", "chat text delta is invalid"))?;
                 if !text.is_empty() {
                     self.push_text(kind, text);
-                    observation.content.push(Part {
+                    observation.parts.push(Part {
                         r#type: kind.into(),
                         data: part_data(json!({"value": text})),
                         mime_type: None,
@@ -729,16 +729,16 @@ impl Accumulator {
                     mime_type: None,
                 };
                 let position = *entry.position.get_or_insert_with(|| {
-                    self.message.content.push(part.clone());
-                    self.message.content.len() - 1
+                    self.message.parts.push(part.clone());
+                    self.message.parts.len() - 1
                 });
-                self.message.content[position] = part;
+                self.message.parts[position] = part;
                 if !entry.id.is_empty() && !entry.name.is_empty() {
-                    observation.content.push(Part { r#type: "tool_call".into(), data: part_data(json!({"call_id": entry.id, "name": entry.name, "arguments": arguments})), mime_type: None });
+                    observation.parts.push(Part { r#type: "tool_call".into(), data: part_data(json!({"call_id": entry.id, "name": entry.name, "arguments": arguments})), mime_type: None });
                 }
             }
         }
-        Ok((!observation.content.is_empty()).then_some(observation))
+        Ok((!observation.parts.is_empty()).then_some(observation))
     }
 
     fn complete(mut self, format: Option<ResponseFormat>) -> Result<Event, Error> {
@@ -762,13 +762,13 @@ impl Accumulator {
             let arguments = serde_json::from_str::<Map<String, Value>>(&entry.arguments)
                 .map(Value::Object)
                 .unwrap_or_else(|_| entry.arguments.clone().into());
-            self.message.content[entry.position.expect("tool call has a position")].data["arguments"] =
+            self.message.parts[entry.position.expect("tool call has a position")].data["arguments"] =
                 arguments;
         }
         if let Some(format) = format {
             let text = self
                 .message
-                .content
+                .parts
                 .iter()
                 .filter(|part| part.r#type == "text")
                 .filter_map(|part| part.data.get("value").and_then(Value::as_str))

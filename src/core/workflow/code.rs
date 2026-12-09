@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{Cancellation, Error};
+use crate::{Cancellation, Error, Message};
 use crate::{components::node::schema, sandbox::Sandbox};
 use crate::{
     node::{Node, Signal},
@@ -26,10 +26,6 @@ use super::dsl;
 pub struct Object(pub BTreeMap<String, Value>);
 
 impl Object {
-    fn into_value(self) -> Value {
-        Value::Object(self.0.into_iter().collect())
-    }
-
     fn from_value(value: Value, message: &str) -> Result<Self, Error> {
         let Value::Object(object) = value else {
             return Err(Error::new("INVALID_RESPONSE", message));
@@ -90,16 +86,16 @@ where
     }
 }
 
-impl<S> Node<Object, Object, Error> for Code<S>
+impl<S> Node<Error> for Code<S>
 where
     S: Sandbox + 'static,
 {
     async fn call(
         &self,
-        input: Object,
+        input: Message,
         cancellation: Cancellation,
-    ) -> Result<Signal<Object>, Error> {
-        let input_value = input.into_value();
+    ) -> Result<Signal<Message>, Error> {
+        let input_value = Value::Object(input.values.clone());
         schema::validate(
             &self.input,
             &input_value,
@@ -137,10 +133,10 @@ where
             "INVALID_RESPONSE",
             "code node output does not match its schema",
         )?;
-        Ok(Signal::Complete(Object::from_value(
-            output_value,
-            "code function must return a JSON object",
-        )?))
+        let values = Object::from_value(output_value, "code function must return a JSON object")?;
+        let mut output = input;
+        output.values = values.0.into_iter().collect();
+        Ok(Signal::Complete(output))
     }
 }
 

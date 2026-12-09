@@ -9,7 +9,7 @@ use crate::Error;
 /// Agent lifecycle extension contract.
 ///
 /// This contract is mounted on Chat, ReAct and embedded Agent executions. A
-/// Workflow Node keeps its own `call`/`call_with_view` contract, and a Tool
+/// Workflow Node keeps its own `call` contract, and a Tool
 /// keeps its own `before`/`call`/`after`/`eval` lifecycle. Runtime remains
 /// responsible for execution identity, attempts and state submission.
 pub trait Middleware: Send + Sync {
@@ -129,8 +129,11 @@ pub mod retry {
         pub fn should_retry(&self, attempt_idx: u32, error: &Error) -> bool {
             attempt_idx < self.max_retries
                 && matches!(
-                    error.code.as_str(),
-                    "TRANSPORT" | "TIMEOUT" | "RATE_LIMITED" | "UNAVAILABLE"
+                    error.code,
+                    crate::ErrorCode::Transport
+                        | crate::ErrorCode::Timeout
+                        | crate::ErrorCode::RateLimited
+                        | crate::ErrorCode::Unavailable
                 )
         }
 

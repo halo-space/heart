@@ -1,8 +1,8 @@
 pub mod asr;
 pub mod chat;
-pub mod content;
 pub mod embed;
 pub mod multimodal;
+pub mod parts;
 pub mod token;
 pub mod tts;
 

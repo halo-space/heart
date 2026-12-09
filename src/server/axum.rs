@@ -114,12 +114,12 @@ pub struct ErrorObject {
 
 impl ErrorObject {
     pub fn from_error(error: &Error) -> Self {
-        let code = match error.code.as_str() {
-            "INVALID_ARGUMENTS" => -32602,
-            "NOT_FOUND" => -32004,
-            "CONFLICT" => -32009,
-            "CANCELLED" => -32800,
-            "METHOD_NOT_FOUND" => -32601,
+        let code = match error.code {
+            crate::ErrorCode::InvalidArguments => -32602,
+            crate::ErrorCode::NotFound => -32004,
+            crate::ErrorCode::Conflict => -32009,
+            crate::ErrorCode::Cancelled => -32800,
+            crate::ErrorCode::MethodNotFound => -32601,
             _ => -32000,
         };
         Self {

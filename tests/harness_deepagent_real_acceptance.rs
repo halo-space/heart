@@ -129,7 +129,7 @@ fn input(chat_id: i64, session_id: i64) -> Input {
 
 fn text(message: &halo::agent::Message) -> String {
     message
-        .content
+        .parts
         .iter()
         .filter(|part| part.r#type == "text")
         .filter_map(|part| part.data.get("value").and_then(Value::as_str))
@@ -138,16 +138,14 @@ fn text(message: &halo::agent::Message) -> String {
 
 fn system(value: &str) -> Message {
     let mut message = Message::new(halo::agent::message::Role::System);
-    message
-        .content
-        .push(halo::agent::model::content::part::Part {
-            r#type: "text".into(),
-            data: json!({"value": value})
-                .as_object()
-                .expect("system text object")
-                .clone(),
-            mime_type: None,
-        });
+    message.parts.push(halo::agent::model::parts::Part {
+        r#type: "text".into(),
+        data: json!({"value": value})
+            .as_object()
+            .expect("system text object")
+            .clone(),
+        mime_type: None,
+    });
     message
 }
 

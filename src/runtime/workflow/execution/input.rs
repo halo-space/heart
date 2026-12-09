@@ -1,12 +1,24 @@
 //! Workflow input binding and route projection.
 //!
-//! These helpers read the current graph State and construct the local input
-//! or diagnostic view for one node. They do not execute nodes or persist a
-//! second state representation.
+//! These helpers read the current graph State and construct the complete
+//! Message passed to one node. They do not execute nodes or persist a second
+//! state representation.
 
 use super::*;
 
 impl Engine {
+    pub(super) fn graph_input_for(
+        &self,
+        node_id: &str,
+        from: &[ExecutionRef],
+    ) -> Result<Value, Error> {
+        let value = self.input_for(node_id, from)?;
+        let message: crate::Message = serde_json::from_value(value)
+            .map_err(|error| Error::new("INVALID_ARGUMENTS", error.to_string()))?;
+        serde_json::to_value(Messages::new([message]))
+            .map_err(|error| Error::new("SERIALIZATION", error.to_string()))
+    }
+
     pub(super) fn reached_end(&self) -> bool {
         self.state.nodes.values().any(|state| {
             state.executions.values().any(|execution| {
@@ -119,44 +131,24 @@ impl Engine {
 
     pub(super) fn input_for(&self, node_id: &str, from: &[ExecutionRef]) -> Result<Value, Error> {
         if self.is_failure_activation(node_id, from) {
-            if self.definition().nodes[node_id].agent {
-                return serde_json::to_value(Input::default())
-                    .map_err(|error| Error::new("SERIALIZATION", error.to_string()));
-            }
-            if self.workflow.input_is_messages(node_id) {
-                return serde_json::to_value(Messages::default())
-                    .map_err(|error| Error::new("SERIALIZATION", error.to_string()));
-            }
-            return Ok(Value::Object(serde_json::Map::new()));
+            return serde_json::to_value(crate::Message::function(serde_json::json!({})))
+                .map_err(|error| Error::new("SERIALIZATION", error.to_string()));
         }
         if self.definition().nodes[node_id].agent {
             return serde_json::to_value(self.agent_input_for(node_id, from)?)
                 .map_err(|error| Error::new("SERIALIZATION", error.to_string()));
         }
-        if !self.definition().nodes[node_id].attrs.input.is_empty() {
-            return self.bound_values(node_id, from).map(Value::Object);
-        }
-        if from.is_empty() {
-            if self.workflow.input_is_messages(node_id) {
-                return serde_json::to_value(self.state.initial.as_ref().ok_or_else(|| {
-                    Error::new("INVALID_STATE", "workflow initial Messages are missing")
-                })?)
-                .map_err(|error| Error::new("SERIALIZATION", error.to_string()));
-            }
-            let values = self
-                .state
+        let message = if !self.definition().nodes[node_id].attrs.input.is_empty() {
+            crate::Message::function(Value::Object(self.bound_values(node_id, from)?))
+        } else if from.is_empty() {
+            self.state
                 .initial
                 .as_ref()
+                .and_then(|messages| messages.as_slice().last().cloned())
                 .ok_or_else(|| {
                     Error::new("INVALID_STATE", "workflow initial Messages are missing")
                 })?
-                .as_slice()
-                .last()
-                .map(|message| message.values.clone())
-                .unwrap_or_default();
-            return Ok(Value::Object(values));
-        }
-        if self.workflow.input_is_messages(node_id) {
+        } else {
             let mut messages = Messages::default();
             for source in from {
                 let execution = self.state.nodes[&source.node_id]
@@ -165,247 +157,12 @@ impl Engine {
                     .ok_or_else(|| Error::new("NOT_FOUND", "source execution missing"))?;
                 messages.0.extend(execution.messages.0.clone());
             }
-            return serde_json::to_value(messages)
-                .map_err(|error| Error::new("SERIALIZATION", error.to_string()));
-        }
-        if self.definition().nodes[node_id].attrs.input.is_empty() {
-            return self.source_values(from).map(Value::Object);
-        }
-        self.bound_values(node_id, from).map(Value::Object)
-    }
-
-    /// Pass structured values along the currently active graph relations.
-    ///
-    /// A looped node can be activated first from START and later from its
-    /// declared back edge. The execution sources already identify which case
-    /// is active, so an unconfigured object node does not need a second input
-    /// mapping for the loop round. Explicit `attrs.input` remains available
-    /// for field selection or renaming.
-    fn source_values(
-        &self,
-        from: &[ExecutionRef],
-    ) -> Result<serde_json::Map<String, Value>, Error> {
-        let mut values = serde_json::Map::new();
-        for source in from {
-            let execution = self
-                .state
-                .nodes
-                .get(&source.node_id)
-                .and_then(|state| state.executions.get(&source.exec_id))
-                .ok_or_else(|| Error::new("NOT_FOUND", "source execution missing"))?;
-            if execution.status != node::status::execution::Status::Succeeded {
-                return Err(Error::new(
-                    "INVALID_STATE",
-                    "input source execution has not succeeded",
-                ));
-            }
-            let mut source_values = serde_json::Map::new();
-            for message in execution.messages.as_slice() {
-                for (field, value) in &message.values {
-                    source_values.insert(field.clone(), value.clone());
-                }
-            }
-            for (field, value) in source_values {
-                if values.contains_key(&field) {
-                    return Err(Error::new(
-                        "INVALID_ARGUMENTS",
-                        format!("duplicate input field from active sources: {field}"),
-                    ));
-                }
-                values.insert(field, value);
-            }
-        }
-        Ok(values)
-    }
-
-    /// Snapshot only the current node's local execution facts for an
-    /// invocation. This deliberately does not expose the owning `State` or
-    /// graph mutators; the Node/Agent receives a clone through `View`.
-    pub(super) fn view_for(
-        &self,
-        node_id: &str,
-        exec_id: i64,
-        input: Value,
-        attempt_idx: Option<u32>,
-    ) -> Result<View, Error> {
-        let execution = self
-            .state
-            .nodes
-            .get(node_id)
-            .and_then(|state| state.executions.get(&exec_id));
-        let mut view = View {
-            node_id: node_id.to_owned(),
-            exec_id: Some(exec_id),
-            attempt_idx,
-            status: execution
-                .map(|execution| match execution.status {
-                    node::status::execution::Status::Pending => {
-                        crate::components::node::Status::Pending
-                    }
-                    node::status::execution::Status::Running => {
-                        crate::components::node::Status::Running
-                    }
-                    node::status::execution::Status::Waiting => {
-                        crate::components::node::Status::Waiting
-                    }
-                    node::status::execution::Status::Succeeded => {
-                        crate::components::node::Status::Succeeded
-                    }
-                    node::status::execution::Status::Failed => {
-                        crate::components::node::Status::Failed
-                    }
-                    node::status::execution::Status::Cancelled => {
-                        crate::components::node::Status::Cancelled
-                    }
-                })
-                .unwrap_or(crate::components::node::Status::Pending),
-            input,
-            ..View::default()
+            messages.as_slice().last().cloned().ok_or_else(|| {
+                Error::new("INVALID_STATE", "workflow source Messages are missing")
+            })?
         };
-        if let Some(execution) = execution {
-            view.result = (!execution.messages.is_empty())
-                .then(|| serde_json::to_value(&execution.messages))
-                .transpose()
-                .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?;
-            view.attempts = execution
-                .attempts
-                .iter()
-                .map(|attempt| {
-                    serde_json::to_value(attempt)
-                        .map_err(|error| Error::new("SERIALIZATION", error.to_string()))
-                })
-                .collect::<Result<_, _>>()?;
-            view.error = execution
-                .error
-                .as_ref()
-                .map(serde_json::to_value)
-                .transpose()
-                .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?;
-            view.waiting = execution
-                .waits
-                .values()
-                .map(|wait| {
-                    serde_json::to_value(wait)
-                        .map_err(|error| Error::new("SERIALIZATION", error.to_string()))
-                })
-                .collect::<Result<_, _>>()?;
-            view.usage = execution
-                .usage
-                .as_ref()
-                .map(serde_json::to_value)
-                .transpose()
-                .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?;
-            if let Some(attempt) = execution.attempts.last() {
-                if let Some(scene) = &attempt.agent {
-                    view.children.extend(
-                        scene
-                            .get("nodes")
-                            .and_then(Value::as_object)
-                            .into_iter()
-                            .flat_map(|nodes| {
-                                nodes.iter().map(|(child_id, state)| {
-                                    serde_json::json!({
-                                        "node_id": child_id,
-                                        "status": state.get("status"),
-                                        "messages": state.get("messages"),
-                                        "waits": state.get("waits"),
-                                        "usage": state.get("usage"),
-                                        "error": state.get("error"),
-                                    })
-                                })
-                            }),
-                    );
-                }
-                if let Some(graph) = &attempt.graph {
-                    let nodes = graph
-                        .nodes
-                        .iter()
-                        .map(|(child_id, state)| {
-                            serde_json::json!({
-                                "node_id": child_id,
-                                "status": state.status,
-                                "executions": state.executions.len(),
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                    view.children.push(serde_json::json!({
-                        "type": "workflow",
-                        "status": graph.status,
-                        "step": graph.step,
-                        "nodes": nodes,
-                    }));
-                }
-            }
-            for source in &execution.from {
-                if let Some(source_execution) = self
-                    .state
-                    .nodes
-                    .get(&source.node_id)
-                    .and_then(|state| state.executions.get(&source.exec_id))
-                {
-                    let key = format!("{}#{}", source.node_id, source.exec_id);
-                    view.sources.insert(
-                        key,
-                        serde_json::json!({
-                            "node_id": source.node_id,
-                            "exec_id": source.exec_id,
-                            "status": source_execution.status,
-                            "messages": source_execution.messages,
-                        }),
-                    );
-                }
-            }
-            let mut bindings = serde_json::Map::new();
-            for (target, binding) in &self.definition().nodes[node_id].attrs.input {
-                let source = execution
-                    .from
-                    .iter()
-                    .find(|source| source.node_id == binding.from.node_id);
-                let value = source
-                    .and_then(|source| {
-                        self.state
-                            .nodes
-                            .get(&source.node_id)
-                            .and_then(|state| state.executions.get(&source.exec_id))
-                    })
-                    .and_then(|source| {
-                        source
-                            .messages
-                            .as_slice()
-                            .iter()
-                            .rev()
-                            .find_map(|message| message.values.get(&binding.from.field))
-                    })
-                    .or_else(|| {
-                        (binding.from.node_id == graph::START)
-                            .then(|| {
-                                self.state
-                                    .initial
-                                    .as_ref()?
-                                    .as_slice()
-                                    .iter()
-                                    .rev()
-                                    .find_map(|message| message.values.get(&binding.from.field))
-                            })
-                            .flatten()
-                    })
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                bindings.insert(
-                    target.clone(),
-                    serde_json::json!({
-                        "node_id": binding.from.node_id,
-                        "field": binding.from.field,
-                        "value": value,
-                    }),
-                );
-            }
-            if !bindings.is_empty() {
-                view.sources
-                    .insert("attrs.input".into(), Value::Object(bindings));
-            }
-        }
-        Ok(view)
+        serde_json::to_value(message)
+            .map_err(|error| Error::new("SERIALIZATION", error.to_string()))
     }
 
     pub(super) fn agent_input_for(
@@ -433,7 +190,9 @@ impl Engine {
             }
             messages
         };
-        Ok(messages_to_agent_input(&messages))
+        Ok(current_message(&messages)?
+            .map(crate::components::payload::from_message)
+            .unwrap_or_default())
     }
 
     // Only field adaptation is shared with Agent execution. Graph activation,
@@ -455,7 +214,7 @@ impl Engine {
                         binding.from.field.as_str(),
                     )
                 });
-        crate::components::node::input::fields(bindings, |source_id| {
+        crate::components::node::binding::fields(bindings, |source_id| {
             if source_id == graph::START {
                 return self.state.initial.as_ref().ok_or_else(|| {
                     Error::new("INVALID_STATE", "workflow initial Messages are missing")
@@ -504,7 +263,10 @@ impl Engine {
                                 execution.status == node::status::execution::Status::Failed
                                     && (relation.codes.is_empty()
                                         || execution.error.as_ref().is_some_and(|error| {
-                                            relation.codes.iter().any(|code| code == &error.code)
+                                            relation
+                                                .codes
+                                                .iter()
+                                                .any(|code| code == error.code.as_str())
                                         }))
                             })
                     })
@@ -513,11 +275,15 @@ impl Engine {
     }
 
     pub(super) fn output_messages(&self, node_id: &str, value: Value) -> Result<Messages, Error> {
-        if self.workflow.output_is_messages(node_id) {
-            serde_json::from_value(value)
-                .map_err(|error| Error::new("INVALID_OUTPUT", error.to_string()))
-        } else {
-            Ok(Messages::new([crate::Message::function(value)]))
+        if self.definition().nodes[node_id].agent
+            || self.definition().nodes[node_id].workflow.is_some()
+            || value.is_array()
+        {
+            return serde_json::from_value(value)
+                .map_err(|error| Error::new("INVALID_OUTPUT", error.to_string()));
         }
+        let message: crate::Message = serde_json::from_value(value)
+            .map_err(|error| Error::new("INVALID_OUTPUT", error.to_string()))?;
+        Ok(Messages::new([message]))
     }
 }

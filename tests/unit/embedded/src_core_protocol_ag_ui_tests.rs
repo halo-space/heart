@@ -4,18 +4,18 @@ use serde_json::json;
 use super::adapt;
 use crate::components::event::Event as HeartEvent;
 use crate::components::message::{Message, Role};
-use crate::components::model::content::part::Part;
+use crate::components::model::parts::Part;
 use crate::components::protocol::ag_ui::{Context, Event};
 
 #[tokio::test]
 async fn adapts_text_reasoning_and_run_lifecycle() {
     let mut delta = Message::new(Role::Assistant);
-    delta.content.push(Part {
+    delta.parts.push(Part {
         r#type: "think".into(),
         data: json!({"value": "先判断"}).as_object().unwrap().clone(),
         mime_type: None,
     });
-    delta.content.push(Part {
+    delta.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "北京晴天"}).as_object().unwrap().clone(),
         mime_type: None,
@@ -37,7 +37,7 @@ async fn adapts_text_reasoning_and_run_lifecycle() {
 #[tokio::test]
 async fn maps_tool_call_and_result_without_internal_wrapper() {
     let mut call = Message::new(Role::Assistant);
-    call.content.push(Part {
+    call.parts.push(Part {
         r#type: "tool_call".into(),
         data: json!({
             "call_id": "call-1",
@@ -82,7 +82,7 @@ async fn maps_tool_call_and_result_without_internal_wrapper() {
 async fn reuses_message_id_and_does_not_repeat_complete_text() {
     fn text(value: &str) -> Message {
         let mut message = Message::new(Role::Assistant);
-        message.content.push(Part {
+        message.parts.push(Part {
             r#type: "text".into(),
             data: json!({"value": value}).as_object().unwrap().clone(),
             mime_type: None,
@@ -161,8 +161,7 @@ async fn maps_source_error_to_run_error_without_finished() {
 #[tokio::test]
 async fn maps_waiting_to_interrupt_outcome() {
     let mut question = Message::new(Role::Assistant);
-    question.metadata.insert("reply_id".into(), json!(42));
-    question.content.push(Part {
+    question.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value": "请确认"}).as_object().unwrap().clone(),
         mime_type: None,
@@ -181,7 +180,8 @@ async fn maps_waiting_to_interrupt_outcome() {
     assert!(output.iter().any(|event| matches!(
         event,
         Ok(Event::RunFinished { outcome: Some(outcome), .. })
-            if outcome["type"] == "interrupt" && outcome["interrupt_id"] == "42"
+            if outcome["type"] == "interrupt"
+                && outcome["interrupt_id"] == "chat-1:interrupt:1"
     )));
     assert!(
         !output

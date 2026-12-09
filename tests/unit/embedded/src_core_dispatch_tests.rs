@@ -23,7 +23,7 @@ impl Tool for Weather {
         self.called.store(true, Ordering::SeqCst);
         Ok(Message {
             role: Role::Tool,
-            content: Vec::new(),
+            parts: Vec::new(),
             values: Map::from_iter([(String::from("temperature"), json!(22))]),
             metadata: Map::new(),
             usage: None,
@@ -79,7 +79,7 @@ fn dispatch_rejects_unknown_tools_without_invoking_registered_tools() {
         &Cancellation::new(),
     ))
     .unwrap_err();
-    assert_eq!(error.code, "NOT_FOUND");
+    assert_eq!(error.code.as_str(), "NOT_FOUND");
     assert!(!called.load(Ordering::SeqCst));
 }
 
@@ -182,8 +182,7 @@ fn caller_can_retry_only_eval_using_the_retained_call_and_result() {
     assert_eq!(
         block_on(dispatch.evaluate(&call, &message, &cancellation))
             .unwrap_err()
-            .code,
-        "TIMEOUT"
+            .code.as_str(), "TIMEOUT"
     );
     let result = block_on(dispatch.evaluate(&call, &message, &cancellation)).unwrap();
     assert!(!result.passed);

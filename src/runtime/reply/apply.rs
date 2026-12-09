@@ -26,7 +26,7 @@ pub(crate) enum Change {
     Feedback {
         call: Call,
         id: i64,
-        input: Input,
+        input: Message,
         ack: oneshot::Sender<Result<bool, Error>>,
     },
     Present {
@@ -38,21 +38,23 @@ pub(crate) enum Change {
     Answered {
         call: Call,
         id: i64,
-        input: Input,
+        input: Message,
         ack: oneshot::Sender<Result<(), Error>>,
     },
 }
 
 impl Hub {
     pub(crate) fn ensure_idle(&self, metadata: &Map<String, Value>) -> Result<(), Error> {
-        let live = metadata
-            .get("chat_id")
+        let key = metadata
+            .get("session_id")
             .and_then(Value::as_i64)
-            .and_then(|id| {
+            .zip(metadata.get("chat_id").and_then(Value::as_i64));
+        let live = key
+            .and_then(|key| {
                 self.0
                     .lock()
                     .expect("live reply lock poisoned")
-                    .get(&id)
+                    .get(&key)
                     .and_then(Weak::upgrade)
             })
             .is_some_and(|run| !run.closed.load(Ordering::Acquire));
@@ -71,8 +73,11 @@ impl Hub {
             run.upgrade()
                 .is_some_and(|run| !run.closed.load(Ordering::Acquire))
         });
-        let id = metadata.get("chat_id").and_then(Value::as_i64);
-        if id.is_some_and(|id| runs.contains_key(&id)) {
+        let key = metadata
+            .get("session_id")
+            .and_then(Value::as_i64)
+            .zip(metadata.get("chat_id").and_then(Value::as_i64));
+        if key.is_some_and(|key| runs.contains_key(&key)) {
             return Err(Error::new(
                 "CONFLICT",
                 "this Agent already has a live run for chat_id",
@@ -88,41 +93,42 @@ impl Hub {
             children: Default::default(),
             suspended: AtomicBool::new(false),
             changes: Default::default(),
-            consumer: AtomicWaker::new(),
+            waker: AtomicWaker::new(),
             closed: AtomicBool::new(false),
-            restored: Default::default(),
-            restored_tasks: Default::default(),
-            restoring: AtomicBool::new(false),
+            calls: Default::default(),
+            tasks: Default::default(),
+            loading: AtomicBool::new(false),
             feedback: Default::default(),
         }));
-        if let Some(id) = id {
-            runs.insert(id, Arc::downgrade(&run.0));
+        if let Some(key) = key {
+            runs.insert(key, Arc::downgrade(&run.0));
         }
         Ok(run)
     }
 
-    pub(crate) fn submit(&self, input: Input, cancellation: &Cancellation) -> Result<(), Error> {
+    pub(crate) fn submit(
+        &self,
+        message: Message,
+        cancellation: &Cancellation,
+    ) -> Result<(), Error> {
         if cancellation.is_cancelled() {
             return Err(Error::new("CANCELLED", "reply submission cancelled"));
         }
-        let chat = input
+        let chat = message
             .metadata
             .get("chat_id")
             .and_then(Value::as_i64)
             .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "reply requires chat_id"))?;
-        let requested_id = match input.metadata.get("reply_id") {
-            None => None,
-            Some(value) => Some(
-                value
-                    .as_i64()
-                    .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "reply_id must be an i64"))?,
-            ),
-        };
+        let session = message
+            .metadata
+            .get("session_id")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "reply requires session_id"))?;
         let run = self
             .0
             .lock()
             .expect("live reply lock poisoned")
-            .get(&chat)
+            .get(&(session, chat))
             .and_then(Weak::upgrade)
             .filter(|run| !run.closed.load(Ordering::Acquire))
             .ok_or_else(|| Error::new("NOT_FOUND", "no live Agent run for this reply"))?;
@@ -130,7 +136,7 @@ impl Hub {
             if run
                 .metadata
                 .get(key)
-                .is_some_and(|saved| input.metadata.get(key) != Some(saved))
+                .is_some_and(|saved| message.metadata.get(key) != Some(saved))
             {
                 return Err(Error::new(
                     "CONFLICT",
@@ -144,23 +150,20 @@ impl Hub {
         }
         // Without a locator, consume the first unresolved question. The
         // runtime-maintained order is the business FIFO for all channels.
-        let id = match requested_id {
-            Some(id) => id,
-            None => *run
-                .order
-                .lock()
-                .expect("question order lock poisoned")
-                .front()
-                .ok_or_else(|| Error::new("NOT_FOUND", "reply is not in the waiting order"))?,
-        };
+        let id = *run
+            .order
+            .lock()
+            .expect("question order lock poisoned")
+            .front()
+            .ok_or_else(|| Error::new("NOT_FOUND", "reply is not in the waiting order"))?;
         let question = questions.get(&id).filter(|q| q.active).ok_or_else(|| {
             Error::new("NOT_FOUND", "reply does not identify a presented question")
         })?;
-        // This handoff entry is installed by the actual approval consumer;
+        // This handoff entry is installed by the actual approval handle;
         // it does not classify arbitrary user inputs as permission decisions.
-        let payload = feedback_signature(&input);
+        let payload = feedback_signature(&message);
         if question.feedback.is_some() {
-            return feedback::submit(&run, questions, id, input, payload);
+            return feedback::submit(&run, questions, id, message, payload);
         }
         if let Some(previous) = &question.submitted {
             return if previous == &payload {
@@ -183,17 +186,17 @@ impl Hub {
             ));
         }
         drop(order);
-        approved(&input)?;
+        approved(&message)?;
         let question = questions.get_mut(&id).expect("validated active question");
         let sender = question
             .sender
             .take()
             .ok_or_else(|| Error::new("NOT_FOUND", "question is no longer receiving feedback"))?;
         question.submitted = Some(payload);
-        // Reserve the single submission atomically, but wake the consumer
+        // Reserve the single submission atomically, but wake the waiting handle
         // outside the lock: it may immediately request another confirmation.
         drop(questions);
-        if sender.send(input).is_err() {
+        if sender.send(message).is_err() {
             if let Some(question) = run
                 .questions
                 .lock()
@@ -203,7 +206,7 @@ impl Hub {
                 question.active = false;
                 question.submitted = None;
             }
-            return Err(Error::new("NOT_FOUND", "question consumer has ended"));
+            return Err(Error::new("NOT_FOUND", "waiting handler has ended"));
         }
         Ok(())
     }
@@ -358,7 +361,7 @@ pub(crate) fn apply(
                         "waiting questions must be consumed in order",
                     ));
                 }
-                if !record.reply(crate::components::agent_input::user_message(input))? {
+                if !record.reply(input)? {
                     return Err(Error::new(
                         "INVALID_STATE",
                         "approval feedback is incomplete",

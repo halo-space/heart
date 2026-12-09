@@ -125,7 +125,7 @@ fn is_waiting_question(event: &Event) -> bool {
             finish_reason: None,
             ..
         } if message.role == Role::Assistant
-            && message.content.iter().any(|part| {
+            && message.parts.iter().any(|part| {
                 part.r#type == "text"
                     && part
                         .data
@@ -186,13 +186,11 @@ impl Tool for AskForApproval {
             .as_str()
             .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "question is required"))?;
         let mut prompt = Message::new(Role::Assistant);
-        prompt
-            .content
-            .push(halo::agent::model::content::part::Part {
-                r#type: "text".into(),
-                data: json!({"value":question}).as_object().unwrap().clone(),
-                mime_type: None,
-            });
+        prompt.parts.push(halo::agent::model::parts::Part {
+            r#type: "text".into(),
+            data: json!({"value":question}).as_object().unwrap().clone(),
+            mime_type: None,
+        });
         let feedback = halo::agent::wait::ask(prompt, 1, cancellation).await?;
         Ok(Message::function(json!({"user_feedback": feedback.0})))
     }
@@ -223,13 +221,11 @@ impl Tool for CountedApproval {
             .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "question is required"))?;
         self.0.fetch_add(1, Ordering::SeqCst);
         let mut prompt = Message::new(Role::Assistant);
-        prompt
-            .content
-            .push(halo::agent::model::content::part::Part {
-                r#type: "text".into(),
-                data: json!({"value": question}).as_object().unwrap().clone(),
-                mime_type: None,
-            });
+        prompt.parts.push(halo::agent::model::parts::Part {
+            r#type: "text".into(),
+            data: json!({"value": question}).as_object().unwrap().clone(),
+            mime_type: None,
+        });
         let feedback = halo::agent::wait::ask(prompt, 1, cancellation).await?;
         Ok(Message::function(json!({"user_feedback": feedback.0})))
     }
@@ -340,7 +336,7 @@ async fn real_team_cancellation_propagates_to_active_member() {
     .await
     .expect("Team must close after cancellation");
     assert!(
-        tail.iter().any(|event| matches!(event, Err(error) if error.code == "CANCELLED"))
+        tail.iter().any(|event| matches!(event, Err(error) if error.code.as_str() == "CANCELLED"))
             || tail.iter().any(|event| matches!(event, Ok(Event::Complete { finish_reason: Some(reason), .. }) if reason == "cancelled")),
         "Team cancellation must close the active member: {tail:?}"
     );
@@ -443,7 +439,7 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
     team.reply(
         9_200_002,
         9_200_001,
-        halo::agent::Messages::from(reply(&input(), "批准发布。")),
+        reply(&input(), "批准发布。"),
         cancellation.clone(),
     )
     .await
@@ -458,7 +454,7 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
             team.reply(
                 9_200_002,
                 9_200_001,
-                halo::agent::Messages::from(reply(&input(), "批准发布。")),
+                reply(&input(), "批准发布。"),
                 cancellation.clone(),
             )
             .await
@@ -541,7 +537,7 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
         }
     }
     let saved = checkpoint
-        .load(9200003, &Cancellation::new())
+        .load(9200003, 9200003, &Cancellation::new())
         .await
         .expect("Team waiting checkpoint must exist");
     assert_eq!(saved["status"], "waiting");
@@ -570,7 +566,7 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
         .reply(
             9_200_002,
             9_200_003,
-            halo::agent::Messages::from(reply(&first_input, "批准发布。")),
+            reply(&first_input, "批准发布。"),
             cancellation.clone(),
         )
         .await
@@ -587,7 +583,7 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
                 .reply(
                     9_200_002,
                     9_200_003,
-                    halo::agent::Messages::from(reply(&first_input, "批准发布。")),
+                    reply(&first_input, "批准发布。"),
                     cancellation.clone(),
                 )
                 .await
@@ -708,7 +704,7 @@ async fn real_team_restores_mixed_members() {
     let saved = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let snapshot = checkpoint
-                .load(chat_id, &Cancellation::new())
+                .load(session_id, chat_id, &Cancellation::new())
                 .await
                 .expect("mixed Team checkpoint must exist");
             let success = saved_member(&snapshot, "success");
@@ -758,7 +754,7 @@ async fn real_team_restores_mixed_members() {
         .reply(
             session_id,
             chat_id,
-            halo::agent::Messages::from(reply(&first_input, "批准。")),
+            reply(&first_input, "批准。"),
             Cancellation::new(),
         )
         .await
@@ -776,7 +772,7 @@ async fn real_team_restores_mixed_members() {
                 .reply(
                     session_id,
                     chat_id,
-                    halo::agent::Messages::from(reply(&first_input, "批准。")),
+                    reply(&first_input, "批准。"),
                     Cancellation::new(),
                 )
                 .await
@@ -789,7 +785,7 @@ async fn real_team_restores_mixed_members() {
     assert_eq!(failure_probe.calls.load(Ordering::SeqCst), 1);
     assert_eq!(waiting_calls.load(Ordering::SeqCst), 1);
     let final_state = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("final mixed Team checkpoint");
     assert_eq!(final_state["status"], "succeeded");
@@ -962,7 +958,7 @@ async fn real_team_handoff_waits_for_reply_then_finishes() {
     team.reply(
         9_200_002,
         9_300_101,
-        halo::agent::Messages::from(reply(&first_input, "批准。")),
+        reply(&first_input, "批准。"),
         cancellation,
     )
     .await
@@ -1043,7 +1039,7 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
         }
     }
     let saved = checkpoint
-        .load(9_300_102, &Cancellation::new())
+        .load(9_300_102, 9_300_102, &Cancellation::new())
         .await
         .expect("waiting Handoff checkpoint");
     assert_eq!(saved["status"], "waiting");
@@ -1072,7 +1068,7 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
         .reply(
             9_200_002,
             9_300_102,
-            halo::agent::Messages::from(reply(&first_input, "批准。")),
+            reply(&first_input, "批准。"),
             Cancellation::new(),
         )
         .await
@@ -1143,7 +1139,7 @@ async fn real_team_handoff_failure_returns_direct_error_and_saves_member_state()
     assert!(
         events
             .iter()
-            .any(|event| matches!(event, Err(error) if error.code == "FAILED")),
+            .any(|event| matches!(event, Err(error) if error.code.as_str() == "FAILED")),
         "expected direct member failure: {events:?}"
     );
     assert!(!events.iter().any(|event| matches!(
@@ -1154,7 +1150,7 @@ async fn real_team_handoff_failure_returns_direct_error_and_saves_member_state()
     )));
 
     let saved = checkpoint
-        .load(9_300_103, &Cancellation::new())
+        .load(9_300_103, 9_300_103, &Cancellation::new())
         .await
         .expect("failed Handoff checkpoint");
     assert_eq!(saved["status"], "failed");
@@ -1227,7 +1223,7 @@ async fn real_team_handoff_cancellation_closes_run_and_preserves_member_state() 
     .expect("cancelled Handoff must finish");
     assert!(
         tail.iter()
-            .any(|event| matches!(event, Err(error) if error.code == "CANCELLED"))
+            .any(|event| matches!(event, Err(error) if error.code.as_str() == "CANCELLED"))
             || tail.iter().any(|event| matches!(
                 event,
                 Ok(Event::Complete {
@@ -1238,7 +1234,7 @@ async fn real_team_handoff_cancellation_closes_run_and_preserves_member_state() 
         "cancelled Handoff did not close with cancellation: {tail:?}"
     );
     let saved = checkpoint
-        .load(9_300_104, &Cancellation::new())
+        .load(9_300_104, 9_300_104, &Cancellation::new())
         .await
         .expect("cancelled Handoff checkpoint");
     assert!(matches!(

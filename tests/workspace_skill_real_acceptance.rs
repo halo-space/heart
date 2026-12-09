@@ -131,18 +131,18 @@ async fn real_model_discovers_and_reads_a_local_workspace_skill() {
     while let Some(event) = events.next().await {
         if let Event::Complete { message, .. } = event.expect("Agent event") {
             model_completions += 1;
-            skill_reader_called |= message.content.iter().any(|part| {
+            skill_reader_called |= message.parts.iter().any(|part| {
                 part.r#type == "tool_call"
                     && part.data.get("name").and_then(|name| name.as_str()) == Some("skill")
             });
-            nested_resource_read |= message.content.iter().any(|part| {
+            nested_resource_read |= message.parts.iter().any(|part| {
                 part.r#type == "tool_call"
                     && part.data.get("name").and_then(|name| name.as_str()) == Some("skill")
                     && part.data["arguments"]["resource"] == "references/verification.md"
             });
             if message.role == halo::agent::message::Role::Assistant {
                 final_text = message
-                    .content
+                    .parts
                     .iter()
                     .filter(|part| part.r#type == "text")
                     .filter_map(|part| part.data.get("value").and_then(|value| value.as_str()))

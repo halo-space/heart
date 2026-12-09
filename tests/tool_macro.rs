@@ -65,6 +65,6 @@ fn tool_macro_preserves_direct_message_results_and_cancellation() {
         let error = halo::agent::tool::execute(&tool, call, &cancellation)
             .await
             .unwrap_err();
-        assert_eq!(error.code, "CANCELLED");
+        assert_eq!(error.code.as_str(), "CANCELLED");
     });
 }

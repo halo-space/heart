@@ -164,15 +164,6 @@ pub(crate) async fn run(
                 .as_ref()
                 .and_then(|observer| observer.interaction.clone()),
         );
-    let view_input = serde_json::to_value(&input).map_err(|error| {
-        failure(
-            Error::new("SERIALIZATION", error.to_string()),
-            &scope,
-            previous.as_ref(),
-            None,
-        )
-    })?;
-    let view = View::agent(subagent.name.clone(), view_input, previous.clone());
     let session_id = input
         .metadata
         .get("session_id")
@@ -199,7 +190,7 @@ pub(crate) async fn run(
         })?;
     let mut stream = crate::runtime::agent::scope::run(
         scope.clone(),
-        subagent.run_with_view(session_id, chat_id, input, cancellation, view),
+        subagent.run(session_id, chat_id, input, cancellation),
     )
     .await
     .map_err(|error| failure(error, &scope, previous.as_ref(), None))?;
@@ -224,7 +215,7 @@ pub(crate) async fn run(
                         && published_scene
                             .as_ref()
                             .is_none_or(|old| !Arc::ptr_eq(old, &scene))
-                        && crate::runtime::agent::wait::has_input(&scene)
+                        && crate::runtime::wait::has_input(&scene)
                     {
                         Poll::Ready(Some(Update::Scene(scene)))
                     } else {
@@ -348,9 +339,9 @@ pub(crate) async fn run(
 
 fn feedback_changed(scene: &Value, previous: Option<&Value>) -> bool {
     let before = previous
-        .map(crate::runtime::agent::wait::input_progress)
+        .map(crate::runtime::wait::input_progress)
         .unwrap_or_default();
-    crate::runtime::agent::wait::input_progress(scene)
+    crate::runtime::wait::input_progress(scene)
         .iter()
         .any(|(id, count)| *count > before.get(id).copied().unwrap_or(0))
 }
@@ -359,7 +350,7 @@ pub(crate) fn result_message(mut message: Message, call: &Call) -> Message {
     message.role = Role::Function;
     // A child Agent's private reasoning belongs to its own model transcript;
     // it is not part of the function result returned to the parent model.
-    message.content.retain(|part| part.r#type != "think");
+    message.parts.retain(|part| part.r#type != "think");
     crate::runtime::observation::clear_source(&mut message);
     message
         .metadata

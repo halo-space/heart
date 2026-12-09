@@ -13,11 +13,11 @@ use crate::components::agent::{Input, Payload};
 use crate::components::memory::short::{chat::Store as _, session::Store as _};
 use crate::components::memory::{
     self,
-    long::Store as LongMemory,
+    long::Store as LongStore,
     short::{self, chat, session},
 };
 use crate::components::message::Role;
-use crate::components::model::content::part::Part;
+use crate::components::model::parts::Part;
 use crate::runtime::middlewares::Middlewares;
 use crate::{Cancellation, Error, Message, Messages};
 
@@ -100,7 +100,7 @@ where
                 "Chat final message must have assistant role",
             ));
         }
-        let user = crate::components::agent_input::user_message(Input {
+        let user = crate::components::payload::user_message(Input {
             metadata: input.metadata,
             payload: input
                 .payload
@@ -264,9 +264,9 @@ fn coverage(session: &session::Session, chats: &[chat::Chat]) -> Result<usize, E
 fn context(label: &str, content: &str, metadata: Map<String, Value>) -> Message {
     // Recalled user-derived data is context, not higher-priority instructions.
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
-        data: crate::components::model::content::part::object(
+        data: crate::components::model::parts::object(
             json!({"value":format!("[{label}]\n{content}")}),
         ),
         mime_type: None,

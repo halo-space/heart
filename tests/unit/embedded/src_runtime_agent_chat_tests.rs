@@ -1,5 +1,5 @@
 #![allow(unused_imports, ambiguous_glob_imported_traits)]
-use crate::components::agent_input::user_message;
+use crate::components::payload::user_message;
 use crate::core::dispatch::Dispatch;
 use crate::runtime::agent::access::Access;
 use crate::runtime::agent::chat::runner::*;
@@ -13,8 +13,8 @@ use halo::agent::core::provider;
 use halo::agent::memory;
 use halo::agent::model;
 use halo::agent::model::chat::Request;
-use halo::agent::model::content::part::Part;
-use halo::agent::state::node::{Step, status::Status};
+use halo::agent::model::parts::Part;
+use crate::runtime::agent::node::{Step, status::Status};
 use halo::agent::tool::{Call, Tool, ToolDefinition};
 use halo::agent::trace::fastrace::Root as TraceRoot;
 use halo::agent::*;

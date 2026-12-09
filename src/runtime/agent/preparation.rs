@@ -59,7 +59,7 @@ impl State {
         }
     }
 
-    pub(crate) fn restore(snapshot: &serde_json::Value) -> Result<Option<Self>, Error> {
+    pub(crate) fn load(snapshot: &serde_json::Value) -> Result<Option<Self>, Error> {
         snapshot
             .get("preparation")
             .filter(|value| !value.is_null())
@@ -121,7 +121,7 @@ pub(crate) async fn advance(
             let close_cancellation = Cancellation::new();
             let record_cancellation = if result
                 .as_ref()
-                .is_err_and(|error| error.code == "CANCELLED")
+                .is_err_and(|error| error.code == crate::ErrorCode::Cancelled)
             {
                 &close_cancellation
             } else {

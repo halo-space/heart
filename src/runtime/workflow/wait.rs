@@ -66,8 +66,8 @@ fn membership(state: &State) -> Result<BTreeSet<Wait>, Error> {
                 idx: attempt.idx as usize,
             };
             let local = if let Some(scene) = &attempt.agent {
-                crate::runtime::agent::wait::validate(scene)?;
-                let waits: Vec<crate::runtime::agent::wait::Wait> = serde_json::from_value(
+                crate::runtime::wait::validate(scene)?;
+                let waits: Vec<crate::runtime::wait::Wait> = serde_json::from_value(
                     scene
                         .get("waits")
                         .cloned()
@@ -142,13 +142,13 @@ fn step<'a>(state: &'a State, wait: &Wait) -> Result<&'a Value, Error> {
     if let Some(scene) = &attempt.agent {
         let nodes = rest
             .iter()
-            .map(|node| crate::runtime::agent::wait::Node {
+            .map(|node| crate::runtime::wait::Node {
                 node_id: node.node_id.clone(),
                 exec_id: node.exec_id,
                 idx: node.idx,
             })
             .collect::<Vec<_>>();
-        crate::runtime::agent::wait::scene_step(scene, &nodes, &wait.step)
+        crate::runtime::wait::scene_step(scene, &nodes, &wait.step)
     } else if let Some(child) = &attempt.graph {
         step(
             child,
@@ -237,12 +237,6 @@ pub(crate) fn ids(state: &State) -> Result<Vec<i64>, Error> {
                 .get("chat_id")
                 .and_then(Value::as_i64)
                 != Some(state.chat_id)
-                || record
-                    .question
-                    .metadata
-                    .get("reply_id")
-                    .and_then(Value::as_i64)
-                    != Some(id)
                 || !seen.insert(id)
             {
                 return Err(invalid("invalid or duplicate Workflow question identity"));

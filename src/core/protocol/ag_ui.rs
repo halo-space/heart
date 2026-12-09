@@ -8,7 +8,7 @@ use serde_json::Value;
 use crate::Error;
 use crate::components::event::Event as HeartEvent;
 use crate::components::message::{Message, Role};
-use crate::components::model::content::part::Part;
+use crate::components::model::parts::Part;
 pub use crate::components::protocol::ag_ui::{Context, Event};
 
 type InputStream<'a> = Pin<Box<dyn Stream<Item = Result<HeartEvent, Error>> + Send + 'a>>;
@@ -70,7 +70,7 @@ where
                 }
                 Some(Err(error)) => {
                     state.terminal = true;
-                    if error.code == "WAITING" {
+                    if error.code == crate::ErrorCode::Waiting {
                         let outcome = state.interrupt_outcome();
                         state.queue.push_back(Event::RunFinished {
                             thread_id: state.context.thread_id.clone(),
@@ -80,7 +80,7 @@ where
                     } else {
                         state.queue.push_back(Event::RunError {
                             message: error.message,
-                            code: Some(error.code),
+                            code: Some(error.code.to_string()),
                         });
                     }
                 }
@@ -118,25 +118,28 @@ struct State<'a> {
 impl State<'_> {
     fn convert(&mut self, event: HeartEvent) -> Vec<Event> {
         match event {
-            HeartEvent::Delta { message } => self.message(message, false),
+            HeartEvent::Delta { message } => self.message(message, false, false),
             HeartEvent::Complete {
                 message,
                 usage: _,
-                finish_reason: _,
-            } => self.message(message, true),
+                finish_reason,
+            } => self.message(message, true, finish_reason.is_none()),
         }
     }
 
-    fn message(&mut self, message: Message, complete: bool) -> Vec<Event> {
-        if let Some(reply_id) = message.metadata.get("reply_id") {
-            self.waiting_id = Some(value_id(reply_id));
+    fn message(&mut self, message: Message, complete: bool, waiting: bool) -> Vec<Event> {
+        if waiting {
+            self.waiting_id = Some(format!(
+                "{}:interrupt:{}",
+                self.context.run_id, self.sequence
+            ));
         }
         if matches!(message.role, Role::Tool | Role::Function) {
             return vec![self.tool_result(message)];
         }
 
         let mut result = Vec::new();
-        for part in &message.content {
+        for part in &message.parts {
             match part.r#type.as_str() {
                 "text" => {
                     if let Some(text) = text_value(part) {
@@ -275,7 +278,7 @@ impl State<'_> {
         } else {
             Value::Array(
                 message
-                    .content
+                    .parts
                     .into_iter()
                     .map(|part| Value::Object(part.data))
                     .collect(),
@@ -350,12 +353,4 @@ pub fn snapshot(value: Value) -> Event {
 /// Convert a Runtime state change at an explicit HTTP output boundary.
 pub fn delta(value: Value) -> Event {
     Event::StateDelta { delta: value }
-}
-
-fn value_id(value: &Value) -> String {
-    value
-        .as_str()
-        .map(str::to_owned)
-        .or_else(|| value.as_i64().map(|id| id.to_string()))
-        .unwrap_or_else(|| value.to_string())
 }

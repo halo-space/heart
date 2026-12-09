@@ -31,8 +31,7 @@ fn preserves_attempt_history_and_rejects_gaps() {
                 },
             )
             .unwrap_err()
-            .code,
-        "INVALID_ARGUMENTS"
+            .code.as_str(), "INVALID_ARGUMENTS"
     );
 }
 
@@ -46,8 +45,7 @@ fn rejects_duplicate_and_non_positive_execution_ids() {
                 ..Execution::default()
             })
             .unwrap_err()
-            .code,
-        "INVALID_ARGUMENTS"
+            .code.as_str(), "INVALID_ARGUMENTS"
     );
     state
         .insert(Execution {
@@ -62,7 +60,6 @@ fn rejects_duplicate_and_non_positive_execution_ids() {
                 ..Execution::default()
             })
             .unwrap_err()
-            .code,
-        "CONFLICT"
+            .code.as_str(), "CONFLICT"
     );
 }

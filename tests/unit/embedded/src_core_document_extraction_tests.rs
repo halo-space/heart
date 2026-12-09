@@ -69,7 +69,7 @@ fn raptor_rejects_malformed_options_instead_of_using_defaults() {
             uncalled_provider_chat(),
             PendingEmbed,
         );
-        assert_eq!(result.err().unwrap().code, "INVALID_ARGUMENTS");
+        assert_eq!(result.err().unwrap().code.as_str(), "INVALID_ARGUMENTS");
     }
     assert!(Raptor::new(Default::default(), uncalled_provider_chat(), PendingEmbed).is_ok());
 }
@@ -102,14 +102,13 @@ fn cancellation_unblocks_raptor_while_embed_is_pending() {
     let Poll::Ready(result) = future.as_mut().poll(&mut context) else {
         panic!("Embed wait must stop on cancellation");
     };
-    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
     drop(future);
     assert_eq!(generated, 0);
     assert_eq!(
         block_on(raptor.run(&[], &cancellation, &mut || 100))
             .unwrap_err()
-            .code,
-        "CANCELLED"
+            .code.as_str(), "CANCELLED"
     );
 }
 
@@ -119,20 +118,20 @@ fn graph_decodes_complete_text_and_ignores_think_content() {
         json!({"entities": [{"id": "p1", "type": "person", "name": "张三"}], "relations": []})
             .to_string();
     let mut response = Message::new(Role::Assistant);
-    response.content.push(model::content::part::Part {
+    response.parts.push(model::parts::Part {
         r#type: "think".into(),
-        data: crate::components::model::content::part::object(json!({"value": "not JSON"})),
+        data: crate::components::model::parts::object(json!({"value": "not JSON"})),
         mime_type: None,
     });
     // A complete text response can contain more than one text part.
-    response.content.push(model::content::part::Part {
+    response.parts.push(model::parts::Part {
         r#type: "text".into(),
-        data: crate::components::model::content::part::object(json!({"value": &text[..1]})),
+        data: crate::components::model::parts::object(json!({"value": &text[..1]})),
         mime_type: None,
     });
-    response.content.push(model::content::part::Part {
+    response.parts.push(model::parts::Part {
         r#type: "text".into(),
-        data: crate::components::model::content::part::object(json!({"value": &text[1..]})),
+        data: crate::components::model::parts::object(json!({"value": &text[1..]})),
         mime_type: None,
     });
     let entity_types = [EntityType {
@@ -148,16 +147,15 @@ fn graph_decodes_complete_text_and_ignores_think_content() {
         "{\"entities\": [], \"relations\": 1}",
     ] {
         let mut response = Message::new(Role::Assistant);
-        response.content.push(model::content::part::Part {
+        response.parts.push(model::parts::Part {
             r#type: "text".into(),
-            data: crate::components::model::content::part::object(json!({"value": text})),
+            data: crate::components::model::parts::object(json!({"value": text})),
             mime_type: None,
         });
         assert_eq!(
             decode_output(&response, &entity_types, &[])
                 .unwrap_err()
-                .code,
-            "INVALID_RESPONSE"
+                .code.as_str(), "INVALID_RESPONSE"
         );
     }
 }
@@ -212,7 +210,7 @@ fn evidence_requires_content_for_method_and_valid_location() {
         method: Some(Method::Ocr),
         ..Evidence::default()
     };
-    assert_eq!(invalid.validate().unwrap_err().code, "INVALID_ARGUMENTS");
+    assert_eq!(invalid.validate().unwrap_err().code.as_str(), "INVALID_ARGUMENTS");
 }
 
 #[test]
@@ -256,7 +254,7 @@ async fn local_loader_reads_one_complete_file_and_honors_cancellation() {
             &cancellation,
         )
         .await;
-    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
 }
 
 #[test]
@@ -305,7 +303,7 @@ fn cancellation_unblocks_a_pending_document_model_stream() {
     let Poll::Ready(result) = future.as_mut().poll(&mut context) else {
         panic!("cancelled document stream should be ready");
     };
-    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
 }
 
 #[test]

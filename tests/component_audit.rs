@@ -88,7 +88,7 @@ fn tool_cancel_at_each_stage_excludes_following_hooks() {
     for stage in 0..4 {
         let tool = tool(stage);
         let error = block_on(tool::execute(&tool, call(), &Cancellation::new())).unwrap_err();
-        assert_eq!(error.code, "CANCELLED");
+        assert_eq!(error.code.as_str(), "CANCELLED");
         assert_eq!(tool.calls.load(Ordering::SeqCst), stage + 1);
     }
 }
@@ -99,6 +99,6 @@ fn tool_precancel_excludes_all_hooks() {
     let cancellation = Cancellation::new();
     cancellation.cancel();
     let error = block_on(tool::execute(&tool, call(), &cancellation)).unwrap_err();
-    assert_eq!(error.code, "CANCELLED");
+    assert_eq!(error.code.as_str(), "CANCELLED");
     assert_eq!(tool.calls.load(Ordering::SeqCst), 0);
 }

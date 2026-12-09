@@ -56,7 +56,10 @@ fn public_parser_rejects_path_and_secret_fields() {
         "api_key": "secret"
     });
 
-    assert_eq!(parse(&value).unwrap_err().code, "INVALID_ARGUMENTS");
+    assert_eq!(
+        parse(&value).unwrap_err().code.as_str(),
+        "INVALID_ARGUMENTS"
+    );
 }
 
 #[test]
@@ -79,7 +82,10 @@ fn public_parser_rejects_a_cycle_in_ordinary_edges() {
 
     // The parser currently reports the graph as structurally invalid even
     // before Runtime compilation; it must never produce a partial document.
-    assert_eq!(parse(&value).unwrap_err().code, "INVALID_ARGUMENTS");
+    assert_eq!(
+        parse(&value).unwrap_err().code.as_str(),
+        "INVALID_ARGUMENTS"
+    );
 }
 
 #[test]
@@ -89,7 +95,10 @@ fn public_parser_requires_a_schema_for_user_code_nodes() {
         .as_object_mut()
         .unwrap()
         .remove("schema");
-    assert_eq!(parse(&value).unwrap_err().code, "INVALID_ARGUMENTS");
+    assert_eq!(
+        parse(&value).unwrap_err().code.as_str(),
+        "INVALID_ARGUMENTS"
+    );
 }
 
 #[test]
@@ -118,5 +127,8 @@ fn public_parser_rejects_an_invalid_json_schema() {
     let mut value = base();
     value["nodes"]["reload_001"]["schema"]["input"] = json!({"type": "unknown"});
 
-    assert_eq!(parse(&value).unwrap_err().code, "INVALID_ARGUMENTS");
+    assert_eq!(
+        parse(&value).unwrap_err().code.as_str(),
+        "INVALID_ARGUMENTS"
+    );
 }

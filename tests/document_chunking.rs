@@ -149,7 +149,11 @@ fn configuration_errors_are_not_silently_defaulted() {
         ("delimiter", json!({"max_chars":2,"delimiter":null})),
     ] {
         assert_eq!(
-            document::chunker::new(method, options).err().unwrap().code,
+            document::chunker::new(method, options)
+                .err()
+                .unwrap()
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -162,7 +166,8 @@ fn semantic_and_unknown_methods_do_not_pretend_to_be_fixed_splitters() {
             document::chunker::new(method, json!({"max_chars":2}))
                 .err()
                 .unwrap()
-                .code,
+                .code
+                .as_str(),
             "UNSUPPORTED"
         );
     }
@@ -214,7 +219,7 @@ fn duplicate_generated_ids_return_error_without_partial_collection_or_retry() {
             100
         }),
     );
-    assert_eq!(result.unwrap_err().code, "INVALID_ARGUMENTS");
+    assert_eq!(result.unwrap_err().code.as_str(), "INVALID_ARGUMENTS");
     assert_eq!(calls, 2);
 }
 
@@ -225,7 +230,7 @@ fn generated_ids_cannot_reuse_an_existing_input_identity() {
     input.id = Some(100);
     let error =
         block_on(chunker.chunk(vec![input], &Cancellation::new(), &mut || 100)).unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
 }
 
 #[test]
@@ -255,7 +260,7 @@ fn cancelled_calls_do_not_allocate_or_expose_chunks() {
         }),
     )
     .unwrap_err();
-    assert_eq!(error.code, "CANCELLED");
+    assert_eq!(error.code.as_str(), "CANCELLED");
 }
 
 #[test]
@@ -267,7 +272,7 @@ fn cancellation_during_id_assignment_also_prevents_successful_delivery() {
         100
     }))
     .unwrap_err();
-    assert_eq!(error.code, "CANCELLED");
+    assert_eq!(error.code.as_str(), "CANCELLED");
 }
 
 #[test]

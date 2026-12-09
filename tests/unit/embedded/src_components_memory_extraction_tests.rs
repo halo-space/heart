@@ -20,8 +20,7 @@ fn accepts_only_nonempty_durable_text_by_owner_and_type() {
     ] {
         let values = invalid.as_object().unwrap().clone();
         assert_eq!(
-            validate(&values).unwrap_err().code,
-            "INVALID_RESPONSE",
+            validate(&values).unwrap_err().code.as_str(), "INVALID_RESPONSE",
             "{invalid}"
         );
     }

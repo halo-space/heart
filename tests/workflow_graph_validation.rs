@@ -16,7 +16,7 @@ fn builder_rejects_a_cycle_outside_an_explicit_loop() {
     builder.add_edge("b", END).unwrap();
 
     let error = builder.compile().unwrap_err();
-    assert_eq!(error.code, "GRAPH_CYCLE");
+    assert_eq!(error.code.as_str(), "GRAPH_CYCLE");
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn builder_allows_one_condition_and_one_explicit_loop_per_source() {
         Ok(_) => panic!("duplicate condition was accepted"),
         Err(error) => error,
     };
-    assert_eq!(error.code, "DUPLICATE_CONDITION");
+    assert_eq!(error.code.as_str(), "DUPLICATE_CONDITION");
 
     let mut loops = Builder::new("loop-duplicates");
     for id in ["source", "target"] {
@@ -51,5 +51,5 @@ fn builder_allows_one_condition_and_one_explicit_loop_per_source() {
         Ok(_) => panic!("duplicate loop was accepted"),
         Err(error) => error,
     };
-    assert_eq!(error.code, "DUPLICATE_LOOP");
+    assert_eq!(error.code.as_str(), "DUPLICATE_LOOP");
 }

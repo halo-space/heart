@@ -10,8 +10,8 @@ use futures_util::StreamExt;
 use halo::agent::core::provider::openai::OpenAI;
 use halo::agent::event::Event;
 use halo::agent::message::{Message, Role};
-use halo::agent::model::content::part::Part;
 use halo::agent::model::multimodal::{self, Multimodal as _};
+use halo::agent::model::parts::Part;
 use halo::agent::{Error, Messages};
 use serde_json::{Map, json};
 
@@ -62,10 +62,10 @@ async fn main() -> Result<(), Error> {
         std::env::var("HEART_MULTIMODAL_IMAGE_MIME").unwrap_or_else(|_| "image/png".into());
 
     let mut system = Message::new(Role::System);
-    system.content.push(text("你是一个图片描述助手。"));
+    system.parts.push(text("你是一个图片描述助手。"));
     let mut user = Message::new(Role::User);
-    user.content.push(text("请用一句话描述这张图片。"));
-    user.content.push(image(kind, value, &mime_type));
+    user.parts.push(text("请用一句话描述这张图片。"));
+    user.parts.push(image(kind, value, &mime_type));
 
     let mut events = model
         .stream(multimodal::Request {

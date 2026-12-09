@@ -7,7 +7,7 @@ pub(crate) fn tts_body(
     request.validate()?;
     let mut text = String::new();
     for message in request.messages.as_slice() {
-        for part in &message.content {
+        for part in &message.parts {
             if part.r#type == "text" {
                 if !text.is_empty() {
                     text.push('\n');

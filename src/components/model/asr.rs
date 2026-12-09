@@ -46,7 +46,7 @@ impl Request {
         }
         let mut has_audio = false;
         for message in self.messages.as_slice() {
-            for part in &message.content {
+            for part in &message.parts {
                 if part.r#type == "audio" {
                     let source = part
                         .data

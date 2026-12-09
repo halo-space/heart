@@ -167,7 +167,7 @@ async fn real_model_stream_mode_emits_deltas_and_complete() {
     assert!(saw_delta, "stream=true should expose real provider deltas");
     let message = final_message.expect("real model should produce an assistant Complete");
     assert!(
-        message.content.iter().any(|part| {
+        message.parts.iter().any(|part| {
             part.r#type == "text"
                 && part
                     .data
@@ -206,7 +206,7 @@ async fn real_model_nonstream_mode_emits_complete_without_deltas() {
     }
     assert_eq!(count, 1, "one real model call should produce one Complete");
     let message = final_message.expect("real model should produce an assistant Complete");
-    assert!(message.content.iter().any(|part| part.r#type == "text"));
+    assert!(message.parts.iter().any(|part| part.r#type == "text"));
     println!("LIVE_AGENT_NONSTREAM_COMPLETE={message:?}");
 }
 
@@ -250,10 +250,7 @@ async fn real_chat_max_iters_counts_a_model_tool_round() {
     while let Some(event) = events.next().await {
         match event {
             Ok(Event::Complete { message, .. }) => {
-                saw_tool_call |= message
-                    .content
-                    .iter()
-                    .any(|part| part.r#type == "tool_call");
+                saw_tool_call |= message.parts.iter().any(|part| part.r#type == "tool_call");
             }
             Ok(Event::Delta { .. }) => {}
             Err(error) => limit_error = Some(error),
@@ -263,11 +260,14 @@ async fn real_chat_max_iters_counts_a_model_tool_round() {
     assert_eq!(model_calls.load(Ordering::SeqCst), 1);
     assert_eq!(tool_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
-        limit_error.expect("max_iters must close the stream").code,
+        limit_error
+            .expect("max_iters must close the stream")
+            .code
+            .as_str(),
         "MAX_ITERS"
     );
     let saved = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(813_500, chat_id, &Cancellation::new())
         .await
         .expect("the capped run must save a Checkpoint");
     assert!(
@@ -306,7 +306,7 @@ async fn real_react_agent_honors_the_run_stream_mode() {
                 Event::Complete { message, .. } if message.role == Role::Assistant => {
                     assistant_completes += 1;
                     final_text = message
-                        .content
+                        .parts
                         .iter()
                         .filter(|part| part.r#type == "text")
                         .filter_map(|part| part.data.get("value").and_then(|value| value.as_str()))
@@ -390,11 +390,11 @@ async fn real_stream_cancellation_closes_with_the_received_partial_message() {
         partial_complete.expect("cancellation must deliver one final partial Assistant Message");
     assert_eq!(finish_reason.as_deref(), Some("cancelled"));
     assert!(
-        !message.content.is_empty(),
+        !message.parts.is_empty(),
         "partial Complete must preserve data actually received before cancellation"
     );
     let saved = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(813_500, chat_id, &Cancellation::new())
         .await
         .expect("the cancelled real run must have a saved Checkpoint");
     assert_eq!(saved["status"], "cancelled");
@@ -407,8 +407,8 @@ async fn real_stream_cancellation_closes_with_the_received_partial_message() {
     assert!(model_step["message"].is_null());
     assert_eq!(model_step["attempts"][0]["status"], "cancelled");
     assert_eq!(
-        model_step["attempts"][0]["message"]["content"],
-        serde_json::to_value(&message.content).unwrap()
+        model_step["attempts"][0]["message"]["parts"],
+        serde_json::to_value(&message.parts).unwrap()
     );
     assert!(model_step["attempts"][0]["usage"].is_object());
     println!("LIVE_CANCELLED_AGENT_PARTIAL={message:?}");
@@ -438,16 +438,16 @@ async fn real_model_result_is_not_replayed_when_its_after_hook_resumes() {
         .expect("start real model call")
         .collect::<Vec<_>>()
         .await;
-    assert!(matches!(first.last(), Some(Err(error)) if error.code == "WAITING"));
+    assert!(matches!(first.last(), Some(Err(error)) if error.code.as_str() == "WAITING"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let waiting = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(813_500, chat_id, &Cancellation::new())
         .await
         .expect("save the waiting real-model scene");
     assert_eq!(waiting["status"], "waiting");
     assert_eq!(waiting["steps"][0]["attempts"][0]["status"], "succeeded");
     let original_message = waiting["steps"][0]["message"].clone();
-    assert!(!original_message["content"].as_array().unwrap().is_empty());
+    assert!(!original_message["parts"].as_array().unwrap().is_empty());
 
     allow_after.store(true, Ordering::SeqCst);
     let resumed = agent
@@ -466,7 +466,7 @@ async fn real_model_result_is_not_replayed_when_its_after_hook_resumes() {
             _ => None,
         })
         .expect("the resumed real model result should complete");
-    assert!(final_message.content.iter().any(|part| {
+    assert!(final_message.parts.iter().any(|part| {
         part.r#type == "text"
             && part
                 .data
@@ -475,7 +475,7 @@ async fn real_model_result_is_not_replayed_when_its_after_hook_resumes() {
                 .is_some_and(|text| !text.trim().is_empty())
     }));
     let complete = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(813_500, chat_id, &Cancellation::new())
         .await
         .expect("save completed scene");
     assert_eq!(complete["status"], "succeeded");
@@ -515,11 +515,11 @@ async fn real_provider_waiting_keeps_the_next_run_budget_available() {
         .expect("start the real provider run")
         .collect::<Vec<_>>()
         .await;
-    assert!(matches!(first.last(), Some(Err(error)) if error.code == "WAITING"));
+    assert!(matches!(first.last(), Some(Err(error)) if error.code.as_str() == "WAITING"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let waiting_state = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("save the provider waiting Checkpoint");
     assert_eq!(waiting_state["status"], "waiting");
@@ -548,7 +548,7 @@ async fn real_provider_waiting_keeps_the_next_run_budget_available() {
     assert!(resumed.iter().all(Result::is_ok), "{resumed:?}");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let complete = checkpoint
-        .load(chat_id, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("save the resumed real-model result");
     assert_eq!(complete["status"], "succeeded");

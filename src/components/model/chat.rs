@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use crate::components::event::Event;
 use crate::components::message::{Message, Messages, Role};
 use crate::components::model::Error;
-use crate::components::model::content::part::Part;
+use crate::components::model::parts::Part;
 pub use crate::components::tool::ToolDefinition;
 
 pub type Options = Map<String, Value>;
@@ -180,7 +180,7 @@ impl Request {
 fn is_user_query(message: &Message) -> bool {
     message.role == Role::User
         && (!message.values.is_empty()
-            || message.content.iter().any(|part| {
+            || message.parts.iter().any(|part| {
                 if part.r#type != "text" {
                     return !part.data.is_empty();
                 }
@@ -206,7 +206,7 @@ pub fn estimate_input_tokens(request: &Request) -> u64 {
         .iter()
         .map(|message| {
             let role_bytes = format!("{:?}", message.role).len();
-            let content_bytes = message.content.iter().map(part_bytes).sum::<usize>();
+            let content_bytes = message.parts.iter().map(part_bytes).sum::<usize>();
             // values and metadata are part of the model input contract. They
             // carry structured Function/Tool results, call identities and
             // media references even when the content parts contain little text.
@@ -342,7 +342,7 @@ fn message_groups(messages: &Messages) -> Vec<Vec<Message>> {
 }
 
 fn is_summary(message: &Message) -> bool {
-    message.content.iter().any(|part| {
+    message.parts.iter().any(|part| {
         part.r#type == "text"
             && part
                 .data

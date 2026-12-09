@@ -6,19 +6,19 @@ use crate::message::{Message, Messages, Role};
 use crate::model::{
     self,
     chat::{Request, ResponseFormat, ToolChoice},
-    content::part::{Part, object as part_data},
+    parts::{Part, object as part_data},
 };
 use serde_json::{Map, Value, json};
 
 fn chat_messages() -> Messages {
     let mut system = Message::new(Role::System);
-    system.content.push(Part {
+    system.parts.push(Part {
         r#type: "text".into(),
         data: part_data(json!({"value":"You are a test assistant."})),
         mime_type: None,
     });
     let mut user = Message::new(Role::User);
-    user.content.push(Part {
+    user.parts.push(Part {
         r#type: "text".into(),
         data: part_data(json!({"value":"Run the test."})),
         mime_type: None,
@@ -37,7 +37,7 @@ fn provider_errors_keep_safe_upstream_code_without_raw_body() {
             }
         }),
     );
-    assert_eq!(error.code, "UNAVAILABLE");
+    assert_eq!(error.code.as_str(), "UNAVAILABLE");
     assert_eq!(
         error.details.as_deref(),
         Some("http_status=503; provider_code=engine_overloaded")
@@ -62,7 +62,7 @@ fn streaming_provider_errors_keep_safe_upstream_code() {
             }
         }))
         .unwrap_err();
-    assert_eq!(error.code, "PROVIDER");
+    assert_eq!(error.code.as_str(), "PROVIDER");
     assert_eq!(
         error.details.as_deref(),
         Some("http_status=0; provider_code=engine_overloaded")
@@ -88,7 +88,7 @@ fn direct_tool_messages_do_not_acquire_a_tool_result_envelope() {
     );
     let mut error = Message::new(Role::Tool);
     error.metadata.insert("call_id".into(), json!("call_1"));
-    error.content.push(Part {
+    error.parts.push(Part {
         r#type: "text".into(),
         data: part_data(json!({"value": "city is missing"})),
         mime_type: None,
@@ -101,8 +101,7 @@ fn direct_tool_messages_do_not_acquire_a_tool_result_envelope() {
     assert_eq!(
         encode_message(Kind::OpenAI, &Message::function(json!({"query":"x"})))
             .unwrap_err()
-            .code,
-        "UNSUPPORTED"
+            .code.as_str(), "UNSUPPORTED"
     );
 }
 
@@ -110,7 +109,7 @@ fn direct_tool_messages_do_not_acquire_a_tool_result_envelope() {
 fn deepseek_tool_image_uses_a_content_block() {
     let mut message = Message::new(Role::Tool);
     message.metadata.insert("call_id".into(), json!("call_1"));
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "image".into(),
         data: part_data(json!({
             "source": {"kind": "url", "value": "https://example.com/image.png"}
@@ -124,15 +123,14 @@ fn deepseek_tool_image_uses_a_content_block() {
         "https://example.com/image.png"
     );
     assert_eq!(
-        encode_message(Kind::OpenAI, &message).unwrap_err().code,
-        "UNSUPPORTED"
+        encode_message(Kind::OpenAI, &message).unwrap_err().code.as_str(), "UNSUPPORTED"
     );
 }
 
 #[test]
 fn image_uses_source_detail_and_does_not_invent_id_resolution() {
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "image".into(),
         data: part_data(
             json!({"source":{"kind":"url","value":"https://example.com/image.png","detail":"low"}}),
@@ -143,18 +141,16 @@ fn image_uses_source_detail_and_does_not_invent_id_resolution() {
     assert_eq!(wire["content"][0]["image_url"]["detail"], "low");
     let deepseek = encode_message(Kind::DeepSeek, &message).unwrap();
     assert_eq!(deepseek["content"][0]["type"], "image_url");
-    message.content[0].data["source"]["kind"] = json!("id");
+    message.parts[0].data["source"]["kind"] = json!("id");
     assert_eq!(
-        encode_message(Kind::OpenAI, &message).unwrap_err().code,
-        "UNSUPPORTED"
+        encode_message(Kind::OpenAI, &message).unwrap_err().code.as_str(), "UNSUPPORTED"
     );
-    message.content[0].data["source"]["kind"] = json!("base64");
-    message.content[0].data["source"]["value"] = json!("");
+    message.parts[0].data["source"]["kind"] = json!("base64");
+    message.parts[0].data["source"]["value"] = json!("");
     assert_eq!(
-        encode_message(Kind::OpenAI, &message).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        encode_message(Kind::OpenAI, &message).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
-    message.content[0].data["source"]["value"] = json!("ZmFrZQ==");
+    message.parts[0].data["source"]["value"] = json!("ZmFrZQ==");
     assert_eq!(
         encode_message(Kind::OpenAI, &message).unwrap()["content"][0]["image_url"]["url"],
         "data:image/png;base64,ZmFrZQ=="
@@ -164,7 +160,7 @@ fn image_uses_source_detail_and_does_not_invent_id_resolution() {
 #[test]
 fn deepseek_file_sources_use_the_openai_compatible_file_blocks() {
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "file".into(),
         data: part_data(json!({
             "source": {
@@ -187,7 +183,7 @@ fn deepseek_file_sources_use_the_openai_compatible_file_blocks() {
 #[test]
 fn provider_media_boundaries_reject_unsupported_inputs_without_network() {
     let mut audio = Message::new(Role::User);
-    audio.content.push(Part {
+    audio.parts.push(Part {
         r#type: "audio".into(),
         data: part_data(json!({
             "source": {"kind": "base64", "value": "ZmFrZQ=="}
@@ -195,12 +191,11 @@ fn provider_media_boundaries_reject_unsupported_inputs_without_network() {
         mime_type: Some("audio/wav".into()),
     });
     assert_eq!(
-        encode_message(Kind::DeepSeek, &audio).unwrap_err().code,
-        "UNSUPPORTED"
+        encode_message(Kind::DeepSeek, &audio).unwrap_err().code.as_str(), "UNSUPPORTED"
     );
 
     let mut video = Message::new(Role::User);
-    video.content.push(Part {
+    video.parts.push(Part {
         r#type: "video".into(),
         data: part_data(json!({
             "source": {"kind": "base64", "value": "ZmFrZQ=="}
@@ -208,12 +203,11 @@ fn provider_media_boundaries_reject_unsupported_inputs_without_network() {
         mime_type: Some("video/mp4".into()),
     });
     assert_eq!(
-        encode_message(Kind::DeepSeek, &video).unwrap_err().code,
-        "UNSUPPORTED"
+        encode_message(Kind::DeepSeek, &video).unwrap_err().code.as_str(), "UNSUPPORTED"
     );
 
     let mut file = Message::new(Role::User);
-    file.content.push(Part {
+    file.parts.push(Part {
         r#type: "file".into(),
         data: part_data(json!({
             "source": {"kind": "base64", "value": "ZmFrZQ=="}
@@ -221,20 +215,19 @@ fn provider_media_boundaries_reject_unsupported_inputs_without_network() {
         mime_type: Some("text/plain".into()),
     });
     assert_eq!(
-        encode_message(Kind::OpenAI, &file).unwrap_err().code,
-        "UNSUPPORTED"
+        encode_message(Kind::OpenAI, &file).unwrap_err().code.as_str(), "UNSUPPORTED"
     );
 }
 
 #[test]
 fn multimodal_reuses_openai_compatible_image_encoding_and_text_output() {
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: part_data(json!({"value": "描述图片"})),
         mime_type: None,
     });
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "image".into(),
         data: part_data(json!({
             "source": {
@@ -246,7 +239,7 @@ fn multimodal_reuses_openai_compatible_image_encoding_and_text_output() {
         mime_type: Some("image/png".into()),
     });
     let mut messages = chat_messages();
-    messages.0[1].content.extend(message.content);
+    messages.0[1].parts.extend(message.parts);
     let request = super::multimodal::into_chat(model::multimodal::Request {
         messages,
         modalities: vec!["text".into()],
@@ -274,8 +267,7 @@ fn multimodal_rejects_non_text_output_for_openai_compatible_adapter() {
         ..model::multimodal::Request::default()
     };
     assert_eq!(
-        super::multimodal::into_chat(request).unwrap_err().code,
-        "UNSUPPORTED"
+        super::multimodal::into_chat(request).unwrap_err().code.as_str(), "UNSUPPORTED"
     );
 }
 
@@ -299,8 +291,7 @@ fn deepseek_required_tool_choice_uses_explicit_thinking_options() {
     assert_eq!(
         encode_request(Kind::DeepSeek, &config, &request)
             .unwrap_err()
-            .code,
-        "UNSUPPORTED"
+            .code.as_str(), "UNSUPPORTED"
     );
     request
         .options
@@ -315,8 +306,7 @@ fn deepseek_required_tool_choice_uses_explicit_thinking_options() {
     assert_eq!(
         encode_request(Kind::DeepSeek, &config, &request)
             .unwrap_err()
-            .code,
-        "UNSUPPORTED"
+            .code.as_str(), "UNSUPPORTED"
     );
     request
         .options
@@ -365,10 +355,10 @@ fn vllm_options_and_reasoning_use_the_shared_chat_contract() {
     else {
         panic!()
     };
-    assert_eq!(message.content[0].r#type, "think");
-    assert_eq!(message.content[0].data["value"], "先分析问题");
-    assert_eq!(message.content[1].r#type, "text");
-    assert_eq!(message.content[1].data["value"], "这是答案");
+    assert_eq!(message.parts[0].r#type, "think");
+    assert_eq!(message.parts[0].data["value"], "先分析问题");
+    assert_eq!(message.parts[1].r#type, "text");
+    assert_eq!(message.parts[1].data["value"], "这是答案");
 }
 
 #[test]
@@ -388,7 +378,7 @@ fn provider_options_are_forwarded_and_reserved_fields_are_rejected() {
         ..Default::default()
     };
     let error = encode_request(Kind::OpenAI, &config, &request).unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert_eq!(error.details.as_deref(), Some("field=messages"));
 }
 
@@ -412,7 +402,7 @@ fn embed_options_are_forwarded_and_reserved_fields_are_rejected() {
         options: Map::from_iter([("input".into(), json!("other"))]),
     };
     let error = encode_embed_request(Kind::OpenAI, &config, &request).unwrap_err();
-    assert_eq!(error.code, "INVALID_ARGUMENTS");
+    assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert_eq!(error.details.as_deref(), Some("field=input"));
 }
 
@@ -428,8 +418,7 @@ fn malformed_stream_tool_fields_and_nonassistant_role_are_rejected() {
             Accumulator::new(Map::new())
                 .delta(&json!({"choices":[{"index":0,"delta":delta}]}))
                 .unwrap_err()
-                .code,
-            "INVALID_RESPONSE"
+                .code.as_str(), "INVALID_RESPONSE"
         );
     }
 }
@@ -468,7 +457,7 @@ fn json_object_fallback_and_usage_missing_values_remain_explicit() {
             panic!()
         };
         assert_eq!(json!(message.values), expected);
-        assert_eq!(message.content[0].data["value"], content);
+        assert_eq!(message.parts[0].data["value"], content);
         assert!(usage.is_none());
     }
     let usage = parse_usage(Some(&json!({"prompt_tokens":3,"completion_tokens":2})))
@@ -478,15 +467,14 @@ fn json_object_fallback_and_usage_missing_values_remain_explicit() {
     assert_eq!(
         parse_usage(Some(&json!({"prompt_tokens":-1})))
             .unwrap_err()
-            .code,
-        "INVALID_RESPONSE"
+            .code.as_str(), "INVALID_RESPONSE"
     );
 }
 
 #[test]
 fn named_tool_choice_and_deepseek_reasoning_history_are_translated() {
     let mut history = Message::new(Role::Assistant);
-    history.content = vec![
+    history.parts = vec![
         Part {
             r#type: "think".into(),
             data: part_data(json!({"value":"先查数据"})),

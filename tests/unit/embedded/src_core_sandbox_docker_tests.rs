@@ -209,7 +209,7 @@ async fn failed_command_is_direct_error_and_still_cleaned() {
         .execute(request(), &Cancellation::new())
         .await
         .unwrap_err();
-    assert_eq!(error.code, "EXECUTION_FAILED");
+    assert_eq!(error.code.as_str(), "EXECUTION_FAILED");
     assert!(error.details.unwrap().contains("bad command"));
     assert!(fixture.log().contains("rm\n--force"));
 }
@@ -223,8 +223,7 @@ async fn invalid_create_id_does_not_prevent_labelled_cleanup() {
             .execute(request(), &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "INVALID_RESPONSE"
+            .code.as_str(), "INVALID_RESPONSE"
     );
     assert!(fixture.log().contains("rm\n--force"));
 }
@@ -239,8 +238,7 @@ async fn output_is_bounded_and_container_is_cleaned() {
             .execute(request(), &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "OUTPUT_LIMIT"
+            .code.as_str(), "OUTPUT_LIMIT"
     );
     assert!(fixture.log().contains("rm\n--force"));
 }
@@ -260,8 +258,7 @@ async fn timeout_stops_waiting_and_removes_actual_container() {
             )
             .await
             .unwrap_err()
-            .code,
-        "TIMEOUT"
+            .code.as_str(), "TIMEOUT"
     );
     assert!(fixture.log().contains("start\n"));
     assert!(fixture.log().contains("rm\n--force"));
@@ -282,8 +279,7 @@ async fn timeout_during_create_cleans_owned_container_without_starting_it() {
             )
             .await
             .unwrap_err()
-            .code,
-        "TIMEOUT"
+            .code.as_str(), "TIMEOUT"
     );
     assert!(!fixture.log().contains("start\n"));
     assert!(fixture.log().contains("rm\n--force"));
@@ -306,7 +302,7 @@ async fn cancellation_during_command_performs_independent_cleanup() {
         cancellation.cancel();
     };
     let (result, ()) = futures_util::join!(result, cancel);
-    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
     assert!(fixture.log().contains("rm\n--force"));
 }
 
@@ -349,8 +345,7 @@ async fn cleanup_never_removes_a_foreign_container() {
             .execute(request(), &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "PERMISSION_DENIED"
+            .code.as_str(), "PERMISSION_DENIED"
     );
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(!fixture.log().contains("rm\n"));
@@ -365,8 +360,7 @@ async fn unavailable_docker_is_not_replaced_by_host_execution() {
             .execute(request(), &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "UNAVAILABLE"
+            .code.as_str(), "UNAVAILABLE"
     );
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(!fixture.log().contains("start\n"));
@@ -384,8 +378,7 @@ async fn pre_cancel_and_invalid_request_do_not_start_docker() {
             .execute(request(), &cancellation)
             .await
             .unwrap_err()
-            .code,
-        "CANCELLED"
+            .code.as_str(), "CANCELLED"
     );
     let mut input = request();
     input.operation = "unregistered".into();
@@ -394,8 +387,7 @@ async fn pre_cancel_and_invalid_request_do_not_start_docker() {
             .execute(input, &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "UNSUPPORTED"
+            .code.as_str(), "UNSUPPORTED"
     );
     let mut input = request();
     input.input = json!({"args":[]});
@@ -404,8 +396,7 @@ async fn pre_cancel_and_invalid_request_do_not_start_docker() {
             .execute(input, &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "INVALID_ARGUMENTS"
+            .code.as_str(), "INVALID_ARGUMENTS"
     );
     assert!(fixture.log().is_empty());
 }
@@ -417,8 +408,7 @@ fn configuration_and_runtime_dependency_are_explicit() {
     assert_eq!(
         futures_executor::block_on(fixture.docker().execute(request(), &Cancellation::new()))
             .unwrap_err()
-            .code,
-        "UNAVAILABLE"
+            .code.as_str(), "UNAVAILABLE"
     );
     assert!(fixture.log().is_empty());
 }

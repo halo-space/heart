@@ -58,7 +58,7 @@ fn retry_applies_budget_and_never_retries_permanent_errors() {
             },
             &Cancellation::new(),
         ));
-        assert_eq!(result.unwrap_err().code, code);
+        assert_eq!(result.unwrap_err().code.as_str(), code);
         assert_eq!(count.load(Ordering::SeqCst), expected);
     }
 }
@@ -111,7 +111,7 @@ async fn retry_cancellation_wakes_pending_operation() {
     )
     .await
     .unwrap();
-    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
     cancel_task.await.unwrap();
 }
 
@@ -145,7 +145,7 @@ async fn retry_backoff_is_cancellable_without_next_invocation() {
     )
     .await
     .unwrap();
-    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
     assert_eq!(count.load(Ordering::SeqCst), 1);
     task.await.unwrap();
 }
@@ -163,7 +163,7 @@ fn cancelled_retry_does_not_enter_user_operation() {
         &cancellation,
     ))
     .unwrap_err();
-    assert_eq!(error.code, "CANCELLED");
+    assert_eq!(error.code.as_str(), "CANCELLED");
 }
 
 #[test]
@@ -260,7 +260,8 @@ fn permission_rejects_empty_requests_and_pre_cancelled_calls() {
     assert_eq!(
         block_on(policy.check(&Request::default(), &Cancellation::new()))
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "INVALID_ARGUMENTS"
     );
     let cancel = Cancellation::new();
@@ -268,7 +269,8 @@ fn permission_rejects_empty_requests_and_pre_cancelled_calls() {
     assert_eq!(
         block_on(policy.check(&Request::default(), &cancel))
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
 }
@@ -294,7 +296,8 @@ async fn permission_pending_policy_can_be_cancelled() {
             .await
             .unwrap()
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
     task.await.unwrap();
@@ -344,7 +347,8 @@ async fn local_workspace_reads_overwrites_and_physically_deletes() {
             .read("mcp/config.json", &cancel)
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "NOT_FOUND"
     );
     assert_eq!(std::fs::read_dir(dir.0.join("mcp")).unwrap().count(), 0);
@@ -370,7 +374,8 @@ async fn local_workspace_rejects_traversal_absolute_and_directory_delete() {
                 .write(path, vec![], &cancel)
                 .await
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -391,7 +396,12 @@ async fn local_workspace_rejects_symlink_resource_and_parent() {
     let cancel = Cancellation::new();
     for path in ["link/secret", "file"] {
         assert_eq!(
-            workspace.read(path, &cancel).await.unwrap_err().code,
+            workspace
+                .read(path, &cancel)
+                .await
+                .unwrap_err()
+                .code
+                .as_str(),
             "PERMISSION_DENIED"
         );
         assert_eq!(
@@ -399,11 +409,17 @@ async fn local_workspace_rejects_symlink_resource_and_parent() {
                 .write(path, b"change".to_vec(), &cancel)
                 .await
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "PERMISSION_DENIED"
         );
         assert_eq!(
-            workspace.delete(path, &cancel).await.unwrap_err().code,
+            workspace
+                .delete(path, &cancel)
+                .await
+                .unwrap_err()
+                .code
+                .as_str(),
             "PERMISSION_DENIED"
         );
     }
@@ -425,7 +441,8 @@ async fn local_workspace_cancelled_write_preserves_original() {
             .write("original", b"overwrite".to_vec(), &cancel)
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
     assert_eq!(std::fs::read(dir.0.join("original")).unwrap(), b"keep");
@@ -450,7 +467,12 @@ async fn local_workspace_returns_owned_data_and_physically_deletes_records() {
     );
     workspace.delete("notes", &cancel).await.unwrap();
     assert_eq!(
-        workspace.delete("notes", &cancel).await.unwrap_err().code,
+        workspace
+            .delete("notes", &cancel)
+            .await
+            .unwrap_err()
+            .code
+            .as_str(),
         "NOT_FOUND"
     );
 }
@@ -495,7 +517,10 @@ fn history_requires_explicit_ownership_and_validates_options() {
             .unwrap()
             .remove(field);
         assert_eq!(
-            block_on(store.list(option, &cancel)).unwrap_err().code,
+            block_on(store.list(option, &cancel))
+                .unwrap_err()
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -508,7 +533,10 @@ fn history_requires_explicit_ownership_and_validates_options() {
         let mut option = options();
         option.extend(invalid.as_object().unwrap().clone());
         assert_eq!(
-            block_on(store.list(option, &cancel)).unwrap_err().code,
+            block_on(store.list(option, &cancel))
+                .unwrap_err()
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -561,7 +589,10 @@ fn history_is_filtered_ordered_paginated_and_time_bounded() {
     assert!(block_on(store.list(option, &cancel)).unwrap().is_empty());
     cancel.cancel();
     assert_eq!(
-        block_on(store.list(options(), &cancel)).unwrap_err().code,
+        block_on(store.list(options(), &cancel))
+            .unwrap_err()
+            .code
+            .as_str(),
         "CANCELLED"
     );
 }

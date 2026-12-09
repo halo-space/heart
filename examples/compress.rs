@@ -10,14 +10,14 @@ use halo::{
     agent::core,
     agent::core::provider::openai::OpenAI,
     agent::message::Role,
-    agent::model::{chat, content::part::Part},
+    agent::model::{chat, parts::Part},
     agent::prompt,
 };
 use serde_json::{Map, json};
 
 fn text(role: Role, value: &str) -> Message {
     let mut message = Message::new(role);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value":value}).as_object().unwrap().clone(),
         mime_type: None,

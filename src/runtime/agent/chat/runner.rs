@@ -46,7 +46,7 @@ pub(crate) type CheckpointSave = Backend;
 
 #[doc(hidden)]
 pub struct ToolBatchConfig {
-    pub interaction: Option<crate::runtime::agent::reply::Handle>,
+    pub interaction: Option<crate::runtime::reply::Handle>,
     pub relay: Option<crate::runtime::agent::subagent::Relay>,
     pub steps: Arc<Mutex<Vec<Step>>>,
     pub dispatch: Arc<Dispatch>,
@@ -69,14 +69,14 @@ struct ToolExecution {
     metadata: Map<String, Value>,
     cancellation: Cancellation,
     steps: Arc<Mutex<Vec<Step>>>,
-    interaction: Option<crate::runtime::agent::reply::Handle>,
+    interaction: Option<crate::runtime::reply::Handle>,
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
     trace: TraceRoot,
 }
 
 pub(crate) struct EventsConfig<S> {
     pub(super) completion: Option<crate::runtime::agent::completion::State>,
-    pub(super) interaction: Option<crate::runtime::agent::reply::Handle>,
+    pub(super) interaction: Option<crate::runtime::reply::Handle>,
     pub(super) steps: Arc<Mutex<Vec<Step>>>,
     pub(super) provider_factory: ProviderFactory<S>,
     pub(super) dispatch: Option<Dispatch>,
@@ -85,7 +85,7 @@ pub(crate) struct EventsConfig<S> {
     pub(super) evaluator: Option<EvaluatorHandle>,
     pub(super) checkpoint: Option<CheckpointSave>,
     pub(super) input: Input,
-    pub(super) checkpoint_id: Option<i64>,
+    pub(super) checkpoint_id: Option<(i64, i64)>,
     pub(super) metadata: Map<String, Value>,
     pub(super) messages: Messages,
     pub(super) max_concurrency: usize,
@@ -137,13 +137,18 @@ pub(crate) async fn prepare_model(
     .await
 }
 
-pub(crate) fn checkpoint_id(metadata: &Map<String, Value>) -> Result<i64, Error> {
-    let id = metadata
+pub(crate) fn checkpoint_id(metadata: &Map<String, Value>) -> Result<(i64, i64), Error> {
+    let session_id = metadata
+        .get("session_id")
+        .and_then(Value::as_i64)
+        .filter(|value| *value > 0)
+        .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "checkpoint requires session_id"))?;
+    let chat_id = metadata
         .get("chat_id")
         .and_then(Value::as_i64)
         .filter(|value| *value > 0)
         .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "checkpoint requires chat_id"))?;
-    Ok(id)
+    Ok((session_id, chat_id))
 }
 
 #[doc(hidden)]
@@ -160,7 +165,7 @@ pub fn initial_messages(
         .filter(|prompt| !prompt.trim().is_empty())
         .unwrap_or("You are a helpful assistant.");
     let mut message = Message::new(Role::System);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: part_data(serde_json::json!({ "value": prompt })),
         mime_type: None,
@@ -175,8 +180,8 @@ fn collect_delta(partial: &mut Message, delta: &Message) {
     if delta.usage.is_some() {
         partial.usage = delta.usage.clone();
     }
-    for part in &delta.content {
-        let last = partial.content.last_mut();
+    for part in &delta.parts {
+        let last = partial.parts.last_mut();
         if matches!(part.r#type.as_str(), "text" | "think")
             && let Some(last) = last
             && last.r#type == part.r#type
@@ -188,7 +193,7 @@ fn collect_delta(partial: &mut Message, delta: &Message) {
             let joined = format!("{left}{right}");
             last.data["value"] = serde_json::Value::String(joined);
         } else {
-            partial.content.push(part.clone());
+            partial.parts.push(part.clone());
         }
     }
     partial.values.extend(delta.values.clone());
@@ -198,7 +203,7 @@ fn collect_delta(partial: &mut Message, delta: &Message) {
 pub(crate) fn estimate_output_tokens(message: &Message) -> u64 {
     crate::components::model::chat::estimate_tokens(
         message
-            .content
+            .parts
             .iter()
             .map(crate::components::model::chat::part_bytes)
             .sum(),

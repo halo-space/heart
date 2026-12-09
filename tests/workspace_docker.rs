@@ -294,7 +294,8 @@ async fn shared_files_and_default_tools() {
         run(&capabilities, "read", json!({"path":"result.txt"}))
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "NOT_FOUND"
     );
     assert_eq!(count("create"), 1);
@@ -335,7 +336,8 @@ async fn literal_paths_and_binary_data() {
         run(&capabilities, "read", json!({"path":path}))
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "INVALID_ARGUMENTS"
     );
     run(
@@ -351,7 +353,11 @@ async fn literal_paths_and_binary_data() {
             args["content"] = json!("no");
         }
         assert_eq!(
-            run(&capabilities, name, args).await.unwrap_err().code,
+            run(&capabilities, name, args)
+                .await
+                .unwrap_err()
+                .code
+                .as_str(),
             "PERMISSION_DENIED"
         );
     }
@@ -396,7 +402,12 @@ async fn concurrent_init_and_isolated_workspaces() {
     first.close().await.unwrap();
     assert_eq!(count("rm"), 2);
     assert_eq!(
-        first.read("a", &cancellation).await.unwrap_err().code,
+        first
+            .read("a", &cancellation)
+            .await
+            .unwrap_err()
+            .code
+            .as_str(),
         "UNAVAILABLE"
     );
     assert_eq!(count("create"), 2);
@@ -408,7 +419,8 @@ async fn failures_do_not_recreate_environment() {
         run(&capabilities, "read", json!({"path":"missing"}))
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "NOT_FOUND"
     );
     let error = run(
@@ -418,7 +430,7 @@ async fn failures_do_not_recreate_environment() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.code, "EXECUTION_FAILED");
+    assert_eq!(error.code.as_str(), "EXECUTION_FAILED");
     assert!(error.details.unwrap().contains("failed"));
     assert_eq!(
         run(&capabilities, "read", json!({"path":"kept"}))
@@ -433,7 +445,8 @@ async fn failures_do_not_recreate_environment() {
         run(&capabilities, "read", json!({"path":"kept"}))
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "RESOURCE_EXHAUSTED"
     );
     assert_eq!(count("rm"), 1);
@@ -441,7 +454,8 @@ async fn failures_do_not_recreate_environment() {
         run(&capabilities, "read", json!({"path":"kept"}))
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "UNAVAILABLE"
     );
     assert_eq!(count("create"), 1);
@@ -449,7 +463,7 @@ async fn failures_do_not_recreate_environment() {
     std::fs::write(state().join("create_fail"), "").unwrap();
     let workspace = Docker::new(config()).unwrap();
     let error = workspace.read("x", &Cancellation::new()).await.unwrap_err();
-    assert_eq!(error.code, "UNAVAILABLE");
+    assert_eq!(error.code.as_str(), "UNAVAILABLE");
     assert!(!format!("{error:?}").contains("ENV_SECRET"));
     assert_eq!(count("rm"), 2);
 }
@@ -471,7 +485,8 @@ async fn timeout_and_cancellation_close_owned_environment() {
             .read("a", &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "TIMEOUT"
     );
     assert_eq!(count("rm"), 1);
@@ -490,14 +505,15 @@ async fn timeout_and_cancellation_close_owned_environment() {
         cancellation.cancel();
     };
     let (result, ()) = tokio::join!(pending, cancel);
-    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
     assert_eq!(count("rm"), 2);
     assert_eq!(
         workspace
             .read("a", &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "UNAVAILABLE"
     );
 }
@@ -521,7 +537,7 @@ async fn cancelled_lock_wait_does_not_close_environment() {
             waiter.cancel();
         };
         let (result, ()) = tokio::join!(waiting, cancel);
-        assert_eq!(result.unwrap_err().code, "CANCELLED");
+        assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
         assert_eq!(count("rm"), 0);
         std::fs::remove_file(state().join("wait")).unwrap();
     };
@@ -544,7 +560,12 @@ async fn drop_in_flight_future_cleans_up() {
     drop(future);
     wait_for_removal().await;
     assert_eq!(
-        workspace.read("x", &cancellation).await.unwrap_err().code,
+        workspace
+            .read("x", &cancellation)
+            .await
+            .unwrap_err()
+            .code
+            .as_str(),
         "UNAVAILABLE"
     );
     assert_eq!(count("create"), 1);
@@ -569,7 +590,7 @@ async fn foreign_resource_is_never_removed() {
         .unwrap();
     std::fs::write(state().join("foreign"), "").unwrap();
     assert_eq!(
-        workspace.close().await.unwrap_err().code,
+        workspace.close().await.unwrap_err().code.as_str(),
         "PERMISSION_DENIED"
     );
     assert_eq!(count("rm"), 0);
@@ -722,7 +743,12 @@ async fn pre_cancel_and_invalid_arguments_are_no_io() {
     let cancellation = Cancellation::new();
     cancellation.cancel();
     assert_eq!(
-        workspace.read("x", &cancellation).await.unwrap_err().code,
+        workspace
+            .read("x", &cancellation)
+            .await
+            .unwrap_err()
+            .code
+            .as_str(),
         "CANCELLED"
     );
     for path in ["../x", "/tmp/x", "a/../x", "a//x", "a/./x", ""] {
@@ -731,7 +757,8 @@ async fn pre_cancel_and_invalid_arguments_are_no_io() {
                 .read(path, &Cancellation::new())
                 .await
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -744,7 +771,8 @@ async fn pre_cancel_and_invalid_arguments_are_no_io() {
         )
         .await
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "INVALID_ARGUMENTS"
     );
     assert!(operations().is_empty());
@@ -771,7 +799,8 @@ async fn limits_and_startup_failure() {
             .read("x", &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "UNAVAILABLE"
     );
     assert_eq!(count("rm"), 1);
@@ -787,7 +816,8 @@ async fn limits_and_startup_failure() {
         )
         .await
         .unwrap_err()
-        .code,
+        .code
+        .as_str(),
         "OUTPUT_LIMIT"
     );
     assert_eq!(count("rm"), 2);
@@ -795,7 +825,8 @@ async fn limits_and_startup_failure() {
         run(&capabilities, "read", json!({"path":"x"}))
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "UNAVAILABLE"
     );
     assert_eq!(count("create"), 2);
@@ -952,12 +983,13 @@ async fn docker_workspace_real_cancellation_smoke() {
     };
     let (result, ()) = tokio::join!(command, cancel);
     real_removal(&id).await;
-    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
     assert_eq!(
         run(&capabilities, "read", json!({"path":"started"}))
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "UNAVAILABLE"
     );
     assert_eq!(

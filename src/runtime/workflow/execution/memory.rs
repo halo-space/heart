@@ -1,6 +1,7 @@
 //! Workflow memory lifecycle: begin, resume, and close the short-memory record.
 
 use super::*;
+use crate::components::message::Role;
 
 impl Engine {
     pub(super) async fn begin_memory(
@@ -14,7 +15,11 @@ impl Engine {
         if self.memory_execute.is_some() {
             return Ok(());
         }
-        let input = messages_to_agent_input(initial_messages);
+        let input = current_message(initial_messages).map(|message| {
+            message
+                .map(crate::components::payload::from_message)
+                .unwrap_or_default()
+        })?;
         let run = if self.state.initial.is_some() {
             memory
                 .resume_for(input, crate::memory::short::Type::Workflow, cancellation)
@@ -39,9 +44,9 @@ impl Engine {
             return Ok(());
         };
         let status = match result {
-            Err(error) if error.code == "WAITING" => return Ok(()),
+            Err(error) if error.code == crate::ErrorCode::Waiting => return Ok(()),
             Ok(_) => crate::memory::short::chat::Status::Completed,
-            Err(error) if error.code == "CANCELLED" => {
+            Err(error) if error.code == crate::ErrorCode::Cancelled => {
                 crate::memory::short::chat::Status::Cancelled
             }
             Err(_) => crate::memory::short::chat::Status::Failed,

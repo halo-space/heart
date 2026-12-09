@@ -187,7 +187,7 @@ fn business_before_error_keeps_original_native_facts() {
             &Cancellation::new(),
         )
         .await;
-        assert!(matches!(result, Err(Failure::Tool(error)) if error.code == "INVALID_ARGUMENTS"));
+        assert!(matches!(result, Err(Failure::Tool(error)) if error.code.as_str() == "INVALID_ARGUMENTS"));
         assert_eq!(saved, original);
         assert_eq!(*log.lock().unwrap(), ["authorize:Beijing", "before"]);
     });
@@ -213,7 +213,7 @@ fn permission_middleware_error_is_control_failure_not_tool_feedback() {
             &Cancellation::new(),
         )
         .await;
-        assert!(matches!(result, Err(Failure::Middleware(error)) if error.code == "BACKEND"));
+        assert!(matches!(result, Err(Failure::Middleware(error)) if error.code.as_str() == "BACKEND"));
         assert!(log.lock().unwrap().is_empty());
     });
 }
@@ -236,7 +236,7 @@ fn failed_native_handoff_is_control_failure_without_second_authorization() {
             &Cancellation::new(),
         )
         .await;
-        assert!(matches!(result, Err(Failure::Middleware(error)) if error.code == "BACKEND"));
+        assert!(matches!(result, Err(Failure::Middleware(error)) if error.code.as_str() == "BACKEND"));
         assert_eq!(*log.lock().unwrap(), ["authorize:Beijing", "before"]);
         assert_eq!(saved.stage.as_deref(), Some("before"));
         assert_eq!(saved.call, Some(call));

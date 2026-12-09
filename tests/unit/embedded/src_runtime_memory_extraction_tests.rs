@@ -1,6 +1,6 @@
 use super::*;
 use crate::memory::long::Store as MemoryStore;
-use crate::{Message, core::memory::long::Memory, model::content::part::Part};
+use crate::{Message, core::memory::long::Memory, model::parts::Part};
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -130,7 +130,7 @@ impl memory::extraction::Extractor for Extractor {
             input
                 .0
                 .iter()
-                .all(|m| m.content.iter().all(|p| p.r#type == "text")
+                .all(|m| m.parts.iter().all(|p| p.r#type == "text")
                     && m.values.is_empty()
                     && m.metadata.is_empty()
                     && m.usage.is_none())
@@ -277,15 +277,15 @@ fn setup(
     let component = crate::runtime::memory::extraction::Configured::new(extractor);
     let jobs = Arc::new(Jobs::default());
     let mut message = Message::new(Role::Assistant);
-    message.content = vec![
+    message.parts = vec![
         Part {
             r#type: "text".into(),
-            data: crate::components::model::content::part::object(json!({"value":"answer"})),
+            data: crate::components::model::parts::object(json!({"value":"answer"})),
             mime_type: None,
         },
         Part {
             r#type: "think".into(),
-            data: crate::components::model::content::part::object(
+            data: crate::components::model::parts::object(
                 json!({"value":"private thinking"}),
             ),
             mime_type: None,
@@ -381,8 +381,7 @@ async fn extraction_failure_retries_only_extraction_from_retained_input() {
         resume(jobs.clone(), 9, &c, &store, next_id, &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "TRANSPORT"
+            .code.as_str(), "TRANSPORT"
     );
     assert_eq!(ids.load(Ordering::SeqCst), 1000);
     assert!(jobs.contains(9));
@@ -446,8 +445,7 @@ async fn conflict_rereads_latest_and_remerges_without_reextracting() {
         resume(jobs.clone(), 9, &c, &store, next_id, &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "CONFLICT"
+            .code.as_str(), "CONFLICT"
     );
     resume(jobs.clone(), 9, &c, &store, next_id, &Cancellation::new())
         .await
@@ -530,8 +528,7 @@ async fn invalid_shape_never_writes_any_type() {
         resume(jobs.clone(), 9, &c, &store, next_id, &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "INVALID_RESPONSE"
+            .code.as_str(), "INVALID_RESPONSE"
     );
     assert_eq!(store.writes.load(Ordering::SeqCst), 0);
     assert_eq!(ids.load(Ordering::SeqCst), 1000);
@@ -547,8 +544,7 @@ async fn cancellation_preserves_work_without_allocating_ids() {
         resume(jobs.clone(), 9, &c, &store, next_id, &cancel)
             .await
             .unwrap_err()
-            .code,
-        "CANCELLED"
+            .code.as_str(), "CANCELLED"
     );
     assert_eq!(extractor.calls.load(Ordering::SeqCst), 0);
     assert_eq!(ids.load(Ordering::SeqCst), 1000);
@@ -566,8 +562,7 @@ async fn invalid_id_fails_without_store_writes() {
         resume(jobs, 9, &c, &store, || 0, &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "INVALID_ARGUMENTS"
+            .code.as_str(), "INVALID_ARGUMENTS"
     );
     assert_eq!(store.writes.load(Ordering::SeqCst), 0);
 }
@@ -579,8 +574,7 @@ async fn no_implicit_embed_or_vector_downgrade() {
         resume(jobs.clone(), 9, &c, &store, next_id, &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
-        "INVALID_ARGUMENTS"
+            .code.as_str(), "INVALID_ARGUMENTS"
     );
     assert!(jobs.contains(9));
     assert!(

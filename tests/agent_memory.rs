@@ -17,7 +17,7 @@ use halo::{
     agent::message::Role,
     agent::model::{
         chat::{self as model_chat, Chat, Request},
-        content::part::Part,
+        parts::Part,
         token::Usage,
     },
     agent::tool::{Call, Tool, ToolDefinition},
@@ -249,7 +249,7 @@ fn config(value: session::Session, state: &State) -> memory::Config<impl memory:
 }
 fn text(role: Role, value: &str) -> Message {
     let mut message = Message::new(role);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value":value}).as_object().unwrap().clone(),
         mime_type: None,
@@ -369,7 +369,7 @@ fn values(model: &Model, index: usize) -> Vec<String> {
         .messages
         .as_slice()
         .iter()
-        .flat_map(|message| &message.content)
+        .flat_map(|message| &message.parts)
         .filter_map(|part| {
             part.data
                 .get("value")
@@ -562,7 +562,7 @@ fn invalid_scopes_fail_build_without_reading_backends() {
             .build()
             .err()
             .unwrap();
-        assert_eq!(error.code, "INVALID_ARGUMENTS");
+        assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
         assert!(state.calls.lock().unwrap().is_empty());
     }
 }
@@ -584,7 +584,8 @@ fn configured_memory_requires_exact_i64_business_metadata_before_io() {
                 block_on(agent.run(101, 999, question, true, Cancellation::new()))
                     .err()
                     .unwrap()
-                    .code,
+                    .code
+                    .as_str(),
                 "INVALID_ARGUMENTS"
             );
             assert!(state.calls.lock().unwrap().is_empty());
@@ -603,7 +604,8 @@ fn configured_memory_requires_exact_i64_business_metadata_before_io() {
             block_on(agent.run(session_id, chat_id, input(), true, Cancellation::new()))
                 .err()
                 .unwrap()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
         assert!(state.calls.lock().unwrap().is_empty());
@@ -631,7 +633,8 @@ fn mismatched_session_identity_stops_before_history_and_model() {
             block_on(agent.run(101, 999, input(), true, Cancellation::new()))
                 .err()
                 .unwrap()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
         assert_eq!(*state.calls.lock().unwrap(), ["session"]);
@@ -665,7 +668,8 @@ fn incorrect_backend_chat_filtering_is_not_trusted() {
             block_on(agent.run(101, 999, input(), true, Cancellation::new()))
                 .err()
                 .unwrap()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
         assert!(model.requests.lock().unwrap().is_empty());
@@ -688,7 +692,7 @@ fn backend_errors_are_direct_without_retries_or_prompt_injection() {
         let error = block_on(agent.run(101, 999, input(), true, Cancellation::new()))
             .err()
             .unwrap();
-        assert_eq!(error.code, "BACKEND");
+        assert_eq!(error.code.as_str(), "BACKEND");
         assert_eq!(error.message, "original backend error");
         assert_eq!(error.details.as_deref(), Some("original details"));
         assert_eq!(
@@ -798,7 +802,8 @@ fn malformed_or_unresolved_summary_coverage_is_not_silently_replayed() {
             block_on(agent.run(101, 999, input(), true, Cancellation::new()))
                 .err()
                 .unwrap()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -844,7 +849,8 @@ fn wrong_long_scope_or_type_never_reaches_the_model() {
         block_on(agent.run(101, 999, input(), true, Cancellation::new()))
             .err()
             .unwrap()
-            .code,
+            .code
+            .as_str(),
         "INVALID_ARGUMENTS"
     );
     assert!(model.requests.lock().unwrap().is_empty());
@@ -953,7 +959,7 @@ fn react_model_iterations_reuse_one_initial_memory_snapshot() {
             .messages
             .as_slice()
             .iter()
-            .flat_map(|message| &message.content)
+            .flat_map(|message| &message.parts)
             .filter_map(|part| part.data.get("value").and_then(Value::as_str))
             .all(|value| value != "new concurrent history")
     }));

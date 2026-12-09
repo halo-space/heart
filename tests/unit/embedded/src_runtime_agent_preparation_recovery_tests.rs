@@ -301,11 +301,10 @@ async fn waiting_preparation_resumes_only_unfinished_methods_without_consuming_f
             .await
             .unwrap();
             assert_eq!(
-                first.last().unwrap().as_ref().unwrap_err().code,
-                "WAITING",
+                first.last().unwrap().as_ref().unwrap_err().code.as_str(), "WAITING",
                 "{react}/{stage:?}"
             );
-            let saved = checkpoint.load(1001, &Cancellation::new()).await.unwrap();
+            let saved = checkpoint.load(4, 1001, &Cancellation::new()).await.unwrap();
             assert_eq!(saved["status"], "waiting");
             assert_eq!(saved["query"], serde_json::to_value(input()).unwrap());
             assert_eq!(
@@ -365,7 +364,7 @@ async fn waiting_preparation_resumes_only_unfinished_methods_without_consuming_f
                 "{json}"
             );
             assert_eq!(
-                checkpoint.load(1001, &Cancellation::new()).await.unwrap()["status"],
+                checkpoint.load(4, 1001, &Cancellation::new()).await.unwrap()["status"],
                 "succeeded"
             );
         }
@@ -400,14 +399,14 @@ async fn preparation_failures_and_cancellation_close_the_original_chat_and_check
                         Err(error) => error,
                         Ok(events) => events.into_iter().find_map(Result::err).unwrap(),
                     };
-                    assert_eq!(error.code, "BACKEND");
+                    assert_eq!(error.code.as_str(), "BACKEND");
                     assert_eq!(error.details.as_deref(), Some("original details"));
                 } else {
                     assert!(
                         matches!(result.unwrap().last(), Some(Ok(Event::Complete { finish_reason: Some(reason), .. })) if reason == "cancelled")
                     );
                 }
-                let saved = checkpoint.load(1001, &Cancellation::new()).await.unwrap();
+                let saved = checkpoint.load(4, 1001, &Cancellation::new()).await.unwrap();
                 assert_eq!(
                     saved["status"],
                     if stop == Stop::Cancel {
@@ -451,7 +450,7 @@ async fn preparation_failures_and_cancellation_close_the_original_chat_and_check
                     "terminal replay must not rerun preparation"
                 );
                 assert_eq!(
-                    checkpoint.load(1001, &Cancellation::new()).await.unwrap(),
+                    checkpoint.load(4, 1001, &Cancellation::new()).await.unwrap(),
                     saved
                 );
             }
@@ -476,7 +475,7 @@ async fn invalid_preparation_is_rejected_before_hooks_or_memory_writeback() {
         )
         .await
         .unwrap();
-        let original = checkpoint.load(1001, &Cancellation::new()).await.unwrap();
+        let original = checkpoint.load(4, 1001, &Cancellation::new()).await.unwrap();
         let mut foreign_input = original["preparation"]["input"].clone();
         foreign_input["metadata"]["agent_id"] = json!(999);
         for invalid in [
@@ -492,7 +491,7 @@ async fn invalid_preparation_is_rejected_before_hooks_or_memory_writeback() {
                 .unwrap()
                 .extend(invalid.as_object().unwrap().clone());
             checkpoint
-                .save(1001, saved.clone(), &Cancellation::new())
+                .save(4, 1001, saved.clone(), &Cancellation::new())
                 .await
                 .unwrap();
             let error = run(
@@ -505,9 +504,9 @@ async fn invalid_preparation_is_rejected_before_hooks_or_memory_writeback() {
             )
             .await
             .unwrap_err();
-            assert_eq!(error.code, "INVALID_STATE");
+            assert_eq!(error.code.as_str(), "INVALID_STATE");
             assert_eq!(
-                checkpoint.load(1001, &Cancellation::new()).await.unwrap(),
+                checkpoint.load(4, 1001, &Cancellation::new()).await.unwrap(),
                 saved
             );
             assert_eq!(gate.hits.load(Ordering::SeqCst), 1);
@@ -558,8 +557,8 @@ async fn repeated_prompt_waits_keep_the_previous_successful_transformations() {
         )
         .await
         .unwrap();
-        assert!(matches!(result.last(), Some(Err(error)) if error.code == "WAITING"));
-        let saved = checkpoint.load(1001, &Cancellation::new()).await.unwrap();
+        assert!(matches!(result.last(), Some(Err(error)) if error.code.as_str() == "WAITING"));
+        let saved = checkpoint.load(4, 1001, &Cancellation::new()).await.unwrap();
         assert_eq!(saved["preparation"]["stage"], "after_prompt");
         assert_eq!(
             saved["preparation"]["prompt"],
@@ -688,20 +687,11 @@ fn attempt<'a>(snapshot: &'a Value, node: &str) -> &'a Value {
         .next()
         .unwrap()["attempts"][0]
 }
-fn workflow_input() -> Messages {
-    let mut message = Message::new(Role::User);
-    message.metadata = input().metadata;
-    message
-        .content
-        .push(halo::agent::model::content::part::Part {
-            r#type: "text".into(),
-            data: json!({"value":"original input"})
-                .as_object()
-                .unwrap()
-                .clone(),
-            mime_type: None,
-        });
-    Messages::new([message])
+fn workflow_input() -> Input {
+    Input {
+        metadata: input().metadata,
+        payload: vec![Payload::text("original input")],
+    }
 }
 #[tokio::test]
 #[ignore = "requires the configured real VLLM model; run through scripts/test-real.sh"]
@@ -709,7 +699,7 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
     for react in [false, true] {
         let hooks = Isolated::default();
         let model = Model::live();
-        let runtime = super::tests::test_runtime(1001, graph(react, hooks.clone(), model.clone()))
+        let runtime = Runtime::with_compile(graph(react, hooks.clone(), model.clone()))
             .with_id_fn(ids);
         let events = runtime
             .run(1001, 1001, workflow_input(), true, Cancellation::new())
@@ -718,7 +708,7 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
             .collect::<Vec<_>>()
             .await;
         assert!(
-            matches!(events.last(), Some(Err(error)) if error.code == "WAITING"),
+            matches!(events.last(), Some(Err(error)) if error.code.as_str() == "WAITING"),
             "{events:?}"
         );
         let saved = runtime.snapshot().unwrap();

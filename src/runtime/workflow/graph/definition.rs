@@ -197,7 +197,6 @@ pub(super) struct CompileInner {
     pub(super) executors: BTreeMap<String, Arc<dyn ErasedNode>>,
     pub(super) graph_nodes: BTreeMap<String, Arc<Compile>>,
     pub(super) agents: BTreeMap<String, Arc<dyn ErasedAgent>>,
-    pub(super) codecs: BTreeMap<String, (bool, bool)>,
     pub(super) routes: BTreeMap<String, RouteFn>,
     pub(super) loops: BTreeMap<String, LoopFn>,
 }
@@ -236,14 +235,6 @@ impl Compile {
     #[doc(hidden)]
     pub fn executor(&self, node_id: &str) -> Option<Arc<dyn ErasedNode>> {
         self.inner.executors.get(node_id).cloned()
-    }
-
-    pub(crate) fn input_is_messages(&self, node_id: &str) -> bool {
-        self.inner.codecs.get(node_id).is_some_and(|codec| codec.0)
-    }
-
-    pub(crate) fn output_is_messages(&self, node_id: &str) -> bool {
-        self.inner.codecs.get(node_id).is_some_and(|codec| codec.1)
     }
 
     pub(crate) fn route(&self, node_id: &str, messages: &Messages) -> Result<Vec<String>, Error> {

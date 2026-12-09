@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::components::model::content::part::Part;
+use crate::components::model::parts::Part;
 use crate::components::model::token::Usage;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
@@ -19,7 +19,7 @@ pub enum Role {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 pub struct Message {
     pub role: Role,
-    pub content: Vec<Part>,
+    pub parts: Vec<Part>,
     pub values: Map<String, Value>,
     pub metadata: Map<String, Value>,
     pub usage: Option<Usage>,
@@ -29,7 +29,7 @@ impl Message {
     pub fn new(role: Role) -> Self {
         Self {
             role,
-            content: Vec::new(),
+            parts: Vec::new(),
             values: Map::new(),
             metadata: Map::new(),
             usage: None,
@@ -45,7 +45,7 @@ impl Message {
         Self {
             role: Role::Function,
             values,
-            content: Vec::new(),
+            parts: Vec::new(),
             metadata: Map::new(),
             usage: None,
         }

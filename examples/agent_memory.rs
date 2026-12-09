@@ -9,7 +9,7 @@ use halo::{
         short::{self, chat, session},
     },
     agent::message::Role,
-    agent::model::content::part::Part,
+    agent::model::parts::Part,
     agent::{self, Agent, Input, Payload},
 };
 use memory::long::Store as _;
@@ -43,7 +43,7 @@ async fn main() -> Result<(), Error> {
         )
         .await?;
     let mut answer = Message::new(Role::Assistant);
-    answer.content.push(Part {
+    answer.parts.push(Part {
         r#type: "text".into(),
         data: json!({"value":"北京今天晴。"}).as_object().unwrap().clone(),
         mime_type: None,

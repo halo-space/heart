@@ -18,12 +18,10 @@ fn embedding_dimensions_are_checked_against_supported_values() {
     }
 
     assert_eq!(
-        validate_dimensions(Some(255)).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        validate_dimensions(Some(255)).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
     assert_eq!(
-        validate_dimensions(Some(2049)).unwrap_err().code,
-        "INVALID_ARGUMENTS"
+        validate_dimensions(Some(2049)).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
     assert!(validate_dimensions(None).is_ok());
 }

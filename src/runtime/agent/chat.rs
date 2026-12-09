@@ -15,12 +15,12 @@ use serde_json::{Map, Value, json};
 use crate::Cancellation;
 use crate::cancellation::cancellable;
 use crate::components::agent::{Error, Input};
-use crate::components::agent_input::user_message;
 use crate::components::evaluation::{Evaluation, Evaluator};
 use crate::components::event::Event;
 use crate::components::message::{Message, Messages, Role};
 use crate::components::model::chat::{Chat, Request};
-use crate::components::model::content::part::{Part, object as part_data};
+use crate::components::model::parts::{Part, object as part_data};
+use crate::components::payload::user_message;
 use crate::components::tool::Call;
 use crate::components::{mcp::Server, skill::Skill};
 use crate::core::dispatch::{Dispatch, ToolInputs};
@@ -239,7 +239,7 @@ where
 }
 
 pub struct Agent<M> {
-    replies: crate::runtime::agent::reply::Hub,
+    replies: crate::runtime::reply::Hub,
     model: Arc<M>,
     system_prompt: Option<String>,
     dispatch: Option<Dispatch>,
@@ -323,11 +323,11 @@ where
         &self,
         session_id: i64,
         chat_id: i64,
-        response: Messages,
+        response: Input,
         cancellation: Cancellation,
     ) -> Result<(), Error> {
-        let input = crate::runtime::agent::identity::response(response, session_id, chat_id);
-        self.replies.submit(input, &cancellation)
+        let message = crate::runtime::agent::identity::response(response, session_id, chat_id)?;
+        self.replies.submit(message, &cancellation)
     }
 
     async fn run(
@@ -349,7 +349,7 @@ where
         if let Some(chat_id) = input.metadata.get("chat_id").and_then(Value::as_i64) {
             trace.property("chat_id", chat_id.to_string());
         }
-        let embedded_snapshot = crate::runtime::agent::scope::restore();
+        let embedded_snapshot = crate::runtime::agent::scope::load();
         let embedded = crate::runtime::agent::scope::active();
         if !embedded {
             self.replies.ensure_idle(&input.metadata)?;
@@ -374,7 +374,7 @@ where
         let mut restored_steps: Vec<Step> = Vec::new();
         let mut restored_pending_subagents = std::collections::BTreeMap::new();
         let mut restored_root = Root::default();
-        let mut restored_approvals = None;
+        let mut waiting_state = None;
         let mut embedded_waits = Vec::new();
         if let Some(snapshot) = embedded_snapshot {
             if !checkpoint_identity_matches(&snapshot, &input.metadata) {
@@ -383,8 +383,8 @@ where
                     "checkpoint belongs to a different Agent identity",
                 ));
             }
-            if crate::runtime::agent::scope::interaction().is_some_and(|run| run.is_restoring()) {
-                crate::runtime::agent::wait::validate(&snapshot)?;
+            if crate::runtime::agent::scope::interaction().is_some_and(|run| run.is_loading()) {
+                crate::runtime::wait::validate(&snapshot)?;
                 embedded_waits = snapshot
                     .get("waits")
                     .cloned()
@@ -408,7 +408,7 @@ where
             restored_usage = serde_json::from_value(snapshot["usage"].clone()).ok();
             restored_pending_subagents = checkpoint_pending_subagents(&snapshot)?;
             restored_query = Some(checkpoint_query(&snapshot)?);
-            preparation = crate::runtime::agent::preparation::State::restore(&snapshot)?;
+            preparation = crate::runtime::agent::preparation::State::load(&snapshot)?;
             completion = snapshot
                 .get("completion")
                 .filter(|value| !value.is_null())
@@ -417,10 +417,12 @@ where
                 .transpose()
                 .map_err(|_| Error::new("INVALID_STATE", "invalid Agent completion"))?;
             restored_steps = checkpoint_steps(&snapshot)?;
-            restored_root = Root::restore(&snapshot)?;
+            restored_root = Root::load(&snapshot)?;
         }
-        if let (Some(checkpoint), Some(id)) = (&checkpoint, checkpoint_id)
-            && let Some(snapshot) = checkpoint.load(id, cancellation.clone()).await?
+        if let (Some(checkpoint), Some((session_id, chat_id))) = (&checkpoint, checkpoint_id)
+            && let Some(snapshot) = checkpoint
+                .load(session_id, chat_id, cancellation.clone())
+                .await?
         {
             if !checkpoint_identity_matches(&snapshot, &input.metadata) {
                 return Err(Error::new(
@@ -428,16 +430,16 @@ where
                     "checkpoint belongs to a different Agent identity",
                 ));
             }
-            // A fresh run only rebuilds the waiting consumers. Replies are
+            // A fresh run only rebuilds the waiting handles. Replies are
             // submitted through `Agent::reply`, which consumes the FIFO head
             // without treating the run's original input as approval data.
-            restored_approvals = crate::runtime::agent::reply::prepare_pending(&snapshot)?;
+            waiting_state = crate::runtime::reply::waiting(&snapshot)?;
             restored_waiting = is_waiting_snapshot(&snapshot);
             if !restored_waiting
                 && snapshot
                     .get("query")
                     .is_some_and(|query| serde_json::to_value(&input).ok().as_ref() != Some(query))
-                && !crate::runtime::agent::reply::reply_duplicate(&snapshot, &input)?
+                && !crate::runtime::reply::duplicate()?
             {
                 return Err(Error::new(
                     "CONFLICT",
@@ -456,7 +458,7 @@ where
             restored_usage = serde_json::from_value(snapshot["usage"].clone()).ok();
             restored_pending_subagents = checkpoint_pending_subagents(&snapshot)?;
             restored_query = Some(checkpoint_query(&snapshot)?);
-            preparation = crate::runtime::agent::preparation::State::restore(&snapshot)?;
+            preparation = crate::runtime::agent::preparation::State::load(&snapshot)?;
             completion = snapshot
                 .get("completion")
                 .filter(|value| !value.is_null())
@@ -465,7 +467,7 @@ where
                 .transpose()
                 .map_err(|_| Error::new("INVALID_STATE", "invalid Agent completion"))?;
             restored_steps = checkpoint_steps(&snapshot)?;
-            restored_root = Root::restore(&snapshot)?;
+            restored_root = Root::load(&snapshot)?;
         }
         if let Some(state) = &preparation {
             state.validate(
@@ -501,12 +503,12 @@ where
         } else {
             Some(self.replies.start(original.metadata.clone())?)
         };
-        let restored_waits = restored_approvals
-            .map(|restore| {
+        let restored_waits = waiting_state
+            .map(|state| {
                 interaction
                     .as_ref()
-                    .expect("root restore interaction")
-                    .restore_approvals(restore)
+                    .expect("root reply interaction")
+                    .load(state)
             })
             .unwrap_or(embedded_waits);
         let restoring = restored_messages.is_some();
@@ -629,7 +631,7 @@ where
                             "model.error",
                             vec![
                                 ("status".into(), "failed".into()),
-                                ("error_code".into(), error.code.clone()),
+                                ("error_code".into(), error.code.to_string()),
                             ],
                         );
                         return Err(error);
@@ -800,14 +802,14 @@ where
                 if let Some(usage) = restored_usage {
                     events.run.settle(Some(usage));
                 }
-                if error.code == "CANCELLED" {
+                if error.code == crate::ErrorCode::Cancelled {
                     // Cancellation needs a terminal Complete even if dispatch
                     // has not yielded a stream. A bare stopped error cannot be
                     // replayed by the frozen terminal checkpoint contract.
                     let result = events.cancelled();
                     events.close(Ok(result));
                     Ok(events)
-                } else if error.code == "WAITING" {
+                } else if error.code == crate::ErrorCode::Waiting {
                     // Waiting is a saved, nonterminal run. Closing through the
                     // existing stream keeps Memory and embedded Workflow
                     // scenes consistent with waiting during Provider polling.

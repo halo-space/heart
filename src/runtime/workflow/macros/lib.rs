@@ -121,7 +121,7 @@ fn root() -> syn::Result<Tokens> {
     match crate_name("halo-agent") {
         Ok(FoundCrate::Itself) => Ok(quote!(::halo)),
         // Cargo exposes this package's explicit `[lib] name = "halo"` when
-        // the dependency has not been renamed by its consumer.
+        // the dependency has not been renamed by its caller.
         Ok(FoundCrate::Name(name)) if name == "halo_agent" => Ok(quote!(::halo)),
         Ok(FoundCrate::Name(name)) => {
             let name = syn::parse_str::<Ident>(&name)
@@ -591,7 +591,7 @@ fn check(io: &Io, value: Option<&Ident>, ty: Option<&Type>, root: &Tokens) -> To
         const _: fn() = || {
             #binding
             {
-            fn verify<#parameter: #root::agent::node::Node<#input, #output, #error>>(
+            fn verify<#parameter: #root::agent::node::Node<#error>>(
                 #value_argument
             ) {
                 let _: fn(
@@ -600,7 +600,7 @@ fn check(io: &Io, value: Option<&Ident>, ty: Option<&Type>, root: &Tokens) -> To
                 ) -> ::std::result::Result<
                     &mut #root::agent::workflow::builder::Builder,
                     #root::agent::workflow::GraphError,
-                > = #root::agent::workflow::builder::Builder::add_node::<#input, #output, #error, #parameter>;
+                > = #root::agent::workflow::builder::Builder::add_node::<#error, #parameter>;
             }
             #assertion
             }
@@ -610,6 +610,13 @@ fn check(io: &Io, value: Option<&Ident>, ty: Option<&Type>, root: &Tokens) -> To
 
 fn expand_function(function: ItemFn, root: &Tokens) -> syn::Result<Tokens> {
     let io = check_signature(&function.sig, false, false)?;
+    let Io { input, output, .. } = &io;
+    if quote!(#input).to_string() != "Message" || quote!(#output).to_string() != "Message" {
+        return Err(syn::Error::new(
+            function.sig.span(),
+            "node functions must receive and return the complete Message type",
+        ));
+    }
     let assertion = check(&io, Some(&function.sig.ident), None, root);
     Ok(quote!(#function #assertion))
 }
@@ -649,6 +656,12 @@ fn expand_impl(
         output,
         error,
     } = &io;
+    if quote!(#input).to_string() != "Message" || quote!(#output).to_string() != "Message" {
+        return Err(syn::Error::new(
+            selected.sig.span(),
+            "node methods must receive and return the complete Message type",
+        ));
+    }
     let ty = &implementation.self_ty;
     let result = if signal {
         quote!(<#ty>::#method(self, input, cancellation).await)
@@ -658,9 +671,9 @@ fn expand_impl(
     let assertion = check(&io, None, Some(ty), root);
     Ok(quote!(
         #implementation
-        impl #root::agent::node::Node<#input, #output, #error> for #ty {
-            async fn call(&self, input: #input, cancellation: #root::agent::Cancellation)
-                -> ::std::result::Result<#root::agent::node::Signal<#output>, #error>
+        impl #root::agent::node::Node<#error> for #ty {
+            async fn call(&self, input: #root::agent::Message, cancellation: #root::agent::Cancellation)
+                -> ::std::result::Result<#root::agent::node::Signal<#root::agent::Message>, #error>
             { #result }
         }
         #assertion

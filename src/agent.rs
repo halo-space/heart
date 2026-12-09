@@ -5,7 +5,7 @@
 //! consumed by those implementations.
 
 pub use crate::cancellation::Cancellation;
-pub use crate::components::agent::{Agent, Error, Input, Payload, Status, View};
+pub use crate::components::agent::{Agent, Error, ErrorCode, Input, Payload};
 pub use crate::components::goal;
 pub use crate::components::message::{Message, Messages};
 pub use crate::runtime::agent::subagent::SubAgent;
@@ -95,16 +95,7 @@ pub mod graph {
 
 /// Public waiting data and reply helpers used by channel integrations.
 pub mod wait {
-    pub use crate::runtime::agent::wait::*;
-}
-
-/// Agent-local state data exposed for diagnostics and checkpoint tooling.
-pub mod state {
-    pub use crate::runtime::agent::State;
-    pub use crate::runtime::agent::status::Status;
-    pub mod node {
-        pub use crate::runtime::agent::node::*;
-    }
+    pub use crate::runtime::wait::*;
 }
 
 /// Construct the default Chat Agent implementation.

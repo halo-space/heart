@@ -19,7 +19,7 @@ pub(crate) use components::compression;
 pub(crate) mod document {
     pub use crate::components::document::*;
 }
-pub(crate) use components::error::Error;
+pub(crate) use components::error::{Error, ErrorCode};
 pub(crate) use components::event;
 pub mod harness;
 pub(crate) use components::mcp;

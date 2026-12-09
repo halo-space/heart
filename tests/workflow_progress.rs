@@ -1,5 +1,5 @@
 use halo::agent::workflow::{Builder, Runtime, graph};
-use halo::agent::{Cancellation, Messages};
+use halo::agent::{Cancellation, Input};
 
 #[test]
 fn workflow_run_future_stays_bounded() {
@@ -8,7 +8,7 @@ fn workflow_run_future_stays_bounded() {
     builder.add_edge(graph::START, "echo").unwrap();
     builder.add_edge("echo", graph::END).unwrap();
     let runtime = Runtime::with_compile(builder.compile().unwrap()).with_id_fn(|| 1);
-    let future = runtime.run(1001, 1001, Messages::default(), true, Cancellation::new());
+    let future = runtime.run(1001, 1001, Input::default(), true, Cancellation::new());
     assert!(
         std::mem::size_of_val(&future) < 16 * 1024,
         "Workflow public run Future: {} bytes",

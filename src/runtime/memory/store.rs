@@ -304,9 +304,9 @@ impl Execute {
                 },
                 Some(crate::runtime::observation::original_message(message)),
             ),
-            Err(error) if error.code == "WAITING" => (chat::Status::Running, None),
+            Err(error) if error.code == crate::ErrorCode::Waiting => (chat::Status::Running, None),
             Err(error) => (
-                if error.code == "CANCELLED" {
+                if error.code == crate::ErrorCode::Cancelled {
                     chat::Status::Cancelled
                 } else {
                     chat::Status::Failed

@@ -18,7 +18,7 @@ use crate::{
     agent::{Input, Payload},
     core,
     middleware::Middleware,
-    model::content::part::Part,
+    model::parts::Part,
     runtime::middlewares::Middlewares,
 };
 
@@ -33,9 +33,9 @@ fn usage(total: u64) -> Usage {
 
 fn text(role: Role, value: &str) -> Message {
     let mut message = Message::new(role);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
-        data: crate::components::model::content::part::object(json!({"value":value})),
+        data: crate::components::model::parts::object(json!({"value":value})),
         mime_type: None,
     });
     message
@@ -49,9 +49,9 @@ fn output(value: &str, total: u64) -> Messages {
 
 fn tool_call(call_id: &str) -> Message {
     let mut message = Message::new(Role::Assistant);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "tool_call".into(),
-        data: crate::components::model::content::part::object(json!({
+        data: crate::components::model::parts::object(json!({
             "call_id": call_id,
             "name": "search",
             "arguments": {}
@@ -66,9 +66,9 @@ fn tool_result(call_id: &str) -> Message {
     message
         .metadata
         .insert("call_id".into(), Value::String(call_id.into()));
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
-        data: crate::components::model::content::part::object(json!({
+        data: crate::components::model::parts::object(json!({
             "value": "result"
         })),
         mime_type: None,
@@ -93,14 +93,14 @@ fn compression_drops_an_unfinished_tool_group_but_keeps_complete_groups() {
     ];
     let retained = safe_messages(incomplete);
     assert_eq!(retained.len(), 1);
-    assert_eq!(retained[0].content[0].data["value"], "before");
+    assert_eq!(retained[0].parts[0].data["value"], "before");
 }
 
 #[test]
 fn compression_truncates_only_the_tool_result_view() {
     let mut result = tool_result("call_003");
     let long = "x".repeat(MAX_TOOL_RESULT_CHARS + 100);
-    result.content[0].data["value"] = Value::String(long);
+    result.parts[0].data["value"] = Value::String(long);
     result.values.insert(
         "documents".into(),
         json!({"items":[{"content":"y".repeat(MAX_TOOL_RESULT_CHARS + 100)}]}),
@@ -110,11 +110,11 @@ fn compression_truncates_only_the_tool_result_view() {
     let compressed = truncate_tool_results(vec![result]);
     let compressed = &compressed[0];
     assert_eq!(
-        original.content[0].data["value"].as_str().unwrap().len(),
+        original.parts[0].data["value"].as_str().unwrap().len(),
         MAX_TOOL_RESULT_CHARS + 100
     );
     assert!(
-        compressed.content[0].data["value"]
+        compressed.parts[0].data["value"]
             .as_str()
             .unwrap()
             .contains("tool result truncated for compression input")
@@ -440,7 +440,7 @@ fn contents(messages: &Messages) -> String {
     messages
         .as_slice()
         .iter()
-        .flat_map(|m| &m.content)
+        .flat_map(|m| &m.parts)
         .filter_map(|p| p.data.get("value").and_then(Value::as_str))
         .collect::<Vec<_>>()
         .join("|")
@@ -613,7 +613,7 @@ async fn invalid_size_is_rejected_before_io() {
         let compressor = Compressor::new(size);
         let config = config().await.with_compression(compressor.clone());
         let original = stored(&config).await;
-        assert_eq!(config.validate().unwrap_err().code, "INVALID_ARGUMENTS");
+        assert_eq!(config.validate().unwrap_err().code.as_str(), "INVALID_ARGUMENTS");
         assert_eq!(compressor.calls.load(Ordering::SeqCst), 0);
         assert_eq!(stored(&config).await, original);
     }
@@ -938,7 +938,7 @@ impl Middleware for Hook {
             .lock()
             .unwrap()
             .push(format!("after:{}", self.name));
-        output[0]["content"][0]["data"]["value"] = json!("hook summary");
+        output[0]["parts"][0]["data"]["value"] = json!("hook summary");
         output[0]["usage"] = serde_json::to_value(usage(999)).unwrap();
         Ok(())
     }
@@ -1029,11 +1029,11 @@ async fn memory_load_uses_the_same_background_lifecycle_for_all_agents() {
 #[test]
 fn summary_extracts_text_and_hides_think() {
     let mut result = output("actual summary", 3);
-    result.0[0].content.insert(
+    result.0[0].parts.insert(
         0,
         Part {
             r#type: "think".into(),
-            data: crate::components::model::content::part::object(
+            data: crate::components::model::parts::object(
                 json!({"value":"private thinking"}),
             ),
             mime_type: None,

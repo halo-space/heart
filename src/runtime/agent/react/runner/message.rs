@@ -62,7 +62,7 @@ pub(crate) fn tool_error_message(call: &Call, error: Error) -> Message {
     let value = serde_json::to_string(&error_value).unwrap_or_else(|_| error_value.to_string());
     Message {
         role: Role::Tool,
-        content: vec![Part {
+        parts: vec![Part {
             r#type: "text".into(),
             data: part_data(json!({"value": value})),
             mime_type: None,
@@ -81,8 +81,8 @@ pub(crate) fn collect_delta(partial: &mut Message, delta: &Message) {
     if delta.usage.is_some() {
         partial.usage = delta.usage.clone();
     }
-    for part in &delta.content {
-        let last = partial.content.last_mut();
+    for part in &delta.parts {
+        let last = partial.parts.last_mut();
         if matches!(part.r#type.as_str(), "text" | "think")
             && let Some(last) = last
             && last.r#type == part.r#type
@@ -93,7 +93,7 @@ pub(crate) fn collect_delta(partial: &mut Message, delta: &Message) {
         {
             last.data["value"] = Value::String(format!("{left}{right}"));
         } else {
-            partial.content.push(part.clone());
+            partial.parts.push(part.clone());
         }
     }
     partial.values.extend(delta.values.clone());

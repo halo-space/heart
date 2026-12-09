@@ -22,7 +22,7 @@ impl Agent for EmptyAgent {
         &self,
         _session_id: i64,
         _chat_id: i64,
-        _response: Messages,
+        _response: Input,
         _cancellation: Cancellation,
     ) -> Result<(), Error> {
         Ok(())

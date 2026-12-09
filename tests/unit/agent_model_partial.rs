@@ -1,10 +1,10 @@
 use crate::runtime::agent::lifecycle::model_unfinished;
 use crate::runtime::agent::model_steps;
-use halo::agent::state::node::{Step, status::Status};
+use crate::runtime::agent::node::{Step, status::Status};
 use halo::agent::{
     Error, Message,
     message::Role,
-    model::{chat::Request, content::part::Part},
+    model::{chat::Request, parts::Part},
 };
 use serde_json::{Value, json};
 
@@ -31,7 +31,7 @@ fn active_model_steps() -> Vec<Step> {
 
 fn observed_partial() -> Message {
     let mut message = Message::new(Role::Assistant);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: serde_json::from_value(json!({"value":"received so far"})).unwrap(),
         mime_type: None,
@@ -54,7 +54,7 @@ fn unfinished_output_is_retained_only_on_the_actual_attempt() {
     let attempt = &step.attempts[0];
     assert_eq!(
         step.status,
-        halo::agent::state::node::status::step::Status::Cancelled
+        crate::runtime::agent::node::status::step::Status::Cancelled
     );
     assert!(
         step.message.is_none(),
@@ -62,7 +62,7 @@ fn unfinished_output_is_retained_only_on_the_actual_attempt() {
     );
     assert_eq!(attempt.status, Status::Cancelled);
     assert_eq!(attempt.usage, Some(usage.clone()));
-    assert_eq!(attempt.message.as_deref().unwrap().content, partial.content);
+    assert_eq!(attempt.message.as_deref().unwrap().parts, partial.parts);
     assert_eq!(attempt.message.as_deref().unwrap().usage, Some(usage));
     assert!(model_steps::validate(&steps, 0).is_ok());
 }
@@ -119,8 +119,8 @@ fn failed_attempt_keeps_partial_error_and_rejects_inconsistent_saved_facts() {
     assert_eq!(steps[0].attempts[0].status, Status::Failed);
     assert_eq!(steps[0].attempts[0].error, Some(error));
     assert_eq!(
-        steps[0].attempts[0].message.as_ref().unwrap().content,
-        partial.content
+        steps[0].attempts[0].message.as_ref().unwrap().parts,
+        partial.parts
     );
     assert!(model_steps::validate(&steps, 0).is_ok());
 
@@ -129,7 +129,7 @@ fn failed_attempt_keeps_partial_error_and_rejects_inconsistent_saved_facts() {
     let scene: Value = serde_json::to_value(&corrupt).unwrap();
     let decoded: Vec<Step> = serde_json::from_value(scene).unwrap();
     let error = model_steps::validate(&decoded, 0).unwrap_err();
-    assert_eq!(error.code, "INVALID_STATE");
+    assert_eq!(error.code.as_str(), "INVALID_STATE");
 }
 
 #[test]

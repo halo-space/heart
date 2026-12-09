@@ -1,34 +1,26 @@
 //! Native function and component Node declarations; no provider calls.
 use futures_executor::block_on;
 use futures_util::StreamExt;
-use halo::agent::{Cancellation, Error, Message, Messages};
+use halo::agent::{Cancellation, Error, Input, Message, Payload};
 use halo::{
     agent::workflow::{
-        GraphError, Runtime, builder,
+        GraphError, builder,
         graph::{END, START},
+        with_compile,
     },
     node,
 };
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
-
-#[derive(Deserialize, JsonSchema)]
-struct Input {
-    value: i64,
-}
-#[derive(Serialize, JsonSchema)]
-struct Output {
-    answer: i64,
-}
-
 struct Compute;
 #[node(call = calculate)]
 impl Compute {
-    async fn calculate(&self, input: Input, _: Cancellation) -> Result<Output, Error> {
-        Ok(Output {
-            answer: input.value + 1,
-        })
+    async fn calculate(&self, mut input: Message, _: Cancellation) -> Result<Message, Error> {
+        let value = input
+            .values
+            .get("value")
+            .and_then(|value| value.as_i64())
+            .unwrap_or_default();
+        input.values.insert("answer".into(), (value + 1).into());
+        Ok(input)
     }
 }
 fn graph_error(error: GraphError) -> Error {
@@ -46,13 +38,20 @@ fn main() -> Result<(), Error> {
             .map_err(graph_error)?;
         builder.add_edge(START, "calculate").map_err(graph_error)?;
         builder.add_edge("calculate", END).map_err(graph_error)?;
-        let mut runtime = Runtime::with_compile(builder.compile()?).with_id_fn(|| 701);
+        let workflow = with_compile(builder.compile()?).with_id_fn(|| 701);
         {
-            let mut events = runtime
+            let mut events = workflow
                 .run(
                     8301,
                     8301,
-                    Messages::new([Message::function(json!({"value":41}))]),
+                    Input {
+                        metadata: Default::default(),
+                        payload: vec![Payload {
+                            r#type: "json".into(),
+                            data: serde_json::json!({"value": 41}),
+                            mime_type: None,
+                        }],
+                    },
                     true,
                     Cancellation::new(),
                 )
@@ -61,13 +60,6 @@ fn main() -> Result<(), Error> {
                 println!("事件：{:?}", event?);
             }
         }
-        println!(
-            "业务结果：{:?}",
-            runtime.state().nodes["calculate"].executions[&701]
-                .messages
-                .0[0]
-                .values
-        );
         Ok(())
     })
 }

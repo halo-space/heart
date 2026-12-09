@@ -87,11 +87,26 @@ fn workflow_does_not_depend_on_agent_execution_internals() {
         "crate::runtime::agent::completion",
         "crate::runtime::agent::lifecycle",
         "crate::runtime::agent::subagent",
+        "crate::runtime::agent::reply",
+        "crate::runtime::agent::wait",
     ] {
         assert!(
             !workflow.contains(forbidden),
             "Workflow must not depend on Agent execution internals: {forbidden}"
         );
+    }
+}
+
+#[test]
+fn reply_and_wait_protocols_are_runtime_shared() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let reply = std::fs::read_to_string(manifest.join("src/runtime/reply.rs"))
+        .expect("shared reply source is readable");
+    let wait = std::fs::read_to_string(manifest.join("src/runtime/wait.rs"))
+        .expect("shared wait source is readable");
+    for source in [reply, wait] {
+        assert!(!source.contains("crate::runtime::agent::reply"));
+        assert!(!source.contains("crate::runtime::agent::wait"));
     }
 }
 

@@ -61,7 +61,7 @@ impl Tool for Lookup {
         let mut message = Message::function(json!({"unix_seconds": unix_seconds}));
         message.metadata = json!({
             "chat_id":999, "node_id":"untrusted", "exec_id":999,
-            "reply_id":5002, "label":"business metadata"
+            "business_ref":5002, "label":"business metadata"
         })
         .as_object()
         .unwrap()
@@ -91,8 +91,8 @@ async fn run(react: bool, with_tool: bool) -> (Vec<Request>, Vec<Event>, Value) 
     let checkpoint = Arc::new(core::checkpoint::Memory::new());
     let input: Input = serde_json::from_value(json!({
         "metadata": {
-            "chat_id":1001, "session_id":2001, "reply_id":5001,
-            "language":"zh-CN", "business":{"reply_id":77}
+            "chat_id":1001, "session_id":2001,
+            "language":"zh-CN", "business":{"question_ref":77}
         },
         "payload":[{"type":"text", "data":{"value": if with_tool {
             "请调用 current_time 工具获取当前 Unix 时间戳，然后简短回答。"
@@ -144,7 +144,10 @@ async fn run(react: bool, with_tool: bool) -> (Vec<Request>, Vec<Event>, Value) 
             .await
     };
     let events = events.into_iter().collect::<Result<Vec<_>, _>>().unwrap();
-    let state = checkpoint.load(1001, &Cancellation::new()).await.unwrap();
+    let state = checkpoint
+        .load(1001, 1001, &Cancellation::new())
+        .await
+        .unwrap();
     let requests = requests.lock().unwrap().clone();
     (requests, events, state)
 }
@@ -160,18 +163,17 @@ fn user_message(request: &Request) -> &Message {
 
 #[tokio::test]
 #[ignore = "requires DEEPSEEK_API_KEY and sends live model requests"]
-async fn live_chat_and_react_exclude_reply_identity_from_model_input() {
+async fn live_chat_and_react_exclude_runtime_identity_from_model_input() {
     for react in [false, true] {
-        let (requests, events, state) = run(react, false).await;
+        let (requests, events, _state) = run(react, false).await;
         assert!(!requests.is_empty(), "the real model must be called");
         let user = user_message(&requests[0]);
-        for key in ["chat_id", "node_id", "exec_id", "reply_id"] {
+        for key in ["chat_id", "node_id", "exec_id"] {
             assert!(!user.metadata.contains_key(key), "model received {key}");
         }
         assert_eq!(user.metadata["language"], "zh-CN");
-        assert_eq!(user.metadata["business"]["reply_id"], 77);
-        assert!(user.content[0].data["value"].as_str().is_some());
-        assert_eq!(state["query"]["metadata"]["reply_id"], 5001);
+        assert_eq!(user.metadata["business"]["question_ref"], 77);
+        assert!(user.parts[0].data["value"].as_str().is_some());
 
         let complete = events
             .iter()
@@ -182,13 +184,13 @@ async fn live_chat_and_react_exclude_reply_identity_from_model_input() {
             .next_back()
             .expect("the live Agent must emit a final Complete");
         assert_eq!(complete.metadata["chat_id"], 1001);
-        assert!(!complete.metadata.contains_key("reply_id"));
+        assert!(!complete.metadata.contains_key("question_ref"));
     }
 }
 
 #[tokio::test]
 #[ignore = "requires DEEPSEEK_API_KEY and sends live model/tool requests"]
-async fn live_chat_and_react_exclude_reply_identity_from_actual_tool_results() {
+async fn live_chat_and_react_exclude_runtime_identity_from_actual_tool_results() {
     for react in [false, true] {
         let (requests, events, state) = run(react, true).await;
         assert!(
@@ -202,7 +204,7 @@ async fn live_chat_and_react_exclude_reply_identity_from_actual_tool_results() {
                 message.role == Role::Function && message.metadata.contains_key("label")
             })
             .expect("the actual Tool result must reach a subsequent model request");
-        assert!(!tool_result.metadata.contains_key("reply_id"));
+        assert_eq!(tool_result.metadata["business_ref"], 5002);
         assert_eq!(tool_result.metadata["label"], "business metadata");
         assert!(tool_result.values["unix_seconds"].as_u64().unwrap() > 0);
 
@@ -216,7 +218,7 @@ async fn live_chat_and_react_exclude_reply_identity_from_actual_tool_results() {
             !tool_step["message"]["metadata"]
                 .as_object()
                 .unwrap()
-                .contains_key("reply_id")
+                .contains_key("chat_id")
         );
         let completes = events
             .iter()

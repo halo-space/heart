@@ -7,13 +7,13 @@ use serde_json::{Value, json};
 
 use crate::model::{
     chat::{Chat, Request, ResponseFormat},
-    content::part::{Part, object as part_data},
+    parts::{Part, object as part_data},
 };
 use crate::{Cancellation, Error, Message, Messages, event::Event, message::Role};
 
 pub(super) fn text(role: Role, value: String) -> Message {
     let mut message = Message::new(role);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: part_data(json!({"value": value})),
         mime_type: None,
@@ -105,7 +105,7 @@ pub(super) fn decode<T: DeserializeOwned>(message: &Message) -> Result<T, Error>
         ));
     }
     let mut content = String::new();
-    for part in &message.content {
+    for part in &message.parts {
         match part.r#type.as_str() {
             "think" => {}
             "text" => {

@@ -2,8 +2,8 @@
 //! a copy of the actual owner facts, not a new store or component Context.
 use std::future::Future;
 
-use crate::runtime::agent::{node::Step, reply};
 use crate::runtime::lifecycle::{Methods, Phase, advance};
+use crate::runtime::{agent::node::Step, reply};
 use crate::{Cancellation, Error, Message, tool::Call};
 
 use super::access::{self, Access};
@@ -21,7 +21,7 @@ pub fn model_unfinished(
     let step = crate::runtime::agent::model_steps::pending_input(steps)?;
     if step.stage.as_deref() != Some("call")
         || step.attempts.is_empty()
-        || (partial.content.is_empty() && partial.values.is_empty() && partial.usage.is_none())
+        || (partial.parts.is_empty() && partial.values.is_empty() && partial.usage.is_none())
     {
         return None;
     }
@@ -146,7 +146,7 @@ where
             )));
         }
     };
-    let approval = reply::consume_restore(interaction, saved, cancellation)
+    let approval = reply::consume(interaction, saved, cancellation)
         .await
         .map_err(|error| Failure::Policy(error, Box::new(call.clone())))?;
     dispatch.validate(call).map_err(Failure::Tool)?;

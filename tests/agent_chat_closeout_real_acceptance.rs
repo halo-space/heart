@@ -100,7 +100,7 @@ async fn real_provider_complete_and_usage_are_saved_at_chat_closeout() {
         }
     }
     let final_message = final_message.expect("real provider should return an assistant message");
-    assert!(final_message.content.iter().any(|part| {
+    assert!(final_message.parts.iter().any(|part| {
         part.r#type == "text"
             && part
                 .data
@@ -117,7 +117,7 @@ async fn real_provider_complete_and_usage_are_saved_at_chat_closeout() {
     assert_eq!(saved.status, chat::Status::Completed);
     let saved_message = saved.message.as_ref().expect("saved assistant message");
     assert_eq!(saved_message.role, final_message.role);
-    assert_eq!(saved_message.content, final_message.content);
+    assert_eq!(saved_message.parts, final_message.parts);
     assert_eq!(saved_message.values, final_message.values);
     assert_eq!(saved_message.usage, final_message.usage);
     assert!(!saved_message.metadata.contains_key("chat_id"));

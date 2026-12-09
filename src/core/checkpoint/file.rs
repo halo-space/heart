@@ -1,6 +1,6 @@
 //! File-backed implementation of the Runtime Checkpoint contract.
 //!
-//! One positive checkpoint id maps to one JSON file. The Runtime owns the
+//! One positive session/chat pair maps to one JSON file. The Runtime owns the
 //! snapshot shape and save timing. This backend only persists the JSON value
 //! and replaces it atomically so a process interruption cannot expose a
 //! partially-written snapshot.
@@ -17,7 +17,7 @@ use crate::components::checkpoint::{Checkpoint, Error};
 
 static TEMP: AtomicU64 = AtomicU64::new(0);
 
-/// Local file backend for one current checkpoint per id.
+/// Local file backend for one current checkpoint per session/chat pair.
 #[derive(Clone, Debug)]
 pub struct File {
     root: PathBuf,
@@ -40,21 +40,27 @@ impl File {
         Ok(Self { root })
     }
 
-    fn path(&self, id: i64) -> Result<PathBuf, Error> {
-        if id <= 0 {
+    fn path(&self, session_id: i64, chat_id: i64) -> Result<PathBuf, Error> {
+        if session_id <= 0 || chat_id <= 0 {
             return Err(Error::new(
                 "INVALID_ARGUMENTS",
-                "checkpoint id must be positive",
+                "checkpoint session_id and chat_id must be positive",
             ));
         }
-        Ok(self.root.join(format!("{id}.json")))
+        Ok(self
+            .root
+            .join(session_id.to_string())
+            .join(format!("{chat_id}.json")))
     }
 
-    async fn ensure_root(&self, cancellation: &Cancellation) -> Result<(), Error> {
+    async fn ensure_root(&self, session_id: i64, cancellation: &Cancellation) -> Result<(), Error> {
         check(cancellation)?;
         cancellable(
             async {
                 tokio::fs::create_dir_all(&self.root)
+                    .await
+                    .map_err(io_error)?;
+                tokio::fs::create_dir_all(self.root.join(session_id.to_string()))
                     .await
                     .map_err(io_error)
             },
@@ -65,17 +71,26 @@ impl File {
 }
 
 impl Checkpoint for File {
-    async fn save(&self, id: i64, state: Value, cancellation: &Cancellation) -> Result<(), Error> {
+    async fn save(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        state: Value,
+        cancellation: &Cancellation,
+    ) -> Result<(), Error> {
         self.validate_state(&state)?;
-        let target = self.path(id)?;
-        self.ensure_root(cancellation).await?;
+        let target = self.path(session_id, chat_id)?;
+        self.ensure_root(session_id, cancellation).await?;
         check(cancellation)?;
 
-        let temporary = self.root.join(format!(
-            ".halo-checkpoint-{}-{}.tmp",
-            std::process::id(),
-            TEMP.fetch_add(1, Ordering::Relaxed)
-        ));
+        let temporary = target
+            .parent()
+            .expect("checkpoint target has parent")
+            .join(format!(
+                ".halo-checkpoint-{}-{}.tmp",
+                std::process::id(),
+                TEMP.fetch_add(1, Ordering::Relaxed)
+            ));
         let data = serde_json::to_vec(&state)
             .map_err(|_| Error::new("INVALID_ARGUMENTS", "failed to encode checkpoint state"))?;
         let mut file = tokio::fs::OpenOptions::new()
@@ -115,8 +130,13 @@ impl Checkpoint for File {
         Ok(())
     }
 
-    async fn load(&self, id: i64, cancellation: &Cancellation) -> Result<Value, Error> {
-        let path = self.path(id)?;
+    async fn load(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        cancellation: &Cancellation,
+    ) -> Result<Value, Error> {
+        let path = self.path(session_id, chat_id)?;
         check(cancellation)?;
         let bytes = cancellable(
             async { tokio::fs::read(path).await.map_err(io_error) },
@@ -129,8 +149,13 @@ impl Checkpoint for File {
         Ok(state)
     }
 
-    async fn delete(&self, id: i64, cancellation: &Cancellation) -> Result<(), Error> {
-        let path = self.path(id)?;
+    async fn delete(
+        &self,
+        session_id: i64,
+        chat_id: i64,
+        cancellation: &Cancellation,
+    ) -> Result<(), Error> {
+        let path = self.path(session_id, chat_id)?;
         check(cancellation)?;
         cancellable(
             async { tokio::fs::remove_file(path).await.map_err(io_error) },

@@ -2,7 +2,7 @@
 //! tasks reuse the Agent's model and configured Tool/MCP/Skill loop rather than
 //! looking up names.
 use super::*;
-use crate::components::model::content::part::object as part_data;
+use crate::components::model::parts::object as part_data;
 use crate::runtime::agent::{graph::Start, node::status::Status};
 
 struct Task<M: Chat> {
@@ -11,12 +11,12 @@ struct Task<M: Chat> {
     state: ReActState<M>,
     messages: Messages,
     previous_usage: Option<crate::model::token::Usage>,
-    slot: crate::runtime::agent::reply::Slot,
+    slot: crate::runtime::reply::Slot,
 }
 
 fn task_messages(mut messages: Messages, input: Message) -> Messages {
     let mut instruction = Message::new(Role::System);
-    instruction.content.push(Part {
+    instruction.parts.push(Part {
         r#type: "text".into(),
         data: part_data(json!({"value": "Complete only the current planned task objective using the original query and its committed source results. Choose tools and arguments yourself when needed. Return this task's result, not the final answer for unrelated tasks."})),
         mime_type: None,
@@ -26,7 +26,7 @@ fn task_messages(mut messages: Messages, input: Message) -> Messages {
         .first_mut()
         .filter(|message| message.role == Role::System)
     {
-        system.content.extend(instruction.content);
+        system.parts.extend(instruction.parts);
     } else {
         messages.0.insert(0, instruction);
     }
@@ -36,7 +36,7 @@ fn task_messages(mut messages: Messages, input: Message) -> Messages {
 
 pub(crate) struct Active {
     run: Execute,
-    slot: crate::runtime::agent::reply::Slot,
+    slot: crate::runtime::reply::Slot,
 }
 impl Active {
     pub(super) fn slot_held(&self) -> bool {
@@ -76,7 +76,7 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
         node.current_attempt_mut()?.status = status;
     }
     let capacity = state.task_slots.available_permits();
-    // Recreate waiting consumers in saved arrival order, not node-name order.
+    // Recreate waiting handles in saved arrival order, not node-name order.
     // Other interrupted work follows without duplicating any execution.
     let mut ordered = Vec::new();
     for wait in &state.waits {
@@ -126,7 +126,7 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
             "sources": graph.source_messages(node_id)?,
         });
         let mut message = Message::new(Role::User);
-        message.content.push(Part {
+        message.parts.push(Part {
             r#type: "text".into(),
             data: part_data(json!({"value": data.to_string()})),
             mime_type: None,
@@ -195,7 +195,7 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
                 })
             && let Some(input) = state.resume_input.clone()
         {
-            messages.push(crate::components::agent_input::user_message(input));
+            messages.push(crate::components::payload::user_message(input));
         }
         let mut metadata = state.metadata.clone();
         metadata.insert("node_id".into(), json!(node_id));
@@ -242,18 +242,16 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
         } else {
             Messages::default()
         };
-        let slot = crate::runtime::agent::reply::Slot::new(
-            state.task_slots.clone(),
-            state.task_ready.clone(),
-        )?;
+        let slot =
+            crate::runtime::reply::Slot::new(state.task_slots.clone(), state.task_ready.clone())?;
         let interaction = state
             .interaction
             .as_ref()
             .map(|run| run.branch(slot.clone()));
         let waits = if resumed {
             match (&state.interaction, &interaction) {
-                (Some(parent), Some(task)) => parent.restore_consumer(
-                    &crate::runtime::agent::wait::Node {
+                (Some(parent), Some(task)) => parent.attach(
+                    &crate::runtime::wait::Node {
                         node_id: node_id.clone(),
                         exec_id,
                         idx: graph.state_mut(&node_id)?.current_attempt_mut()?.idx,
@@ -291,7 +289,7 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
                 preparation: None,
                 _interaction_owner: interaction
                     .as_ref()
-                    .map(crate::runtime::agent::reply::Handle::owner),
+                    .map(crate::runtime::reply::Handle::owner),
                 interaction,
                 waits,
                 stream: state.stream,
@@ -361,8 +359,8 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
             },
         };
         if resumed {
-            restore_output(&mut task.state)?;
-            tools::restore(&mut task.state)?;
+            load_output(&mut task.state)?;
+            tools::load(&mut task.state)?;
         }
         state.task_runs.insert(
             task.node_id.clone(),
@@ -390,11 +388,13 @@ pub(super) fn commit<M: Chat + 'static>(
         task.slot.release();
     }
     let mut question = false;
-    if let Some(Ok(Event::Complete { message, .. })) = &result
-        && let Some(id) = message.metadata.get("reply_id").and_then(Value::as_i64)
+    if let Some(Ok(Event::Complete {
+        finish_reason: None,
+        ..
+    })) = &result
     {
         question = task.state.steps.iter().any(|step| {
-            step.waits.get(&id).is_some_and(|record| {
+            step.waits.values().any(|record| {
                 record.status == crate::runtime::agent::node::status::wait::Status::Waiting
             })
         });
@@ -406,17 +406,11 @@ pub(super) fn commit<M: Chat + 'static>(
                 .and_then(|attempt| attempt.agent.as_ref())
                 .filter(|scene| matches!(scene["status"].as_str(), Some("waiting" | "running")))
             {
-                question |= crate::runtime::agent::wait::question(scene, id)?;
+                question |= crate::runtime::wait::question(scene)?;
             }
         }
-        if !question {
-            return Err(Error::new(
-                "INVALID_STATE",
-                "task question has no actual waiting Step",
-            ));
-        }
     }
-    let coordinate = crate::runtime::agent::wait::Node {
+    let coordinate = crate::runtime::wait::Node {
         node_id: task.node_id.clone(),
         exec_id: task.exec_id,
         idx: state
@@ -570,7 +564,7 @@ pub(super) fn commit<M: Chat + 'static>(
     // successful call facts already emitted in that incomplete batch too.
     context.0.extend(task.state.tool_results.values().cloned());
     let committed = match &result {
-        Err(error) if error.code == "WAITING" => {
+        Err(error) if error.code == crate::ErrorCode::Waiting => {
             graph.wait(&task.node_id)?;
             graph
                 .state_mut(&task.node_id)?
@@ -636,7 +630,7 @@ pub(super) fn commit<M: Chat + 'static>(
 }
 
 /// A fatal parent error (including failed question persistence) ends active
-/// task consumers too. Keep their committed facts, not actionable orphan waits.
+/// task handles too. Keep their committed facts, not actionable orphan waits.
 pub(super) fn cancel_active<M: Chat>(state: &mut ReActState<M>) {
     for active in std::mem::take(&mut state.task_runs).into_values() {
         // These handles contain only work since this invocation resumed,
@@ -715,7 +709,7 @@ pub(super) fn finalize<M: Chat>(state: &mut ReActState<M>) -> Result<(), Error> 
         .collect::<BTreeMap<_, _>>();
     let data = json!({"plan_complete": true, "results": results});
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: part_data(json!({"value": data.to_string()})),
         mime_type: None,

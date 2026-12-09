@@ -24,7 +24,7 @@ fn rejects_invalid_json_rpc_envelope() {
         method: "message/send".into(),
         params: json!({}),
     };
-    assert_eq!(request.validate().unwrap_err().code, "INVALID_ARGUMENTS");
+    assert_eq!(request.validate().unwrap_err().code.as_str(), "INVALID_ARGUMENTS");
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn rejects_unknown_method() {
         method: "tasks/unknown".into(),
         params: json!({}),
     };
-    assert_eq!(request.method().unwrap_err().code, "METHOD_NOT_FOUND");
+    assert_eq!(request.method().unwrap_err().code.as_str(), "METHOD_NOT_FOUND");
 }
 
 #[test]

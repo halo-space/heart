@@ -39,7 +39,7 @@ pub async fn execute_tool_batch(
         let trace = trace.clone();
         let id_fn = id_fn.clone();
         async move {
-            let slot = crate::runtime::agent::reply::Slot::waiting(slots, Default::default());
+            let slot = crate::runtime::reply::Slot::waiting(slots, Default::default());
             if let Err(error) = slot.acquire(&cancellation).await {
                 return (
                     index,
@@ -47,7 +47,7 @@ pub async fn execute_tool_batch(
                     Err(Box::new(ToolBatchFailure { error, usage: None })),
                 );
             }
-            crate::runtime::agent::reply::feedback::with_slot(slot.clone(), async move {
+            crate::runtime::reply::feedback::with_slot(slot.clone(), async move {
                 let result = if call.name == "agent_spawn" && !subagents.is_empty() {
                     if let Some(run) = &interaction
                         && let Err(error) = run.continue_execution(&cancellation).await
@@ -86,7 +86,7 @@ pub async fn execute_tool_batch(
                                 let child =
                                     interaction.as_ref().map(|run| run.branch(slot.clone()));
                                 if let (Some(parent), Some(child)) = (&interaction, &child) {
-                                    parent.restore_consumer(&source, child);
+                                    parent.attach(&source, child);
                                 }
                                 Some(
                                     relay
@@ -121,7 +121,10 @@ pub async fn execute_tool_batch(
                     let message = match &progress {
                         Ok(progress) => Some(progress.message.clone()),
                         Err(failure)
-                            if matches!(failure.error.code.as_str(), "WAITING" | "CANCELLED") =>
+                            if matches!(
+                                failure.error.code,
+                                crate::ErrorCode::Waiting | crate::ErrorCode::Cancelled
+                            ) =>
                         {
                             None
                         }
@@ -142,13 +145,13 @@ pub async fn execute_tool_batch(
                     }
                     match progress {
                         Ok(progress) => Ok((vec![progress.message], progress.usage)),
-                        Err(failure) if failure.error.code == "CANCELLED" => {
+                        Err(failure) if failure.error.code == crate::ErrorCode::Cancelled => {
                             Err(Box::new(ToolBatchFailure {
                                 error: failure.error,
                                 usage: failure.usage,
                             }))
                         }
-                        Err(failure) if failure.error.code == "WAITING" => {
+                        Err(failure) if failure.error.code == crate::ErrorCode::Waiting => {
                             Err(Box::new(ToolBatchFailure {
                                 error: failure.error,
                                 usage: failure.usage,
@@ -288,7 +291,7 @@ fn subagent_error_message(call: &Call, error: &Error) -> Message {
     });
     Message {
         role: Role::Tool,
-        content: vec![Part {
+        parts: vec![Part {
             r#type: "text".into(),
             data: part_data(json!({"value": error_value.to_string()})),
             mime_type: None,
@@ -426,7 +429,12 @@ pub(super) async fn execute_tool(
             tool_span.property_json("tool.error", &error);
             let mut steps = steps.lock().expect("Tool steps lock poisoned");
             step::stopped(&mut steps, &call.call_id, &error);
-            if control_failed || matches!(error.code.as_str(), "CANCELLED" | "WAITING") {
+            if control_failed
+                || matches!(
+                    error.code,
+                    crate::ErrorCode::Cancelled | crate::ErrorCode::Waiting
+                )
+            {
                 return Err(error);
             }
             let message = tool_error_message(&call, error);
@@ -464,7 +472,7 @@ pub(super) async fn execute_tool(
 
 pub(super) async fn retain_tool_stage(
     steps: &Arc<Mutex<Vec<Step>>>,
-    interaction: Option<&crate::runtime::agent::reply::Handle>,
+    interaction: Option<&crate::runtime::reply::Handle>,
     call: &Call,
     message: Option<&Message>,
     cancellation: &Cancellation,
@@ -559,7 +567,7 @@ pub(super) fn tool_error_message(call: &Call, error: Error) -> Message {
     let value = serde_json::to_string(&error_value).unwrap_or_else(|_| error_value.to_string());
     Message {
         role: Role::Tool,
-        content: vec![Part {
+        parts: vec![Part {
             r#type: "text".into(),
             data: part_data(json!({"value": value})),
             mime_type: None,

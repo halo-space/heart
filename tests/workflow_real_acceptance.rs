@@ -12,7 +12,7 @@ use halo::{
         graph::{END, START},
     },
     agent::{
-        self, Cancellation, Error, Message, Messages,
+        self, Cancellation, Error, Input, Message, Payload,
         checkpoint::Checkpoint as _,
         core::provider::{
             deepseek::DeepSeek,
@@ -21,12 +21,18 @@ use halo::{
         event::Event,
         message::Role,
         model::chat,
-        model::content::part::Part,
         permission::{Behavior, Decision, Permission, Request as PermissionRequest},
         tool::{Call, Tool, ToolDefinition},
     },
 };
 use serde_json::json;
+
+fn text_input(value: &str) -> Input {
+    Input {
+        metadata: Default::default(),
+        payload: vec![Payload::text(value)],
+    }
+}
 
 struct ApprovalClock(Arc<AtomicUsize>);
 
@@ -119,23 +125,10 @@ async fn workflow_runs_embedded_agent_with_real_model() {
     let ids = Arc::clone(&next_id);
     let mut runtime =
         Runtime::with_compile(workflow).with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
-    let mut user = Message::new(Role::User);
-    user.content.push(Part {
-        r#type: "text".into(),
-        data: json!({"value":"Reply with exactly this token and nothing else: HEART_WORKFLOW_AGENT_OK"})
-            .as_object()
-            .unwrap()
-            .clone(),
-        mime_type: None,
-    });
+    let user =
+        text_input("Reply with exactly this token and nothing else: HEART_WORKFLOW_AGENT_OK");
     let mut events = runtime
-        .run(
-            8_271_001,
-            8_271_001,
-            Messages::new([user]),
-            true,
-            Cancellation::new(),
-        )
+        .run(8_271_001, 8_271_001, user, true, Cancellation::new())
         .await
         .expect("run the real Workflow");
 
@@ -145,7 +138,7 @@ async fn workflow_runs_embedded_agent_with_real_model() {
             && message.role == halo::agent::message::Role::Assistant
         {
             final_text = message
-                .content
+                .parts
                 .iter()
                 .filter(|part| part.r#type == "text")
                 .filter_map(|part| part.data.get("value").and_then(|value| value.as_str()))
@@ -220,23 +213,9 @@ async fn workflow_runs_embedded_static_team_with_real_model() {
     builder.add_edge("team", END).expect("connect END");
     let workflow = builder.compile().expect("compile Team Workflow");
     let mut runtime = Runtime::with_compile(workflow).with_id_fn(next_team_id);
-    let mut user = Message::new(Role::User);
-    user.content.push(Part {
-        r#type: "text".into(),
-        data: json!({"value":"协调 researcher 完成研究并汇总结果。"})
-            .as_object()
-            .unwrap()
-            .clone(),
-        mime_type: None,
-    });
+    let user = text_input("协调 researcher 完成研究并汇总结果。");
     let mut events = runtime
-        .run(
-            9_300_001,
-            9_300_001,
-            Messages::new([user]),
-            true,
-            Cancellation::new(),
-        )
+        .run(9_300_001, 9_300_001, user, true, Cancellation::new())
         .await
         .expect("run Team Workflow");
     let mut member_events = 0usize;
@@ -297,24 +276,10 @@ async fn workflow_forwards_a_real_partial_complete_after_cancellation() {
     let runtime = Runtime::with_compile(workflow)
         .with_checkpoint(checkpoint.clone())
         .with_id_fn(|| 8_272_002);
-    let mut user = Message::new(Role::User);
-    user.content.push(Part {
-        r#type: "text".into(),
-        data: json!({"value":"Explain the water cycle in detail."})
-            .as_object()
-            .unwrap()
-            .clone(),
-        mime_type: None,
-    });
+    let user = text_input("Explain the water cycle in detail.");
     let cancellation = Cancellation::new();
     let mut events = runtime
-        .run(
-            8_272_001,
-            8_272_001,
-            Messages::new([user]),
-            true,
-            cancellation.clone(),
-        )
+        .run(8_272_001, 8_272_001, user, true, cancellation.clone())
         .await
         .expect("run the real Workflow");
 
@@ -343,15 +308,15 @@ async fn workflow_forwards_a_real_partial_complete_after_cancellation() {
         })
         .next_back()
         .expect("Workflow should forward the Agent's partial cancelled Complete");
-    assert!(!partial.0.content.is_empty() || !partial.0.values.is_empty());
+    assert!(!partial.0.parts.is_empty() || !partial.0.values.is_empty());
     assert!(partial.1.and_then(|usage| usage.total).unwrap_or_default() > 0);
     assert!(
         rest.iter()
-            .any(|event| matches!(event, Err(error) if error.code == "CANCELLED"))
+            .any(|event| matches!(event, Err(error) if error.code.as_str() == "CANCELLED"))
     );
     assert_eq!(
         checkpoint
-            .load(8_272_001, &Cancellation::new())
+            .load(8_272_001, 8_272_001, &Cancellation::new())
             .await
             .unwrap()["status"],
         "cancelled"
@@ -403,18 +368,7 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         .with_checkpoint(checkpoint.clone())
         .with_id_fn(|| 8_273_003);
 
-    let mut user = Message::new(Role::User);
-    user.metadata = serde_json::from_value(json!({"chat_id":chat_id,"session_id":session_id}))
-        .expect("valid run identity");
-    user.content.push(Part {
-        r#type: "text".into(),
-        data: json!({"value":"查询当前 Unix 时间戳，先申请工具权限。"})
-            .as_object()
-            .unwrap()
-            .clone(),
-        mime_type: None,
-    });
-    let initial = Messages::new([user]);
+    let initial = text_input("查询当前 Unix 时间戳，先申请工具权限。");
     let mut events = runtime
         .run(
             session_id,
@@ -428,9 +382,13 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             let event = events.next().await.expect("Workflow remains active")?;
-            if let Event::Complete { message, .. } = event
-                && message.metadata.get("reply_id").is_some()
-            {
+            if matches!(
+                event,
+                Event::Complete {
+                    finish_reason: None,
+                    ..
+                }
+            ) {
                 return Ok::<_, Error>(());
             }
         }
@@ -458,9 +416,13 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
                 .next()
                 .await
                 .expect("restored Workflow remains active")?;
-            if let Event::Complete { message, .. } = event
-                && message.metadata.get("reply_id").is_some()
-            {
+            if matches!(
+                event,
+                Event::Complete {
+                    finish_reason: None,
+                    ..
+                }
+            ) {
                 return Ok::<_, Error>(());
             }
         }
@@ -469,26 +431,19 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
     .expect("restored Workflow should reattach its waiting question")
     .expect("restored Workflow question event");
 
-    let mut approval = Message::new(Role::User);
-    approval.metadata.insert("chat_id".into(), json!(chat_id));
-    approval
-        .metadata
-        .insert("session_id".into(), json!(session_id));
-    approval.content.push(Part {
-        r#type: "json".into(),
-        data: json!({"value":{"approved":true}})
-            .as_object()
-            .unwrap()
-            .clone(),
-        mime_type: None,
-    });
+    let approval = Input {
+        metadata: serde_json::Map::from_iter([
+            ("chat_id".into(), json!(chat_id)),
+            ("session_id".into(), json!(session_id)),
+        ]),
+        payload: vec![Payload {
+            r#type: "json".into(),
+            data: json!({"value":{"approved":true}}),
+            mime_type: None,
+        }],
+    };
     restored
-        .reply(
-            session_id,
-            chat_id,
-            Messages::new([approval]),
-            Cancellation::new(),
-        )
+        .reply(session_id, chat_id, approval, Cancellation::new())
         .await
         .expect("submit approval to the embedded Agent");
     let output = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -509,7 +464,7 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
             Event::Complete { message, .. } if message.role == Role::Assistant => Some(message),
             _ => None,
         })
-        .flat_map(|message| message.content.iter())
+        .flat_map(|message| message.parts.iter())
         .filter(|part| part.r#type == "text")
         .filter_map(|part| part.data.get("value").and_then(|value| value.as_str()))
         .flat_map(|text| text.split(|character: char| !character.is_ascii_digit()))
@@ -522,7 +477,7 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         .as_secs();
     assert!(timestamp.abs_diff(now) <= 10);
     let saved = checkpoint
-        .load(8_273_001, &Cancellation::new())
+        .load(8_273_001, 8_273_001, &Cancellation::new())
         .await
         .expect("Workflow Checkpoint was persisted");
     assert_eq!(saved["status"], "succeeded");

@@ -36,7 +36,7 @@ fn observes_events_without_changing_them() {
 
     assert!(matches!(values[0], Ok(Event::Delta { ref message }) if message == &delta));
     assert!(matches!(values[1], Ok(Event::Complete { ref message, .. }) if message == &complete));
-    assert!(matches!(values[2], Err(Error { ref code, .. }) if code == "NETWORK"));
+    assert!(matches!(values[2], Err(Error { ref code, .. }) if code.as_str() == "NETWORK"));
     assert_eq!(
         handle.snapshot(),
         Observation {

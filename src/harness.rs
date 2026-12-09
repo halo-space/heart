@@ -17,7 +17,6 @@ use crate::Cancellation;
 use crate::components::agent::{Error, Input};
 use crate::components::evaluation::Evaluator;
 use crate::components::goal;
-use crate::components::message::Messages;
 use crate::components::model::chat::Chat;
 use crate::components::workspace::Workspace;
 use crate::core::dispatch::Dispatch;
@@ -220,7 +219,7 @@ where
         &self,
         session_id: i64,
         chat_id: i64,
-        response: Messages,
+        response: Input,
         cancellation: Cancellation,
     ) -> Result<(), Error> {
         if self.requires_chat_id && chat_id <= 0 {

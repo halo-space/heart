@@ -64,7 +64,8 @@ fn es_workspace_assembly_is_lazy_and_exposes_only_database_operations() {
             core::workspace::es::new(client.clone(), index)
                 .err()
                 .unwrap()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -87,7 +88,11 @@ async fn malformed_operations_are_rejected_before_any_network_request() {
             .execute(call(name, arguments), &Cancellation::new())
             .await
             .expect_err("invalid input must fail before network access");
-        assert_eq!(error.code, "INVALID_ARGUMENTS", "{name}: {error:?}");
+        assert_eq!(
+            error.code.as_str(),
+            "INVALID_ARGUMENTS",
+            "{name}: {error:?}"
+        );
     }
 }
 
@@ -98,7 +103,7 @@ async fn a_real_connection_refusal_is_returned_without_retry_or_secret_leakage()
         .execute(call("read", json!({"id":1})), &Cancellation::new())
         .await
         .expect_err("port 1 has no Elasticsearch service");
-    assert_eq!(error.code, "TRANSPORT");
+    assert_eq!(error.code.as_str(), "TRANSPORT");
     let serialized = serde_json::to_string(&error).unwrap_or_else(|_| format!("{error:?}"));
     assert!(!serialized.contains("127.0.0.1:1"));
 }

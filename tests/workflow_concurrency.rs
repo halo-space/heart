@@ -9,8 +9,11 @@ use halo::agent::workflow::{
     Builder, Compile, Runtime,
     graph::{END, START},
 };
-use halo::agent::{Cancellation, Error, Message, Messages};
+use halo::agent::{Cancellation, Error, Input, Message};
 use serde_json::json;
+
+#[path = "support/workflow.rs"]
+mod support;
 
 #[derive(Default)]
 struct Probe {
@@ -48,7 +51,7 @@ fn gated(
         let gate = gate.clone();
         let name = format!("leaf_{index}");
         builder
-            .add_node(&name, move |_: Messages, cancellation: Cancellation| {
+            .add_node(&name, move |_: Message, cancellation: Cancellation| {
                 let probe = probe.clone();
                 let gate = gate.clone();
                 async move {
@@ -65,15 +68,15 @@ fn gated(
                     // observable without a timer or assuming executor threads.
                     tokio::task::yield_now().await;
                     tokio::task::yield_now().await;
-                    Ok::<_, Error>(Messages::new([Message::function(json!({"done":true}))]))
+                    Ok::<_, Error>(Message::function(json!({"done":true})))
                 }
             })
             .unwrap();
         builder.add_edge(START, name.as_str()).unwrap();
     }
     builder
-        .add_node("merge", |_: Messages, _: Cancellation| async {
-            Ok::<_, Error>(Messages::default())
+        .add_node("merge", |_: Message, _: Cancellation| async {
+            Ok::<_, Error>(Message::function(json!({})))
         })
         .unwrap();
     builder
@@ -105,7 +108,7 @@ async fn nested_graphs_use_the_outer_leaf_budget() {
                 .unwrap()
                 .with_id_fn(ids());
             let events = runtime
-                .run(1001, 1001, Messages::default(), true, Cancellation::new())
+                .run(1001, 1001, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap();
             let output = tokio::time::timeout(
@@ -134,19 +137,19 @@ async fn sibling_graphs_and_direct_leaves_share_one_budget() {
         }
         let direct_probe = probe.clone();
         builder
-            .add_node("direct", move |_: Messages, _: Cancellation| {
+            .add_node("direct", move |_: Message, _: Cancellation| {
                 let probe = direct_probe.clone();
                 async move {
                     let _active = Active::new(probe);
                     tokio::task::yield_now().await;
-                    Ok::<_, Error>(Messages::default())
+                    Ok::<_, Error>(Message::function(json!({})))
                 }
             })
             .unwrap();
         builder.add_edge(START, "direct").unwrap();
         builder
-            .add_node("merge", |_: Messages, _: Cancellation| async {
-                Ok::<_, Error>(Messages::default())
+            .add_node("merge", |_: Message, _: Cancellation| async {
+                Ok::<_, Error>(Message::function(json!({})))
             })
             .unwrap();
         builder
@@ -158,7 +161,7 @@ async fn sibling_graphs_and_direct_leaves_share_one_budget() {
             .unwrap()
             .with_id_fn(ids());
         let events = runtime
-            .run(1001, 1001, Messages::default(), true, Cancellation::new())
+            .run(1001, 1001, Input::default(), true, Cancellation::new())
             .await
             .unwrap();
         let output = tokio::time::timeout(
@@ -210,7 +213,7 @@ async fn dropped_nested_run_retains_pending_executions_and_reacquires_fresh_capa
             .with_id_fn(ids());
         let mut events = Box::pin(
             runtime
-                .run(1001, 1001, Messages::default(), true, Cancellation::new())
+                .run(1001, 1001, Input::default(), true, Cancellation::new())
                 .await
                 .unwrap(),
         );
@@ -236,13 +239,14 @@ async fn dropped_nested_run_retains_pending_executions_and_reacquires_fresh_capa
         drop(runtime);
         gate.store(true, Ordering::SeqCst);
         probe.peak.store(0, Ordering::SeqCst);
-        let restored = Runtime::from_snapshot(1001, graph, saved)
+        let restored = support::from_checkpoint(graph, 1001, saved)
+            .await
             .unwrap()
             .with_max_concurrency(1)
             .unwrap()
             .with_id_fn(|| 80_000_000);
         let events = restored
-            .run(1001, 1001, Messages::default(), true, Cancellation::new())
+            .run(1001, 1001, Input::default(), true, Cancellation::new())
             .await
             .unwrap();
         let output = tokio::time::timeout(
@@ -280,7 +284,7 @@ async fn cancellation_and_drop_release_nested_admission_without_running_the_queu
         let cancellation = Cancellation::new();
         let mut events = Box::pin(
             runtime
-                .run(1001, 1001, Messages::default(), true, cancellation.clone())
+                .run(1001, 1001, Input::default(), true, cancellation.clone())
                 .await
                 .unwrap(),
         );
@@ -320,7 +324,7 @@ async fn cancellation_and_drop_release_nested_admission_without_running_the_queu
             .unwrap()
             .with_id_fn(ids());
         let events = fresh
-            .run(2002, 2002, Messages::default(), true, Cancellation::new())
+            .run(2002, 2002, Input::default(), true, Cancellation::new())
             .await
             .unwrap();
         assert!(events.collect::<Vec<_>>().await.iter().all(Result::is_ok));
@@ -341,11 +345,11 @@ async fn independent_root_runs_keep_separate_limits_on_the_same_task() {
         .unwrap()
         .with_id_fn(ids());
     let a = first
-        .run(1001, 1001, Messages::default(), true, Cancellation::new())
+        .run(1001, 1001, Input::default(), true, Cancellation::new())
         .await
         .unwrap();
     let b = second
-        .run(2002, 2002, Messages::default(), true, Cancellation::new())
+        .run(2002, 2002, Input::default(), true, Cancellation::new())
         .await
         .unwrap();
     let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
@@ -365,28 +369,43 @@ fn invalid_concurrency_limits_return_errors_instead_of_panicking() {
     for limit in [0, usize::MAX] {
         let result = Runtime::with_compile(graph.clone()).with_max_concurrency(limit);
         assert_eq!(
-            result.err().expect("invalid limit").code,
+            result.err().expect("invalid limit").code.as_str(),
             "INVALID_ARGUMENTS"
         );
     }
 }
 
 #[tokio::test]
-async fn local_runtime_does_not_keep_multiple_chat_states() {
+async fn local_runtime_keeps_chat_states_separate() {
     let runtime =
         Runtime::with_compile(compiled(Arc::new(Probe::default()), 2, 0)).with_id_fn(ids());
     let events = runtime
-        .run(1001, 1001, Messages::default(), true, Cancellation::new())
+        .run(1001, 1001, Input::default(), true, Cancellation::new())
         .await
         .unwrap();
     let output = events.collect::<Vec<_>>().await;
     assert!(output.iter().all(Result::is_ok), "{output:?}");
-    let error = match runtime
-        .run(2002, 2002, Messages::default(), true, Cancellation::new())
+    let second = runtime
+        .run(2002, 2002, Input::default(), true, Cancellation::new())
         .await
-    {
-        Ok(_) => panic!("one local Runtime must not own multiple chat states"),
-        Err(error) => error,
-    };
-    assert_eq!(error.code, "CONFLICT");
+        .unwrap();
+    let output = second.collect::<Vec<_>>().await;
+    assert!(output.iter().all(Result::is_ok), "{output:?}");
+    assert_eq!(runtime.snapshot_for(1001, 1001).unwrap()["chat_id"], 1001);
+    assert_eq!(runtime.snapshot_for(2002, 2002).unwrap()["chat_id"], 2002);
+}
+
+#[tokio::test]
+async fn one_compile_runtime_keeps_concurrent_chat_states_separate() {
+    let runtime =
+        Runtime::with_compile(compiled(Arc::new(Probe::default()), 2, 0)).with_id_fn(ids());
+    let first = runtime.run(3001, 3001, Input::default(), true, Cancellation::new());
+    let second = runtime.run(3001, 3002, Input::default(), true, Cancellation::new());
+    let (first, second) = tokio::join!(first, second);
+    let first = first.unwrap().collect::<Vec<_>>().await;
+    let second = second.unwrap().collect::<Vec<_>>().await;
+    assert!(first.iter().all(Result::is_ok), "{first:?}");
+    assert!(second.iter().all(Result::is_ok), "{second:?}");
+    assert_eq!(runtime.snapshot_for(3001, 3001).unwrap()["chat_id"], 3001);
+    assert_eq!(runtime.snapshot_for(3001, 3002).unwrap()["chat_id"], 3002);
 }

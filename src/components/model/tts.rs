@@ -45,7 +45,7 @@ impl Request {
             .messages
             .as_slice()
             .iter()
-            .all(|message| !message.content.iter().any(|part| part.r#type == "text"))
+            .all(|message| !message.parts.iter().any(|part| part.r#type == "text"))
         {
             return Err(Error::new(
                 "INVALID_ARGUMENTS",
@@ -79,7 +79,7 @@ impl Request {
                     "tts messages must use user or assistant roles",
                 ));
             }
-            if message.content.iter().any(|part| part.r#type != "text") {
+            if message.parts.iter().any(|part| part.r#type != "text") {
                 return Err(Error::new(
                     "INVALID_ARGUMENTS",
                     "tts messages may contain text parts only",

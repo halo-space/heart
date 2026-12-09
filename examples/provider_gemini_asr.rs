@@ -10,7 +10,7 @@ use halo::agent::event::Event;
 use halo::agent::message::{Message, Role};
 use halo::agent::model::{
     asr::{self, Asr},
-    content::part::Part,
+    parts::Part,
 };
 use halo::agent::{Error, Messages};
 use serde_json::{Map, json};
@@ -33,7 +33,7 @@ fn audio_message(data_url: &str) -> Result<Message, Error> {
         .filter(|mime| !mime.trim().is_empty())
         .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "audio Data URL has no MIME type"))?;
     let mut message = Message::new(Role::User);
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "text".into(),
         data: Map::from_iter([(
             String::from("value"),
@@ -41,7 +41,7 @@ fn audio_message(data_url: &str) -> Result<Message, Error> {
         )]),
         mime_type: None,
     });
-    message.content.push(Part {
+    message.parts.push(Part {
         r#type: "audio".into(),
         data: Map::from_iter([(
             String::from("source"),
@@ -68,7 +68,7 @@ async fn main() -> Result<(), Error> {
         .await?;
     while let Some(event) = events.next().await {
         if let Event::Complete { message, .. } = event? {
-            for part in message.content {
+            for part in message.parts {
                 if part.r#type == "text"
                     && let Some(text) = part.data.get("value").and_then(|value| value.as_str())
                 {

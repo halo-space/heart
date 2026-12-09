@@ -3,8 +3,66 @@
 //! These helpers only inspect or combine already committed execution facts.
 //! They do not advance the graph and do not create a second state owner.
 
-use super::{Error, Input, Messages, Payload, Role, Value, graph, node};
+use super::{Error, Messages, Value, graph, node};
 use std::collections::BTreeMap;
+
+/// Locate the current input message without guessing from message order.
+///
+/// Runtime adds `session_id` and `chat_id` to the explicitly selected input
+/// message before execution. Direct internal callers may provide one message
+/// or one unambiguous User message. Multiple possible current messages must
+/// be mapped by the Workflow node instead of silently choosing the last one.
+pub(crate) fn current_message_index(messages: &Messages) -> Result<Option<usize>, Error> {
+    if messages.is_empty() {
+        return Ok(None);
+    }
+
+    let identified = messages
+        .as_slice()
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| {
+            message.metadata.contains_key("session_id") && message.metadata.contains_key("chat_id")
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    if identified.len() == 1 {
+        return Ok(identified.into_iter().next());
+    }
+    if identified.len() > 1 {
+        return Err(Error::new(
+            "INVALID_ARGUMENTS",
+            "Messages contain multiple identified current inputs",
+        ));
+    }
+    if messages.as_slice().len() == 1 {
+        return Ok(Some(0));
+    }
+
+    let users = messages
+        .as_slice()
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message.role == crate::components::message::Role::User)
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    match users.as_slice() {
+        [index] => Ok(Some(*index)),
+        // Structured Workflow nodes may intentionally carry only function,
+        // tool, or assistant messages. They do not provide an Agent input
+        // message, so the Agent projection remains the empty Input instead
+        // of selecting one of those messages by position.
+        [] => Ok(None),
+        _ => Err(Error::new(
+            "INVALID_ARGUMENTS",
+            "Messages contain multiple User messages; map the current input explicitly",
+        )),
+    }
+}
+
+pub(crate) fn current_message(messages: &Messages) -> Result<Option<&crate::Message>, Error> {
+    current_message_index(messages).map(|index| index.map(|index| &messages.as_slice()[index]))
+}
 
 pub(super) fn attempt_waiting(attempt: &node::Attempt) -> bool {
     attempt
@@ -31,7 +89,7 @@ pub(super) fn attempt_feedback(attempt: &node::Attempt) -> BTreeMap<String, usiz
     let mut progress = attempt
         .agent
         .as_ref()
-        .map(crate::runtime::agent::wait::input_progress)
+        .map(crate::runtime::wait::input_progress)
         .unwrap_or_default();
     if let Some(graph) = &attempt.graph {
         for execution in graph
@@ -51,7 +109,7 @@ pub(super) fn attempt_feedback(attempt: &node::Attempt) -> BTreeMap<String, usiz
 
 pub(super) fn commit_feedback(
     attempt: &node::Attempt,
-    run: &crate::runtime::agent::reply::Handle,
+    run: &crate::runtime::reply::Handle,
 ) -> Result<(), Error> {
     if let Some(scene) = &attempt.agent {
         run.commit_scene_feedback(scene)?;
@@ -82,26 +140,6 @@ pub(super) fn prepend_agent_observations(attempt: &mut node::Attempt, base: &nod
     }
     steps.append(&mut attempt.steps);
     attempt.steps = steps;
-}
-
-/// Search the complete Workflow snapshot for a reply already accepted by any
-/// embedded Agent scene. A duplicate is harmless and must not wake a second
-/// waiting owner.
-pub(super) fn reply_duplicate(state: &graph::State, input: &Input) -> Result<bool, Error> {
-    let mut duplicate = false;
-    for node in state.nodes.values() {
-        for execution in node.executions.values() {
-            if let Some(attempt) = execution.attempts.last() {
-                if let Some(scene) = &attempt.agent {
-                    duplicate |= crate::runtime::agent::reply::reply_duplicate(scene, input)?;
-                }
-                if let Some(child) = &attempt.graph {
-                    duplicate |= reply_duplicate(child, input)?;
-                }
-            }
-        }
-    }
-    Ok(duplicate)
 }
 
 pub(super) fn agent_scene_for_reply_path<'a>(
@@ -137,12 +175,12 @@ pub(super) fn agent_scene_for_reply_path<'a>(
     )
 }
 
-pub(crate) fn attempt_question(attempt: &node::Attempt, id: i64) -> Result<bool, Error> {
+pub(crate) fn attempt_question(attempt: &node::Attempt) -> Result<bool, Error> {
     if let Some(scene) = &attempt.agent
         && scene["waits"]
             .as_array()
             .is_some_and(|waits| !waits.is_empty())
-        && crate::runtime::agent::wait::question(scene, id)?
+        && crate::runtime::wait::question(scene)?
     {
         return Ok(true);
     }
@@ -156,38 +194,11 @@ pub(crate) fn attempt_question(attempt: &node::Attempt, id: i64) -> Result<bool,
                 execution.status,
                 node::status::execution::Status::Running | node::status::execution::Status::Waiting
             ) && let Some(attempt) = execution.attempts.last()
-                && attempt_question(attempt, id)?
+                && attempt_question(attempt)?
             {
                 return Ok(true);
             }
         }
     }
     Ok(false)
-}
-
-/// Reconstruct successful sub-call facts from the entire logical execution,
-/// not just its latest Attempt. An in-flight retry may have no messages yet.
-pub(crate) fn messages_to_agent_input(messages: &Messages) -> Input {
-    let message = messages
-        .as_slice()
-        .iter()
-        .rev()
-        .find(|message| message.role == Role::User)
-        .or_else(|| messages.as_slice().last());
-    let Some(message) = message else {
-        return Input::default();
-    };
-    let payload = message
-        .content
-        .iter()
-        .map(|part| Payload {
-            r#type: part.r#type.clone(),
-            data: serde_json::Value::Object(part.data.clone()),
-            mime_type: part.mime_type.clone(),
-        })
-        .collect();
-    Input {
-        metadata: message.metadata.clone(),
-        payload,
-    }
 }

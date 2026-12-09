@@ -39,7 +39,7 @@ async fn nonzero_exit_returns_direct_error_with_actual_output() {
         )
         .await
         .unwrap_err();
-    assert_eq!(error.code, "EXECUTION_FAILED");
+    assert_eq!(error.code.as_str(), "EXECUTION_FAILED");
     let data: serde_json::Value = serde_json::from_str(error.details.as_ref().unwrap()).unwrap();
     assert_eq!(data, json!({"stdout":"out", "stderr":"err", "exit_code":7}));
 }
@@ -61,7 +61,8 @@ async fn output_limit_and_invalid_utf8_return_errors() {
                 .execute(request(&args), &Cancellation::new())
                 .await
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             code
         );
     }
@@ -81,7 +82,7 @@ async fn timeout_stops_waiting_for_direct_child() {
     .await
     .unwrap()
     .unwrap_err();
-    assert_eq!(error.code, "TIMEOUT");
+    assert_eq!(error.code.as_str(), "TIMEOUT");
 }
 
 #[tokio::test]
@@ -98,7 +99,7 @@ async fn cancellation_wakes_pending_command() {
     })
     .await
     .unwrap();
-    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert_eq!(result.unwrap_err().code.as_str(), "CANCELLED");
 }
 
 #[tokio::test]
@@ -117,7 +118,8 @@ async fn invalid_request_and_precancel_do_not_execute() {
                 .execute(r, &Cancellation::new())
                 .await
                 .unwrap_err()
-                .code,
+                .code
+                .as_str(),
             "INVALID_ARGUMENTS"
         );
     }
@@ -128,7 +130,8 @@ async fn invalid_request_and_precancel_do_not_execute() {
             .execute(r, &Cancellation::new())
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "UNSUPPORTED"
     );
     let cancellation = Cancellation::new();
@@ -138,7 +141,8 @@ async fn invalid_request_and_precancel_do_not_execute() {
             .execute(request(&["missing-program"]), &cancellation)
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "CANCELLED"
     );
 }
@@ -153,7 +157,8 @@ async fn missing_executable_is_not_found_without_fallback() {
             )
             .await
             .unwrap_err()
-            .code,
+            .code
+            .as_str(),
         "NOT_FOUND"
     );
 }
@@ -175,7 +180,7 @@ fn config_and_runtime_requirements_are_explicit() {
     let result = futures_executor::block_on(
         Local::default().execute(request(&["/usr/bin/printf", "x"]), &Cancellation::new()),
     );
-    assert_eq!(result.unwrap_err().code, "UNAVAILABLE");
+    assert_eq!(result.unwrap_err().code.as_str(), "UNAVAILABLE");
 }
 
 #[tokio::test]

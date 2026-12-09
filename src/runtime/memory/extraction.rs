@@ -61,7 +61,7 @@ impl Configured {
 
 // Durable extraction progress is private Runtime memory lifecycle state.
 use crate::cancellation::cancellable;
-use crate::components::memory::{self, Request, long::Store as LongMemory};
+use crate::components::memory::{self, Request, long::Store as LongStore};
 use crate::components::message::Role;
 use crate::runtime::observation::observe_usage;
 use crate::runtime::trace::fastrace::Root;
@@ -114,11 +114,11 @@ impl Job {
             if !matches!(message.role, Role::User | Role::Assistant) {
                 return None;
             }
-            message.content.retain(|part| part.r#type == "text");
+            message.parts.retain(|part| part.r#type == "text");
             message.values.clear();
             message.metadata.clear();
             message.usage = None;
-            (!message.content.is_empty()).then_some(message)
+            (!message.parts.is_empty()).then_some(message)
         }));
         Ok(Self {
             user_id,
@@ -191,7 +191,7 @@ impl Job {
                 || !message.values.is_empty()
                 || !message.metadata.is_empty()
                 || message.usage.is_some()
-                || message.content.iter().any(|part| part.r#type != "text")
+                || message.parts.iter().any(|part| part.r#type != "text")
         }) {
             return Err(invalid());
         }
@@ -207,7 +207,7 @@ pub(super) trait Progress {
     ) -> impl std::future::Future<Output = Result<(), Error>> + Send;
 }
 
-pub(super) async fn resume_job<L: LongMemory, P: Progress, F: Fn() -> i64 + Clone>(
+pub(super) async fn resume_job<L: LongStore, P: Progress, F: Fn() -> i64 + Clone>(
     job: &mut Job,
     progress: &mut P,
     component: &crate::runtime::memory::extraction::Configured,
@@ -229,7 +229,7 @@ pub(super) async fn resume_job<L: LongMemory, P: Progress, F: Fn() -> i64 + Clon
             return Err(invalid());
         };
         observe_usage(&trace, "memory.extraction.usage", message.usage.as_ref());
-        if message.role != Role::Assistant || !message.content.is_empty() {
+        if message.role != Role::Assistant || !message.parts.is_empty() {
             return Err(invalid());
         }
         memory::extraction::validate(&message.values)?;
@@ -316,7 +316,7 @@ pub(super) async fn resume_job<L: LongMemory, P: Progress, F: Fn() -> i64 + Clon
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn prepare<L: LongMemory, F: Fn() -> i64>(
+async fn prepare<L: LongStore, F: Fn() -> i64>(
     task: &mut Task,
     user_id: i64,
     from: i64,
@@ -466,7 +466,7 @@ fn parse_vector(message: &crate::Message) -> Result<Vec<f32>, Error> {
         .collect()
 }
 
-async fn write_prepared<L: LongMemory>(
+async fn write_prepared<L: LongStore>(
     task: &Task,
     store: &L,
     cancellation: &Cancellation,
