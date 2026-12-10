@@ -365,7 +365,7 @@ where
         chat_id: i64,
         input: Input,
     ) -> Result<(), Error> {
-        let message = crate::runtime::agent::identity::response(input, session_id, chat_id)?;
+        let message = crate::runtime::reply::message(input, session_id, chat_id)?;
         self.replies.submit(message, &cancellation)
     }
 

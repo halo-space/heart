@@ -89,6 +89,8 @@ fn workflow_does_not_depend_on_agent_execution_internals() {
         "crate::runtime::agent::subagent",
         "crate::runtime::agent::reply",
         "crate::runtime::agent::wait",
+        "crate::runtime::agent::identity",
+        "crate::runtime::agent::node",
     ] {
         assert!(
             !workflow.contains(forbidden),

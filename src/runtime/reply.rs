@@ -1,6 +1,7 @@
 //! Transient handoff for a live run. Only the actual Steps/waits are saved.
 use crate::{
     Cancellation, Error, Message,
+    components::agent::Input,
     event::Event,
     message::Role,
     model::parts::Part,
@@ -28,6 +29,33 @@ mod slot;
 pub(crate) use apply::{Change, apply};
 pub(crate) use load::{consume, duplicate, load, waiting};
 pub(crate) use slot::Slot;
+
+/// Validate and attach the authoritative run identity to one user reply.
+///
+/// The public API accepts one `Input` for each reply, and the runtime projects
+/// it into one complete user `Message`. Keeping that message intact preserves
+/// values and business metadata through waiting and checkpoint recovery. The
+/// runtime only projects it into the internal representation required by the
+/// waiting machinery.
+pub(crate) fn message(input: Input, session_id: i64, chat_id: i64) -> Result<Message, Error> {
+    let mut message = crate::components::payload::message(input)?;
+    if message.role != Role::User {
+        return Err(Error::new(
+            crate::ErrorCode::InvalidArguments,
+            "reply requires a user message",
+        ));
+    }
+    message
+        .metadata
+        .insert("session_id".into(), Value::from(session_id));
+    message
+        .metadata
+        .insert("chat_id".into(), Value::from(chat_id));
+    // `usage` is provider accounting, not user-supplied reply data. Do not
+    // allow a reply to inject model statistics into a waiting checkpoint.
+    message.usage = None;
+    Ok(message)
+}
 
 type Runs = BTreeMap<(i64, i64), Weak<RunState>>;
 

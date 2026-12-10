@@ -804,6 +804,35 @@ fn workflow_clock_overrides_input_and_passes_strict_node_schemas() {
     });
 }
 
+#[tokio::test]
+async fn workflow_reply_rejects_empty_and_tool_call_input() {
+    let mut builder = Builder::new("reply-input");
+    builder.add_node("echo", halo::agent::node::Echo).unwrap();
+    builder.add_edge(START, "echo").unwrap();
+    builder.add_edge("echo", END).unwrap();
+    let workflow = with_compile(builder.compile().unwrap()).with_id_fn(|| 16_101);
+    let run = workflow
+        .run(
+            Cancellation::new(),
+            1013,
+            1014,
+            Input {
+                payload: vec![Payload::text("initial message")],
+                ..Default::default()
+            },
+            true,
+        )
+        .await
+        .unwrap();
+
+    let mut mixed = tool_input(&["echo"]);
+    mixed.payload.insert(0, Payload::text("ordinary reply"));
+    for invalid in [Input::default(), tool_input(&["echo"]), mixed] {
+        let error = run.reply(Cancellation::new(), invalid).await.unwrap_err();
+        assert_eq!(error.code, halo::agent::ErrorCode::InvalidArguments);
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn workflow_events_can_move_to_an_independent_task() {
     let mut builder = Builder::new("owned-workflow-events");

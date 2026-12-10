@@ -1092,10 +1092,24 @@ async fn real_chat_agent_waits_for_tool_approval_then_executes_the_live_tool() {
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0, "Ask gates the real Tool");
     let waiting = checkpoint
-        .load(8_139_402, chat_id, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("Chat approval Checkpoint exists");
     assert_eq!(waiting["status"], "waiting");
+
+    let invalid = Input {
+        payload: vec![Payload {
+            r#type: "tool_call".into(),
+            data: json!({"call_id":"unexpected", "name":"current_time", "arguments":{}}),
+            mime_type: None,
+        }],
+        ..Default::default()
+    };
+    let error = agent
+        .reply(Cancellation::new(), session_id, chat_id, invalid)
+        .await
+        .expect_err("a tool call cannot answer an approval question");
+    assert_eq!(error.code, halo::agent::ErrorCode::InvalidArguments);
 
     agent
         .reply(

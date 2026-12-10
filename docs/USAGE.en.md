@@ -239,11 +239,13 @@ while let Some(event) = events.next().await {
 }
 drop(events);
 
-// A new local Workflow handle loads the current State by chat_id. The application
-// does not read or pass a snapshot to the execution handle.
+// On a rebuilt Workflow, run loads the checkpoint for session_id and chat_id.
 let restored = halo::agent::workflow::with_compile(workflow_builder()?.compile()?)
     .with_checkpoint(checkpoint)
     .with_id_fn(next_exec_id);
+let resumed = restored
+    .run(Cancellation::new(), session_id, chat_id, Input::default(), true)
+    .await?;
 ```
 
 Restore uses the same compiled definition and version, then loads the saved scene. Runtime reads saved facts instead of inferring success from a missing or present output. Waiting queues, attempts, failures, and completed nodes remain part of the State.

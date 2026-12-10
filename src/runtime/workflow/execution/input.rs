@@ -5,6 +5,7 @@
 //! state representation.
 
 use super::*;
+use crate::runtime::workflow::node::ExecutionRef;
 
 impl Engine {
     pub(super) fn graph_input_for(

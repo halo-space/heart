@@ -383,7 +383,7 @@ impl<A: crate::agent::Agent<Reply = crate::agent::reply::Handle> + 'static> Eras
 }
 
 fn agent_attempt(
-    state: &crate::runtime::agent::LiveState,
+    state: &crate::components::agent::LiveState,
     steps: &[Step],
     messages: &Messages,
     usage: Option<Usage>,

@@ -454,6 +454,20 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
     .expect("restored Workflow should reattach its waiting question")
     .expect("restored Workflow question event");
 
+    let invalid = Input {
+        payload: vec![Payload {
+            r#type: "tool_call".into(),
+            data: json!({"call_id":"unexpected", "name":"current_time", "arguments":{}}),
+            mime_type: None,
+        }],
+        ..Default::default()
+    };
+    let error = events
+        .reply(Cancellation::new(), invalid)
+        .await
+        .expect_err("a tool call cannot answer an approval question");
+    assert_eq!(error.code, halo::agent::ErrorCode::InvalidArguments);
+
     let approval = Input {
         metadata: serde_json::Map::from_iter([
             ("chat_id".into(), json!(chat_id)),

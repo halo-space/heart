@@ -314,10 +314,24 @@ pub(crate) fn invoke_with_retry(
                         Ok(messages) => serde_json::to_value(messages)
                             .map(Signal::Complete)
                             .map_err(|error| Error::new("SERIALIZATION", error.to_string())),
-                        // Agent implementations use the shared Error contract for
-                        // an external wait.  Translate it at the Workflow
-                        // boundary into the same Signal used by ordinary Nodes;
-                        // it must never consume retry budget or become a failure.
+                        // A saved Agent scene already owns the waiting facts.
+                        // Resume that Attempt on the next run, using the saved
+                        // FIFO for any actual questions inside it.
+                        Err(error)
+                            if error.code == crate::ErrorCode::Waiting
+                                && attempt
+                                    .agent
+                                    .as_ref()
+                                    .is_some_and(|scene| scene["type"] == "agent") =>
+                        {
+                            attempt.status = node::status::attempt::Status::Waiting;
+                            attempts.push(attempt);
+                            return Invocation {
+                                attempts,
+                                outcome: Outcome::Waiting,
+                                graph: None,
+                            };
+                        }
                         Err(error) if error.code == crate::ErrorCode::Waiting => {
                             let wait_id = agent_wait_id
                                 .as_deref()
@@ -383,7 +397,13 @@ pub(crate) fn invoke_with_retry(
                                         .values()
                                         .flat_map(|node| node.executions.values())
                                         .any(|execution| {
-                                            execution.attempts.last().is_some_and(attempt_waiting)
+                                            execution.idx == state.step
+                                                && execution.attempts.last().is_some_and(
+                                                    |attempt| {
+                                                        attempt.status
+                                                        == node::status::attempt::Status::Waiting
+                                                    },
+                                                )
                                         })
                                 {
                                     attempt.status = node::status::attempt::Status::Waiting;

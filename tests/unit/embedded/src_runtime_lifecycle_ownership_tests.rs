@@ -1,7 +1,8 @@
 //! Live-provider lifecycle ownership: actual per-execution state and native APIs.
 use futures_util::StreamExt;
-use halo::agent::{Cancellation, Error, Input, Message, Messages, Payload};
+use halo::agent::{Cancellation, Error, Input, Message, Payload};
 use halo::{
+    agent::checkpoint::Checkpoint as _,
     agent::core::provider::vllm::{Config, Vllm, chat::Chat as VllmChat},
     agent::message::Role,
     agent::model::chat,
@@ -9,7 +10,7 @@ use halo::{
     agent::node::{Node, Signal},
     agent::tool::{Call, Evaluation, Tool, ToolDefinition},
     agent::workflow::{
-        Builder, Compile, Runtime,
+        Builder, Compile, with_compile,
         graph::{END, START},
         tool::Node as ToolNode,
     },
@@ -161,15 +162,19 @@ fn scene<'a>(snapshot: &'a Value, node: &str) -> &'a Value {
 #[tokio::test]
 #[ignore = "requires real HEART_VLLM_BASE_URL, HEART_VLLM_API_KEY and HEART_VLLM_MODEL"]
 async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
+    let session_id = 31;
+    let chat_id = 3001;
     for react in [false, true] {
         let tool = shared();
         let model = live_model().expect("construct live VLLM Chat");
-        let runtime = Runtime::with_compile(graph(react, tool.clone(), model.clone()))
+        let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+        let workflow = with_compile(graph(react, tool.clone(), model.clone()))
+            .with_checkpoint(checkpoint.clone())
             .with_max_concurrency(2)
             .unwrap()
             .with_id_fn(next_id);
-        let events = runtime
-            .run(Cancellation::new(), 3001, 3001, input(), true)
+        let events = workflow
+            .run(Cancellation::new(), session_id, chat_id, input(), true)
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -178,7 +183,11 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
             matches!(events.last(),Some(Err(error)) if error.code.as_str() == "WAITING"),
             "{events:?}"
         );
-        let saved = runtime.snapshot().unwrap();
+        let saved = checkpoint
+            .load(session_id, chat_id, &Cancellation::new())
+            .await
+            .unwrap();
+        drop(workflow);
         assert_eq!(
             scene(&saved, "a")["steps"]
                 .as_array()
@@ -218,27 +227,20 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
         assert_eq!(*tool.0.counts.lock().unwrap(), [2, 2, 2, 1]);
         let b = saved["nodes"]["b"].clone();
         tool.0.pause.store(false, Ordering::SeqCst);
-        let mut restored = Runtime::from_snapshot(
-            3001,
-            graph(react, tool.clone(), model),
-            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap(),
-        )
-        .unwrap()
-        .with_id_fn(next_id);
-        restored
-            .resume(
-                "a",
-                Messages::new([Message::function(json!({"continue":true}))]),
-            )
-            .unwrap();
+        let restored = with_compile(graph(react, tool.clone(), model))
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(next_id);
         let events = restored
-            .run(Cancellation::new(), 3001, 3001, input(), true)
+            .run(Cancellation::new(), session_id, chat_id, input(), true)
             .await
             .unwrap()
             .collect::<Vec<_>>()
             .await;
         assert!(events.iter().all(Result::is_ok), "{events:?}");
-        let done = restored.snapshot().unwrap();
+        let done = checkpoint
+            .load(session_id, chat_id, &Cancellation::new())
+            .await
+            .unwrap();
         assert_eq!(done["status"], "succeeded");
         let done_b = &done["nodes"]["b"];
         let saved_execution = b["executions"]

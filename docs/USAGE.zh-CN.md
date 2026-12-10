@@ -382,10 +382,13 @@ while let Some(event) = events.next().await {
 }
 drop(events);
 
-// 新建局部 Runtime 后，按 chat_id 自动读取当前 State；应用不读取或传递 snapshot。
+// 重建 Workflow 后，run 按 session_id 和 chat_id 自动加载 Checkpoint。
 let restored = halo::agent::workflow::with_compile(workflow_builder()?.compile()?)
     .with_checkpoint(checkpoint)
     .with_id_fn(next_exec_id);
+let resumed = restored
+    .run(Cancellation::new(), session_id, chat_id, Input::default(), true)
+    .await?;
 ```
 
 恢复使用同一个 Workflow Definition 和 Version，再把保存的现场加载到新的 Runtime。Runtime 只从 Checkpoint 读取已保存事实，不从“某个节点是否有输出”猜测成功；错误 Attempt、等待节点和已完成节点都以 State 中的事实为准。

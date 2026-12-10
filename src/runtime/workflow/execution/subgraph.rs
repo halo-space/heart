@@ -142,7 +142,7 @@ pub(super) fn run_subgraph(
                 .map(|previous| Box::new(retry_graph_state(&workflow, previous)))
         });
         let mut runtime = match snapshot {
-            Some(snapshot) => Engine::from_snapshot(
+            Some(snapshot) => Engine::load(
                 session_id,
                 chat_id,
                 (*workflow).clone(),

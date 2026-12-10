@@ -216,30 +216,9 @@ pub(crate) fn ids(state: &State) -> Result<Vec<i64>, Error> {
         .waits
         .iter()
         .map(|wait| {
-            let step: crate::runtime::agent::node::Step =
-                serde_json::from_value(step(state, wait)?.clone())
-                    .map_err(|_| invalid("invalid native waiting Step"))?;
-            let records = step
-                .waits
-                .iter()
-                .filter(|(_, record)| {
-                    record.status == crate::runtime::agent::node::status::wait::Status::Waiting
-                })
-                .collect::<Vec<_>>();
-            if records.len() != 1 {
-                return Err(invalid("ambiguous Workflow waiting Step"));
-            }
-            let (&id, record) = records[0];
-            record.validate()?;
-            if record
-                .question
-                .metadata
-                .get("chat_id")
-                .and_then(Value::as_i64)
-                != Some(state.chat_id)
-                || !seen.insert(id)
-            {
-                return Err(invalid("invalid or duplicate Workflow question identity"));
+            let id = crate::runtime::wait::id(step(state, wait)?, state.chat_id)?;
+            if !seen.insert(id) {
+                return Err(invalid("duplicate Workflow question identity"));
             }
             Ok(id)
         })

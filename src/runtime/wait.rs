@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{Error, runtime::agent::node::Step};
+use crate::{
+    Error,
+    runtime::agent::node::{Step, status::wait::Status},
+};
 
 /// Ask for ordinary feedback from an independent Chat/ReAct Tool execution,
 /// including ReAct plan tasks and delegated Chat/ReAct children with plans.
@@ -262,6 +265,33 @@ fn step<'a>(owner: &'a Value, id: &str) -> Result<&'a Value, Error> {
     Ok(step)
 }
 
+/// Resolve the active question at an already validated Step location.
+pub(crate) fn id(facts: &Value, chat_id: i64) -> Result<i64, Error> {
+    let step: Step = serde_json::from_value(facts.clone())
+        .map_err(|_| invalid("invalid native waiting Step"))?;
+    let mut records = step
+        .waits
+        .iter()
+        .filter(|(_, record)| record.status == Status::Waiting);
+    let Some((&id, record)) = records.next() else {
+        return Err(invalid("waiting Step has no unresolved question"));
+    };
+    if records.next().is_some() {
+        return Err(invalid("ambiguous waiting Step"));
+    }
+    record.validate()?;
+    if record
+        .question
+        .metadata
+        .get("chat_id")
+        .and_then(Value::as_i64)
+        != Some(chat_id)
+    {
+        return Err(invalid("waiting question belongs to a different chat"));
+    }
+    Ok(id)
+}
+
 // Check coverage without rebuilding/reordering the FIFO list or traversing
 // business JSON. Only actual current Step containers belong to this walk.
 fn covered_steps(owner: &Value, covered: &[&Value]) -> Result<(), Error> {
@@ -350,7 +380,7 @@ pub(crate) fn validate(scene: &Value) -> Result<bool, Error> {
             if record.validate().is_err() {
                 return Err(invalid("invalid Agent Step waiting record"));
             }
-            if record.status == crate::runtime::agent::node::status::wait::Status::Waiting {
+            if record.status == Status::Waiting {
                 unresolved = true;
             }
         }

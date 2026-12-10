@@ -86,7 +86,7 @@ fn response_requires_one_user_message_and_preserves_business_fields() {
             },
         ],
     };
-    let message = crate::runtime::agent::identity::response(response, 202, 101).unwrap();
+    let message = crate::runtime::reply::message(response, 202, 101).unwrap();
     assert_eq!(message.role, Role::User);
     assert_eq!(message.values["answer"], "yes");
     assert_eq!(message.metadata["source"], "channel");
@@ -94,7 +94,7 @@ fn response_requires_one_user_message_and_preserves_business_fields() {
     assert_eq!(message.metadata["chat_id"], 101);
 
     assert_eq!(
-        crate::runtime::agent::identity::response(crate::components::agent::Input::default(), 202, 101)
+        crate::runtime::reply::message(crate::components::agent::Input::default(), 202, 101)
         .unwrap_err()
         .code.as_str(), "INVALID_ARGUMENTS"
     );

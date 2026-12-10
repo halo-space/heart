@@ -113,7 +113,7 @@ impl State {
     /// resume without a second mailbox or scheduler record.
     #[doc(hidden)]
     #[doc(hidden)]
-    pub(crate) fn resume(&mut self, node_id: &str, response: Messages) -> Result<(), Error> {
+    pub(crate) fn resolve(&mut self, node_id: &str, response: Messages) -> Result<(), Error> {
         let wait = match self.pause(node_id)? {
             Some(wait) => wait,
             None => {
@@ -159,7 +159,7 @@ impl State {
                 unreachable!("child_waits.first handles the FIFO head")
             };
             if !child_node_id.is_empty() {
-                child.resume(&child_node_id, response.clone())?;
+                child.resolve(&child_node_id, response.clone())?;
             }
         }
         let record = execution

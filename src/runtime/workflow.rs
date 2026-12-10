@@ -26,7 +26,6 @@ use crate::components::agent::Input;
 use crate::components::message::Messages;
 use crate::components::node::Signal;
 use crate::core::workflow::SYSTEM_TIME;
-use crate::runtime::workflow::node::ExecutionRef;
 use crate::runtime::{memory::Memory, system_time};
 
 pub use graph::{
@@ -38,7 +37,7 @@ pub use graph::{
 /// Reusable Workflow definition and execution configuration.
 ///
 /// A `Workflow` does not represent one session or chat. Each call to `run`
-/// creates a separate `Runtime` handle for the supplied identity.
+/// returns its own `Run` handle for the supplied identity.
 pub struct Workflow {
     runtime: Arc<Runtime>,
 }
@@ -216,10 +215,9 @@ type CheckpointLoad = Arc<
 /// pair. A slot owns that run's mutable graph state and is never used as a
 /// fallback for another chat. The slot table is an internal lifecycle detail,
 /// not a public registry or a second State model.
-pub(crate) struct Runtime {
+struct Runtime {
     workflow: Compile,
     contexts: Arc<Mutex<BTreeMap<Key, Slot>>>,
-    last: Arc<Mutex<Option<Key>>>,
     replies: crate::runtime::reply::Hub,
     next_exec_id: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
     max_concurrency: usize,
@@ -291,30 +289,16 @@ impl Drop for ExecutionOwner {
     }
 }
 
-#[allow(dead_code)]
 impl Runtime {
-    /// Execute one workflow while supplying deterministic execution IDs.
-    ///
-    /// This is hidden from the stable application API and exists for
-    /// integration-level runtime verification outside the library crate.
-    pub(crate) async fn execute(
-        &mut self,
-        initial: Messages,
-        ids: Arc<dyn Fn() -> i64 + Send + Sync>,
-        cancellation: crate::Cancellation,
-    ) -> Result<Messages, Error> {
-        self.engine_mut().execute(initial, ids, cancellation).await
-    }
-    /// Construct a Runtime from an already compiled Workflow definition.
+    /// Configure execution for an already compiled Workflow definition.
     ///
     /// `Compile` is immutable and can be cloned cheaply. Each `(session_id,
     /// chat_id)` run receives its own mutable State, while `run` and `reply`
-    /// continue to receive the explicit identities.
-    pub(crate) fn with_compile(workflow: Compile) -> Self {
+    /// use the explicit identities or those bound to the run handle.
+    fn with_compile(workflow: Compile) -> Self {
         Self {
             workflow,
             contexts: Arc::new(Mutex::new(BTreeMap::new())),
-            last: Arc::new(Mutex::new(None)),
             replies: Default::default(),
             next_exec_id: None,
             max_concurrency: 100,
@@ -325,44 +309,13 @@ impl Runtime {
         }
     }
 
-    /// Internal snapshot constructor retained for embedded recovery tests.
-    ///
-    /// Application recovery uses [`with_compile`] with the same Compile and
-    /// Checkpoint. The runtime loads the current snapshot when `run` or
-    /// `reply` receives its `(session_id, chat_id)` identity.
-    pub(crate) fn from_snapshot(
-        chat_id: i64,
-        workflow: Compile,
-        snapshot: Value,
-    ) -> Result<Self, Error> {
-        let engine = Engine::from_snapshot(chat_id, chat_id, workflow.clone(), snapshot)?;
-        let runtime = Self {
-            workflow,
-            contexts: Arc::new(Mutex::new(BTreeMap::from([(
-                (chat_id, chat_id),
-                Slot {
-                    engine: Some(engine),
-                    active: false,
-                },
-            )]))),
-            last: Arc::new(Mutex::new(Some((chat_id, chat_id)))),
-            replies: Default::default(),
-            next_exec_id: None,
-            max_concurrency: 100,
-            memory: Memory::default(),
-            checkpoint_load: None,
-            checkpoint_save: None,
-            system_time: system_time::default(),
-        };
-        Ok(runtime)
-    }
     /// Set the application-owned execution ID generator used by this runtime.
     ///
     /// Heart deliberately does not invent business IDs. Applications can
     /// provide their Snowflake or other `i64` generator once when creating or
     /// restoring a runtime, then call `run` without carrying that dependency
     /// through every execution call.
-    pub(crate) fn with_id_fn<F>(mut self, id_fn: F) -> Self
+    fn with_id_fn<F>(mut self, id_fn: F) -> Self
     where
         F: Fn() -> i64 + Send + Sync + 'static,
     {
@@ -370,23 +323,7 @@ impl Runtime {
         self
     }
 
-    fn engine_mut(&mut self) -> &mut Engine {
-        let key = self
-            .last
-            .lock()
-            .expect("Workflow execution lock poisoned")
-            .as_ref()
-            .copied()
-            .expect("Workflow has not been run yet");
-        Arc::get_mut(&mut self.contexts)
-            .expect("workflow execution is owned by an active stream")
-            .get_mut()
-            .expect("workflow execution lock poisoned")
-            .get_mut(&key)
-            .and_then(|slot| slot.engine.as_mut())
-            .expect("drop the Workflow run stream before mutating State")
-    }
-    pub(crate) fn with_max_concurrency(mut self, max_concurrency: usize) -> Result<Self, Error> {
+    fn with_max_concurrency(mut self, max_concurrency: usize) -> Result<Self, Error> {
         if max_concurrency == 0 || max_concurrency > tokio::sync::Semaphore::MAX_PERMITS {
             return Err(Error::new(
                 "INVALID_ARGUMENTS",
@@ -403,10 +340,8 @@ impl Runtime {
         }
         Ok(self)
     }
-    pub(crate) fn memory<M>(
-        mut self,
-        config: crate::runtime::memory::Config<M>,
-    ) -> Result<Self, Error>
+    #[allow(dead_code)]
+    fn memory<M>(mut self, config: crate::runtime::memory::Config<M>) -> Result<Self, Error>
     where
         M: crate::memory::Memory + 'static,
     {
@@ -423,7 +358,7 @@ impl Runtime {
         }
         Ok(self)
     }
-    pub(crate) fn with_checkpoint<C: crate::checkpoint::Checkpoint + 'static>(
+    fn with_checkpoint<C: crate::checkpoint::Checkpoint + 'static>(
         mut self,
         checkpoint: C,
     ) -> Self {
@@ -453,94 +388,6 @@ impl Runtime {
         }
         self
     }
-    pub(crate) fn definition(&self) -> &Definition {
-        self.workflow.definition()
-    }
-    pub(crate) fn chat_id(&self) -> Option<i64> {
-        self.last
-            .lock()
-            .ok()
-            .and_then(|key| key.map(|(_, chat_id)| chat_id))
-    }
-    /// Borrow the most recently selected run State after its stream is dropped
-    /// or finished. This diagnostic accessor is not the Agent state contract
-    /// and must not be used to select another chat's execution.
-    pub(crate) fn state(&mut self) -> &State {
-        &self.engine_mut().state
-    }
-    /// Low-level mutable access for in-crate orchestration and recovery tests.
-    pub(crate) fn state_mut(&mut self) -> &mut State {
-        &mut self.engine_mut().state
-    }
-    pub(crate) fn ready_nodes(&mut self) -> Vec<String> {
-        self.engine_mut().ready_nodes()
-    }
-    pub(crate) fn start_batch(
-        &mut self,
-        executions: Vec<(String, i64, Vec<ExecutionRef>)>,
-    ) -> Result<(), Error> {
-        self.engine_mut().start_batch(executions)
-    }
-    pub(crate) fn complete(
-        &mut self,
-        node_id: &str,
-        exec_id: i64,
-        messages: Messages,
-        to: Vec<String>,
-    ) -> Result<(), Error> {
-        self.engine_mut().complete(node_id, exec_id, messages, to)
-    }
-    /// Internal state transition used by the runtime after a `reply`.
-    ///
-    /// Applications submit external feedback through [`Runtime::reply`].
-    pub(crate) fn resume(&mut self, node_id: &str, response: Messages) -> Result<(), Error> {
-        self.engine_mut().resume(node_id, response)
-    }
-    pub(crate) fn advance_step(&mut self) -> bool {
-        self.engine_mut().advance_step()
-    }
-    pub(crate) fn snapshot(&self) -> Result<Value, Error> {
-        let key = self
-            .last
-            .lock()
-            .map_err(|_| Error::new("CONFLICT", "Workflow execution lock poisoned"))?
-            .as_ref()
-            .copied()
-            .ok_or_else(|| Error::new("CONFLICT", "Workflow has not been run yet"))?;
-        let guard = self
-            .contexts
-            .try_lock()
-            .map_err(|_| Error::new("CONFLICT", "Workflow State is owned by its active stream"))?;
-        let slot = guard
-            .get(&key)
-            .ok_or_else(|| Error::new("CONFLICT", "Workflow has not been run yet"))?;
-        slot.engine
-            .as_ref()
-            .ok_or_else(|| Error::new("CONFLICT", "Workflow State is owned by its active stream"))?
-            .snapshot()
-    }
-    pub(crate) async fn save_checkpoint<C: crate::checkpoint::Checkpoint + ?Sized>(
-        &self,
-        checkpoint: &C,
-        cancellation: &crate::Cancellation,
-    ) -> Result<(), Error> {
-        let state = self.snapshot()?;
-        // The current local State identity is established by the first
-        // `run` or `reply` call. Reading it back from the serialized snapshot
-        // could turn malformed state into a public panic.
-        let (session_id, chat_id) = self
-            .last
-            .lock()
-            .map_err(|_| Error::new("CONFLICT", "Workflow execution lock poisoned"))?
-            .as_ref()
-            .copied()
-            .ok_or_else(|| Error::new("CONFLICT", "Workflow has not been run yet"))?;
-        checkpoint.validate_state(&state)?;
-        checkpoint
-            .save(session_id, chat_id, state, cancellation)
-            .await
-    }
-
     fn configure(&self, engine: &mut Engine) {
         engine.max_concurrency = self.max_concurrency;
         engine.memory = Some(self.memory.clone());
@@ -563,21 +410,13 @@ impl Runtime {
                 .lock()
                 .map_err(|_| Error::new("CONFLICT", "Workflow execution lock poisoned"))?;
             if contexts.contains_key(&key) {
-                drop(contexts);
-                *self
-                    .last
-                    .lock()
-                    .map_err(|_| Error::new("CONFLICT", "Workflow execution lock poisoned"))? =
-                    Some(key);
                 return Ok(());
             }
         }
 
         let mut engine = match &self.checkpoint_load {
             Some(load) => match load(session_id, chat_id, cancellation.clone()).await {
-                Ok(snapshot) => {
-                    Engine::from_snapshot(session_id, chat_id, self.workflow.clone(), snapshot)?
-                }
+                Ok(snapshot) => Engine::load(session_id, chat_id, self.workflow.clone(), snapshot)?,
                 Err(error) if error.code == crate::ErrorCode::NotFound => {
                     Engine::new(session_id, chat_id, self.workflow.clone())?
                 }
@@ -595,11 +434,6 @@ impl Runtime {
             engine: Some(engine),
             active: false,
         });
-        drop(contexts);
-        *self
-            .last
-            .lock()
-            .map_err(|_| Error::new("CONFLICT", "Workflow execution lock poisoned"))? = Some(key);
         Ok(())
     }
 
@@ -652,16 +486,16 @@ impl Runtime {
     }
     /// Submit to the actual feedback Step. Outputs stay on the original run stream.
     /// This value scopes the reply submission; it does not cancel other Workflow or Agent runs.
-    pub async fn reply(
+    async fn reply(
         &self,
         cancellation: crate::Cancellation,
         session_id: i64,
         chat_id: i64,
         input: Input,
     ) -> Result<(), Error> {
+        let message = crate::runtime::reply::message(input, session_id, chat_id)?;
         self.ensure_engine(session_id, chat_id, &cancellation)
             .await?;
-        let message = crate::runtime::agent::identity::response(input, session_id, chat_id)?;
         let response = Messages::new([message.clone()]);
         let input = crate::components::payload::from_message(&message);
         match self.replies.submit(message.clone(), &cancellation) {
@@ -687,34 +521,6 @@ impl Runtime {
             Err(error) => Err(error),
         }
     }
-    /// Start one Workflow run with its own cancellation scope.
-    ///
-    /// Create a fresh [`crate::Cancellation`] for each independent run. Clones
-    /// may be shared with work spawned by this run, but should not be reused
-    /// across independent Agent, Workflow, or Harness executions.
-    pub(crate) async fn run(
-        &self,
-        cancellation: crate::Cancellation,
-        session_id: i64,
-        chat_id: i64,
-        input: Input,
-        stream: bool,
-    ) -> Result<
-        Pin<
-            Box<
-                dyn futures_core::Stream<Item = Result<crate::event::Event, Error>>
-                    + Send
-                    + 'static,
-            >,
-        >,
-        Error,
-    > {
-        Ok(self
-            .run_with_state(cancellation, session_id, chat_id, input, stream)
-            .await?
-            .0)
-    }
-
     async fn run_with_state(
         &self,
         cancellation: crate::Cancellation,

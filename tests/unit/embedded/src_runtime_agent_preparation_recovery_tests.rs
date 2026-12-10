@@ -20,7 +20,7 @@ use halo::{
     agent::middleware::Middleware,
     agent::model::chat::{self as model_chat, Chat, Request},
     agent::workflow::{
-        Builder, Compile, Runtime,
+        Builder, Compile, with_compile,
         graph::{END, START},
     },
     agent::{self, Agent, Input, Payload},
@@ -712,13 +712,17 @@ fn workflow_input() -> Input {
 #[tokio::test]
 #[ignore = "requires the configured real VLLM model; run through scripts/test-real.sh"]
 async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_components() {
+    let session_id = 11;
+    let chat_id = 1001;
     for react in [false, true] {
         let hooks = Isolated::default();
         let model = Model::live();
-        let runtime = Runtime::with_compile(graph(react, hooks.clone(), model.clone()))
+        let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+        let workflow = with_compile(graph(react, hooks.clone(), model.clone()))
+            .with_checkpoint(checkpoint.clone())
             .with_id_fn(ids);
-        let events = runtime
-            .run(Cancellation::new(), 1001, 1001, workflow_input(), true)
+        let events = workflow
+            .run(Cancellation::new(), session_id, chat_id, workflow_input(), true)
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -727,7 +731,11 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
             matches!(events.last(), Some(Err(error)) if error.code.as_str() == "WAITING"),
             "{events:?}"
         );
-        let saved = runtime.snapshot().unwrap();
+        let saved = checkpoint
+            .load(session_id, chat_id, &Cancellation::new())
+            .await
+            .unwrap();
+        drop(workflow);
         let inner = &attempt(&saved, "child")["graph"];
         let a = &attempt(inner, "a")["agent"];
         assert_eq!(a["preparation"]["stage"], "before_prompt");
@@ -740,22 +748,20 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
         let b = inner["nodes"]["b"].clone();
         assert_eq!(model.requests.lock().unwrap().len(), 1);
         hooks.0.allow.store(true, Ordering::SeqCst);
-        let mut restored = Runtime::from_snapshot(
-            1001,
-            graph(react, hooks.clone(), model.clone()),
-            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap(),
-        )
-        .unwrap()
-        .with_id_fn(ids);
-        restored.resume("child", Messages::default()).unwrap();
+        let restored = with_compile(graph(react, hooks.clone(), model.clone()))
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(ids);
         let events = restored
-            .run(Cancellation::new(), 1001, 1001, workflow_input(), true)
+            .run(Cancellation::new(), session_id, chat_id, workflow_input(), true)
             .await
             .unwrap()
             .collect::<Vec<_>>()
             .await;
         assert!(events.iter().all(Result::is_ok), "{events:?}");
-        let done = restored.snapshot().unwrap();
+        let done = checkpoint
+            .load(session_id, chat_id, &Cancellation::new())
+            .await
+            .unwrap();
         assert_eq!(done["status"], "succeeded");
         let done_b = &attempt(&done, "child")["graph"]["nodes"]["b"];
         let saved_execution = b["executions"]

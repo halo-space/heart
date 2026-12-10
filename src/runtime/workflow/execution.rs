@@ -238,7 +238,7 @@ impl Engine {
         })
     }
 
-    pub fn from_snapshot(
+    pub(super) fn load(
         session_id: i64,
         chat_id: i64,
         workflow: Compile,
@@ -290,7 +290,7 @@ impl Engine {
                 if let Some(child) = self.workflow.graph_node(id) {
                     for attempt in &execution.attempts {
                         if let Some(state) = &attempt.graph {
-                            Self::from_snapshot(
+                            Self::load(
                                 self.state.session_id,
                                 self.state.chat_id,
                                 child.clone(),
@@ -323,34 +323,6 @@ impl Engine {
 
     pub fn ready_nodes(&self) -> Vec<String> {
         self.state.ready_nodes(self.definition())
-    }
-
-    pub(crate) fn start_batch(
-        &mut self,
-        executions: Vec<(String, i64, Vec<ExecutionRef>)>,
-    ) -> Result<(), Error> {
-        let definition = self.workflow.definition().clone();
-        self.state.start_batch(&definition, executions)
-    }
-
-    pub(crate) fn complete(
-        &mut self,
-        node_id: &str,
-        exec_id: i64,
-        messages: Messages,
-        to: Vec<String>,
-    ) -> Result<(), Error> {
-        self.state
-            .complete_execution(node_id, exec_id, messages, to)?;
-        self.state.recompute_usage();
-        Ok(())
-    }
-
-    /// Submits the external response for an active wait. The next `run` call
-    /// resumes the same execution and Attempt; it does not allocate a new
-    /// `exec_id`.
-    pub(crate) fn resume(&mut self, node_id: &str, response: Messages) -> Result<(), Error> {
-        self.state.resume(node_id, response)
     }
 
     pub(super) fn reply_saved(
@@ -431,7 +403,7 @@ impl Engine {
             .pause(&path[0].node_id)?
             .is_some_and(|wait| wait.exec_id == path[0].exec_id)
         {
-            return self.state.resume(&path[0].node_id, response);
+            return self.state.resolve(&path[0].node_id, response);
         }
         self.recovery_reply = Some(RecoveryReply {
             response,
@@ -439,10 +411,6 @@ impl Engine {
             path,
         });
         Ok(())
-    }
-
-    pub(crate) fn advance_step(&mut self) -> bool {
-        self.state.advance_step()
     }
 
     /// Produces the exact graph-state JSON accepted by Checkpoint.
