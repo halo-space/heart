@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 
 use crate::Error;
-use crate::components::agent::{Agent, Input};
+use crate::agent::{Agent, Input};
 use crate::components::protocol::a2a::{
     Context, Message, Part, Role, SendMessageRequest, StreamResponse, Task, TaskState, TaskStatus,
     TaskStatusUpdateEvent,
@@ -357,11 +357,11 @@ where
         let stream = match self
             .agent
             .run(
+                cancellation,
                 context.session_id,
                 context.chat_id,
                 input,
                 true,
-                cancellation,
             )
             .await
         {
@@ -451,10 +451,10 @@ where
         let input = crate::core::protocol::a2a::input(&request.message, &context)?;
         self.agent
             .reply(
+                self.live.cancellation(task_id)?,
                 context.session_id,
                 context.chat_id,
                 input,
-                self.live.cancellation(task_id)?,
             )
             .await?;
         self.store.task(task_id).await

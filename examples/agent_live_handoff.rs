@@ -70,7 +70,7 @@ async fn main() -> Result<(), Error> {
         }],
         ..Default::default()
     };
-    let mut events = team.run(1, 1, input, true, Cancellation::new()).await?;
+    let mut events = team.run(Cancellation::new(), 1, 1, input, true).await?;
     while let Some(event) = events.next().await {
         match event? {
             Event::Delta { message } => println!("DELTA {message:?}"),

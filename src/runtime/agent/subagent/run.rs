@@ -1,6 +1,7 @@
 //! SubAgent execution, usage settlement and result conversion.
 
 use super::*;
+use futures_core::Stream;
 
 #[derive(Debug)]
 #[doc(hidden)]
@@ -123,11 +124,15 @@ fn usage_since(current: Option<Usage>, previous: Option<Usage>) -> Result<Option
 
 fn failure(
     error: Error,
-    scope: &crate::runtime::agent::scope::Scope,
+    state: &crate::runtime::agent::LiveState,
     previous: Option<&Value>,
     observed: Option<Usage>,
 ) -> Box<Failure> {
-    let scene = scope.latest();
+    let scene = state
+        .lock()
+        .expect("Agent State lock poisoned")
+        .as_deref()
+        .cloned();
     match additional_usage(scene.as_ref(), previous, observed.clone()) {
         Ok(usage) => Box::new(Failure {
             error,
@@ -148,52 +153,37 @@ pub(crate) async fn run(
     call: &Call,
     previous: Option<Value>,
     cancellation: Cancellation,
-    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     observer: Option<Observer>,
 ) -> Result<Progress, Box<Failure>> {
-    // A descendant cannot enable progress handoff that its enclosing runtime
-    // does not implement. Independent parents start the supported Agent path;
-    // delegated Agent scopes inherit it, while Workflow scopes remain gated.
-    let feedback = observer.is_some()
-        && (!crate::runtime::agent::scope::active() || crate::runtime::agent::scope::feedback());
-    let scope = crate::runtime::agent::scope::Scope::new(previous.clone())
-        .with_id_fn(id_fn)
-        .with_feedback(feedback)
-        .with_interaction(
-            observer
-                .as_ref()
-                .and_then(|observer| observer.interaction.clone()),
-        );
+    let interaction = observer
+        .as_ref()
+        .and_then(|observer| observer.interaction.clone());
     let session_id = input
         .metadata
         .get("session_id")
         .and_then(Value::as_i64)
         .ok_or_else(|| {
-            failure(
-                Error::new("INVALID_ARGUMENTS", "subagent requires session_id"),
-                &scope,
-                previous.as_ref(),
-                None,
-            )
+            Failure::new(Error::new(
+                "INVALID_ARGUMENTS",
+                "subagent requires session_id",
+            ))
         })?;
     let chat_id = input
         .metadata
         .get("chat_id")
         .and_then(Value::as_i64)
         .ok_or_else(|| {
-            failure(
-                Error::new("INVALID_ARGUMENTS", "subagent requires chat_id"),
-                &scope,
-                previous.as_ref(),
-                None,
-            )
+            Failure::new(Error::new("INVALID_ARGUMENTS", "subagent requires chat_id"))
         })?;
-    let mut stream = crate::runtime::agent::scope::run(
-        scope.clone(),
-        subagent.run(session_id, chat_id, input, cancellation),
-    )
-    .await
-    .map_err(|error| failure(error, &scope, previous.as_ref(), None))?;
+    // The owning run filters outward delivery after observing the child.
+    let mut stream = subagent
+        .run(cancellation, session_id, chat_id, input, true)
+        .await
+        .map_err(Failure::new)?;
+    stream
+        .load(previous.clone(), interaction)
+        .map_err(Failure::new)?;
+    let state = stream.live_state();
     let mut final_message = None;
     let mut observed = None;
     let mut cancelled = false;
@@ -204,26 +194,23 @@ pub(crate) async fn run(
         Scene(Arc<Value>),
     }
     loop {
-        let item = crate::runtime::agent::scope::run(
-            scope.clone(),
-            futures_util::future::poll_fn(|cx| match stream.as_mut().poll_next(cx) {
-                Poll::Ready(item) => Poll::Ready(item.map(|event| Update::Event(Box::new(event)))),
-                Poll::Pending => {
-                    let latest = scope.latest_shared();
-                    if observer.is_some()
-                        && let Some(scene) = latest
-                        && published_scene
-                            .as_ref()
-                            .is_none_or(|old| !Arc::ptr_eq(old, &scene))
-                        && crate::runtime::wait::has_input(&scene)
-                    {
-                        Poll::Ready(Some(Update::Scene(scene)))
-                    } else {
-                        Poll::Pending
-                    }
+        let item = futures_util::future::poll_fn(|cx| match Pin::new(&mut stream).poll_next(cx) {
+            Poll::Ready(item) => Poll::Ready(item.map(|event| Update::Event(Box::new(event)))),
+            Poll::Pending => {
+                let latest = state.lock().expect("Agent State lock poisoned").clone();
+                if observer.is_some()
+                    && let Some(scene) = latest
+                    && published_scene
+                        .as_ref()
+                        .is_none_or(|old| !Arc::ptr_eq(old, &scene))
+                    && crate::runtime::wait::has_input(&scene)
+                {
+                    Poll::Ready(Some(Update::Scene(scene)))
+                } else {
+                    Poll::Pending
                 }
-            }),
-        )
+            }
+        })
         .await;
         let Some(item) = item else { break };
         let item = match item {
@@ -257,7 +244,7 @@ pub(crate) async fn run(
                     final_message = Some(message.clone());
                 }
                 if let Some(observer) = &observer {
-                    let scene = scope.latest_shared();
+                    let scene = state.lock().expect("Agent State lock poisoned").clone();
                     let current =
                         additional_usage(scene.as_deref(), previous.as_ref(), observed.clone())
                             .map_err(Failure::new)?;
@@ -298,7 +285,7 @@ pub(crate) async fn run(
                 }
             }
             Err(error) => {
-                let mut failure = failure(error, &scope, previous.as_ref(), observed);
+                let mut failure = failure(error, &state, previous.as_ref(), observed);
                 failure.usage = usage_since(failure.usage, published).map_err(Failure::new)?;
                 return Err(failure);
             }
@@ -312,7 +299,7 @@ pub(crate) async fn run(
                     "INVALID_RESPONSE",
                     "SubAgent stream ended without Assistant Complete",
                 ),
-                &scope,
+                &state,
                 previous.as_ref(),
                 observed.clone(),
             );
@@ -320,7 +307,11 @@ pub(crate) async fn run(
             return Err(failure);
         }
     };
-    let scene = scope.latest();
+    let scene = state
+        .lock()
+        .expect("Agent State lock poisoned")
+        .as_deref()
+        .cloned();
     let usage = usage_since(
         additional_usage(scene.as_ref(), previous.as_ref(), observed).map_err(Failure::new)?,
         published,

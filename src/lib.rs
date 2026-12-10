@@ -52,17 +52,12 @@ pub(crate) use components::workspace;
 ///
 /// ```
 /// use halo::{node, agent::{Cancellation, Error, workflow::builder}};
-/// use schemars::JsonSchema;
-/// use serde::{Deserialize, Serialize};
-///
-/// #[derive(Deserialize, JsonSchema)]
-/// struct Input { value: i64 }
-/// #[derive(Serialize, JsonSchema)]
-/// struct Output { value: i64 }
+/// use halo::agent::Message;
 ///
 /// #[node]
-/// async fn calculate(input: Input, _: Cancellation) -> Result<Output, Error> {
-///     Ok(Output { value: input.value + 1 })
+/// async fn calculate(mut input: Message, _: Cancellation) -> Result<Message, Error> {
+///     input.values.insert("answer".into(), 42.into());
+///     Ok(input)
 /// }
 ///
 /// let mut builder = builder::new("example");

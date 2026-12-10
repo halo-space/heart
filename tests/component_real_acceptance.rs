@@ -235,7 +235,7 @@ async fn real_agent_completion_is_checked_by_a_real_evaluator() {
     };
 
     let mut events = agent
-        .run(1, 1, input, true, Cancellation::new())
+        .run(Cancellation::new(), 1, 1, input, true)
         .await
         .expect("start real Agent run");
     let mut completed = None;

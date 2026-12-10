@@ -25,15 +25,6 @@ use super::dsl;
 #[serde(transparent)]
 pub struct Object(pub BTreeMap<String, Value>);
 
-impl Object {
-    fn from_value(value: Value, message: &str) -> Result<Self, Error> {
-        let Value::Object(object) = value else {
-            return Err(Error::new("INVALID_RESPONSE", message));
-        };
-        Ok(Self(object.into_iter().collect()))
-    }
-}
-
 /// A page-authored function executed through the selected Sandbox.
 pub struct Code<S> {
     sandbox: Arc<S>,
@@ -95,10 +86,9 @@ where
         input: Message,
         cancellation: Cancellation,
     ) -> Result<Signal<Message>, Error> {
-        let input_value = Value::Object(input.values.clone());
-        schema::validate(
+        super::validate_values(
             &self.input,
-            &input_value,
+            &input.values,
             "INVALID_ARGUMENTS",
             "code node input does not match its schema",
         )?;
@@ -112,7 +102,7 @@ where
                     PYTHON_RUNNER,
                     self.source,
                     self.entry,
-                    input_value.to_string(),
+                    Value::Object(input.values.clone()).to_string(),
                 ]
             }),
             metadata: Map::new(),
@@ -127,15 +117,20 @@ where
             Error::new("INVALID_RESPONSE", "code function returned invalid JSON")
                 .with_details(error.to_string())
         })?;
-        schema::validate(
+        let Value::Object(values) = output_value else {
+            return Err(Error::new(
+                "INVALID_RESPONSE",
+                "code function must return a JSON object",
+            ));
+        };
+        super::validate_values(
             &self.output,
-            &output_value,
+            &values,
             "INVALID_RESPONSE",
             "code node output does not match its schema",
         )?;
-        let values = Object::from_value(output_value, "code function must return a JSON object")?;
         let mut output = input;
-        output.values = values.0.into_iter().collect();
+        output.values = values;
         Ok(Signal::Complete(output))
     }
 }

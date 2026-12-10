@@ -26,7 +26,7 @@ async fn main() -> Result<(), Error> {
         with_compile(builder.compile()?).with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
     {
         let mut events = workflow
-            .run(1, 1, Input::default(), true, Cancellation::new())
+            .run(Cancellation::new(), 1, 1, Input::default(), true)
             .await?;
         while let Some(event) = events.next().await {
             match event? {

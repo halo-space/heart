@@ -121,7 +121,7 @@ async fn real_model_discovers_and_reads_a_local_workspace_skill() {
     };
 
     let mut events = agent
-        .run(1, 1, input, true, Cancellation::new())
+        .run(Cancellation::new(), 1, 1, input, true)
         .await
         .expect("run against the live model and local Workspace");
     let mut final_text = String::new();

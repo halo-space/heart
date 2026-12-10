@@ -1,8 +1,9 @@
 include!("shared.rs");
 #[heart::node]
-async fn wrong(input: Input, _: Cancellation) -> Result<Output, Error> {
-    let value = std::rc::Rc::new(input.value);
+async fn wrong(input: Message, _: Cancellation) -> Result<Message, Error> {
+    let value = std::rc::Rc::new(1_i64);
     std::future::ready(()).await;
-    Ok(Output { value: *value })
+    let _ = *value;
+    Ok(input)
 }
 fn main() {}

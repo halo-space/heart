@@ -5,25 +5,27 @@ use halo::agent::Messages;
 struct EmptyAgent;
 
 impl Agent for EmptyAgent {
+    type State = halo::agent::State;
+    type Reply = halo::agent::reply::Handle;
     type Stream = Empty<Result<Event, Error>>;
 
     async fn run(
         &self,
+        _cancellation: Cancellation,
         _session_id: i64,
         _chat_id: i64,
         _input: Input,
         _stream: bool,
-        _cancellation: Cancellation,
-    ) -> Result<Self::Stream, Error> {
-        Ok(stream::empty())
+    ) -> Result<halo::agent::Run<Self::Stream>, Error> {
+        Ok(halo::agent::Run::new(stream::empty(), Default::default()))
     }
 
     async fn reply(
         &self,
+        _cancellation: Cancellation,
         _session_id: i64,
         _chat_id: i64,
-        _response: Input,
-        _cancellation: Cancellation,
+        _input: Input,
     ) -> Result<(), Error> {
         Ok(())
     }

@@ -9,7 +9,7 @@
 //! external task control belong here as they are added; their execution still
 //! delegates to existing Runtime and Core contracts.
 
-pub mod context;
+pub(crate) mod context;
 pub mod observe;
 pub mod policy;
 
@@ -21,6 +21,8 @@ use crate::components::model::chat::Chat;
 use crate::components::workspace::Workspace;
 use crate::core::dispatch::Dispatch;
 use crate::runtime::agent::{react, subagent::SubAgent};
+use futures_core::Stream;
+use std::pin::Pin;
 use std::sync::Arc;
 
 pub use context::DEFAULT_SYSTEM_PROMPT;
@@ -30,6 +32,7 @@ pub fn builder() -> Builder {
     let goal = Arc::new(std::sync::Mutex::new(None));
     Builder {
         inner: react::builder().system_prompt(context::system_prompt(None)),
+        model: None,
         workspace: None,
         policy: policy::Policy::default(),
         goal,
@@ -38,23 +41,21 @@ pub fn builder() -> Builder {
 
 /// High-level assembly builder. Core Agent tools remain individually
 /// configurable; the Harness only adds its long-task defaults and composition.
-pub struct Builder<M = ()> {
-    inner: react::Builder<M>,
+pub struct Builder {
+    inner: react::Builder,
+    model: Option<context::ContextChat>,
     workspace: Option<Dispatch>,
     policy: policy::Policy,
     goal: Arc<std::sync::Mutex<Option<Arc<dyn goal::Store>>>>,
 }
 
-impl<M> Builder<M> {
-    pub fn model<N>(self, model: N) -> Builder<context::ContextChat<N>> {
-        Builder {
-            inner: self
-                .inner
-                .model(context::ContextChat::new(model, Arc::clone(&self.goal))),
-            workspace: self.workspace,
-            policy: self.policy,
-            goal: self.goal,
-        }
+impl Builder {
+    pub fn model<N>(mut self, model: N) -> Self
+    where
+        N: Chat + 'static,
+    {
+        self.model = Some(context::ContextChat::new(model, Arc::clone(&self.goal)));
+        self
     }
 
     /// Replace the Harness long-task prompt with an application prompt.
@@ -160,15 +161,12 @@ impl<M> Builder<M> {
     }
 }
 
-impl<M> Builder<M>
-where
-    M: Chat + 'static,
-{
+impl Builder {
     /// Finish the long-task preset. This only assembles the configured Core
     /// components and the existing ReAct runtime; it does not start a run.
     /// The returned Agent keeps `run` and `reply` semantics identical to the
     /// direct `agent::react()` builder.
-    pub fn build(self) -> Result<Agent<M>, Error> {
+    pub fn build(self) -> Result<Agent, Error> {
         self.policy.validate()?;
         let requires_chat_id = self
             .goal
@@ -176,7 +174,10 @@ where
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_some();
         let dispatch = Dispatch::new().merge(self.workspace.unwrap_or_default())?;
-        let inner = self.inner.with_dispatch(dispatch).build()?;
+        let model = self
+            .model
+            .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "harness requires a model"))?;
+        let inner = self.inner.model(model).with_dispatch(dispatch).build()?;
         Ok(Agent {
             inner,
             requires_chat_id,
@@ -186,47 +187,48 @@ where
 
 /// Long-task Harness Agent. All execution semantics remain those of the
 /// wrapped Runtime ReAct Agent and its configured Core components.
-pub struct Agent<M> {
-    inner: react::Agent<M>,
+pub struct Agent {
+    inner: react::Agent<context::ContextChat>,
     requires_chat_id: bool,
 }
 
-impl<M> crate::components::agent::Agent for Agent<M>
-where
-    M: Chat + 'static,
-{
-    type Stream = context::Stream<<react::Agent<M> as crate::components::agent::Agent>::Stream>;
+impl crate::agent::Agent for Agent {
+    type State = crate::agent::State;
+    type Reply = crate::agent::reply::Handle;
+    type Stream = Pin<Box<dyn Stream<Item = Result<crate::event::Event, Error>> + Send + 'static>>;
 
     async fn run(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
         input: Input,
         stream: bool,
-        cancellation: Cancellation,
-    ) -> Result<Self::Stream, Error> {
+    ) -> Result<crate::agent::Run<Self::Stream>, Error> {
         if self.requires_chat_id && chat_id <= 0 {
             return Err(Error::new("INVALID_ARGUMENTS", "chat_id must be positive"));
         }
         let events = self
             .inner
-            .run(session_id, chat_id, input, stream, cancellation)
+            .run(cancellation, session_id, chat_id, input, stream)
             .await?;
-        Ok(context::Stream::new(events, Some(chat_id)))
+        Ok(events.map(move |stream| {
+            Box::pin(context::Stream::new(stream, Some(chat_id))) as Self::Stream
+        }))
     }
 
     async fn reply(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
-        response: Input,
-        cancellation: Cancellation,
+        input: Input,
     ) -> Result<(), Error> {
         if self.requires_chat_id && chat_id <= 0 {
             return Err(Error::new("INVALID_ARGUMENTS", "chat_id must be positive"));
         }
         self.inner
-            .reply(session_id, chat_id, response, cancellation)
+            .reply(cancellation, session_id, chat_id, input)
             .await
     }
 }

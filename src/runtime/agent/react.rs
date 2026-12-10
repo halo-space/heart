@@ -69,6 +69,7 @@ pub struct Builder<M = ()> {
     subagents: Vec<SubAgent>,
     handoff_targets: Vec<String>,
     max_iters: usize,
+    system_time: Option<crate::runtime::system_time::Source>,
     max_concurrency: usize,
     hooks: Middlewares,
     access: Access,
@@ -87,6 +88,7 @@ pub fn builder() -> Builder {
         subagents: Vec::new(),
         handoff_targets: Vec::new(),
         max_iters: 20,
+        system_time: None,
         max_concurrency: 100,
         hooks: Middlewares::default(),
         access: Access::default(),
@@ -107,6 +109,7 @@ impl<M> Builder<M> {
             subagents: self.subagents,
             handoff_targets: self.handoff_targets,
             max_iters: self.max_iters,
+            system_time: self.system_time.clone(),
             max_concurrency: self.max_concurrency,
             hooks: self.hooks,
             access: self.access,
@@ -120,6 +123,15 @@ impl<M> Builder<M> {
 
     pub fn system_prompt(mut self, prompt: impl Into<String>) -> Self {
         self.system_prompt = Some(prompt.into());
+        self
+    }
+
+    /// Configure the dynamic clock added to each model request.
+    pub fn system_time<F>(mut self, system_time: F) -> Self
+    where
+        F: Fn() -> String + Send + Sync + 'static,
+    {
+        self.system_time = Some(std::sync::Arc::new(system_time));
         self
     }
 
@@ -288,6 +300,9 @@ where
             subagents: std::sync::Arc::new(self.subagents),
             handoff_targets: std::sync::Arc::new(self.handoff_targets),
             max_iters: self.max_iters,
+            system_time: self
+                .system_time
+                .unwrap_or_else(crate::runtime::system_time::default),
             max_concurrency: self.max_concurrency,
             hooks: self.hooks,
             access: self.access,
@@ -308,6 +323,7 @@ pub struct Agent<M> {
     subagents: std::sync::Arc<Vec<SubAgent>>,
     handoff_targets: std::sync::Arc<Vec<String>>,
     max_iters: usize,
+    system_time: crate::runtime::system_time::Source,
     max_concurrency: usize,
     hooks: Middlewares,
     access: Access,
@@ -316,6 +332,29 @@ pub struct Agent<M> {
     evaluator: Option<EvaluatorHandle>,
     checkpoint: Option<CheckpointSave>,
     team_mode: bool,
+}
+
+impl<M> Clone for Agent<M> {
+    fn clone(&self) -> Self {
+        Self {
+            replies: self.replies.clone(),
+            model: self.model.clone(),
+            system_prompt: self.system_prompt.clone(),
+            dispatch: self.dispatch.clone(),
+            subagents: self.subagents.clone(),
+            handoff_targets: self.handoff_targets.clone(),
+            max_iters: self.max_iters,
+            system_time: self.system_time.clone(),
+            max_concurrency: self.max_concurrency,
+            hooks: self.hooks.clone(),
+            access: self.access.clone(),
+            memory: self.memory.clone(),
+            id_fn: self.id_fn.clone(),
+            evaluator: self.evaluator.clone(),
+            checkpoint: self.checkpoint.clone(),
+            team_mode: self.team_mode,
+        }
+    }
 }
 
 fn validate_subagents(subagents: &[SubAgent]) -> Result<(), Error> {
@@ -341,87 +380,88 @@ impl<M> Agent<M> {
     }
 }
 
-impl<M> crate::components::agent::Agent for Agent<M>
+impl<M> crate::agent::Agent for Agent<M>
 where
     M: Chat + 'static,
 {
-    type Stream = crate::runtime::agent::Run<
-        Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>,
-    >;
+    type State = crate::agent::State;
+    type Reply = crate::agent::reply::Handle;
+    type Stream = Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>;
 
     async fn reply(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
-        response: Input,
-        cancellation: Cancellation,
+        input: Input,
     ) -> Result<(), Error> {
-        let message = crate::runtime::agent::identity::response(response, session_id, chat_id)?;
+        let message = crate::runtime::agent::identity::response(input, session_id, chat_id)?;
         self.replies.submit(message, &cancellation)
     }
 
     async fn run(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
         input: Input,
         stream: bool,
-        cancellation: Cancellation,
-    ) -> Result<Self::Stream, Error> {
-        self.run_with_subagents(session_id, chat_id, input, stream, cancellation, None)
-            .await
+    ) -> Result<super::Run<Self::Stream>, Error> {
+        if cancellation.is_cancelled() {
+            return Err(Error::new("CANCELLED", "agent run cancelled"));
+        }
+        let input = super::identity::input(input, session_id, chat_id);
+        let state = serde_json::to_value(super::State {
+            chat_id: Some(chat_id),
+            r#type: "react".into(),
+            stream,
+            ..Default::default()
+        })
+        .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?;
+        let live_state = Arc::new(std::sync::Mutex::new(Some(Arc::new(state))));
+        let agent = self.clone();
+        Ok(super::Run::defer(
+            live_state.clone(),
+            move |embedded, previous, reply| {
+                use futures_util::TryStreamExt as _;
+
+                Box::pin(
+                    futures_util::stream::once(async move {
+                        Box::pin(agent.prepare(
+                            cancellation,
+                            input,
+                            stream,
+                            embedded,
+                            previous,
+                            live_state,
+                            reply,
+                        ))
+                        .await
+                    })
+                    .try_flatten(),
+                ) as Self::Stream
+            },
+        ))
     }
 }
 
-impl<M> Agent<M>
-where
-    M: Chat + 'static,
-{
-    /// Run with an optional Harness-selected SubAgent subset. The ordinary
-    /// Agent entry point passes `None`, which preserves all configured members.
-    pub(crate) async fn run_with_subagents(
+impl<M: Chat + 'static> Agent<M> {
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare(
         &self,
-        session_id: i64,
-        chat_id: i64,
+        cancellation: Cancellation,
         input: Input,
         mut stream: bool,
-        cancellation: Cancellation,
-        selected_subagents: Option<&[String]>,
-    ) -> Result<
-        crate::runtime::agent::Run<
-            Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>,
-        >,
-        Error,
-    > {
-        let input = crate::runtime::agent::identity::input(input, session_id, chat_id);
-        if cancellation.is_cancelled() {
-            return Err(Error::new("CANCELLED", "react agent run cancelled"));
-        }
-        let embedded = crate::runtime::agent::scope::active();
-        let embedded_restoring = embedded
-            && crate::runtime::agent::scope::interaction().is_some_and(|run| run.is_loading());
+        embedded: bool,
+        previous: Option<Value>,
+        live_state: super::LiveState,
+        interaction: Option<crate::runtime::reply::Handle>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>, Error> {
+        let embedded_restoring =
+            embedded && interaction.as_ref().is_some_and(|run| run.is_loading());
         if !embedded {
             self.replies.ensure_idle(&input.metadata)?;
         }
-        let live_state = Arc::new(Mutex::new(None));
-        *live_state
-            .lock()
-            .map_err(|_| Error::new("CONFLICT", "Agent State lock poisoned"))? = Some(
-            serde_json::to_value(crate::runtime::agent::State {
-                chat_id: Some(chat_id),
-                r#type: "react".into(),
-                stream,
-                ..Default::default()
-            })
-            .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?,
-        );
-        let run_scope = |interaction| {
-            crate::runtime::agent::scope::Scope::new(None)
-                .with_id_fn(crate::runtime::agent::scope::id_fn().or_else(|| self.id_fn.clone()))
-                .with_feedback(crate::runtime::agent::scope::feedback())
-                .with_interaction(interaction)
-                .with_state(Arc::clone(&live_state))
-        };
         let checkpoint = self.checkpoint.clone().filter(|_| !embedded);
         let memory = if embedded {
             Memory::default()
@@ -432,7 +472,7 @@ where
             .as_ref()
             .map(|_| checkpoint_id(&input.metadata))
             .transpose()?;
-        let restored = match crate::runtime::agent::scope::load() {
+        let restored = match previous {
             Some(snapshot) => Some(snapshot),
             None => match (&checkpoint, checkpoint_id) {
                 (Some(checkpoint), Some((session_id, chat_id))) => {
@@ -448,7 +488,7 @@ where
         let mut waiting_state = None;
         if let Some(snapshot) = &restored {
             if let Ok(mut state) = live_state.lock() {
-                *state = Some(snapshot.clone());
+                *state = Some(Arc::new(snapshot.clone()));
             }
             if !checkpoint_identity_matches(snapshot, &input.metadata) {
                 return Err(Error::new(
@@ -488,11 +528,7 @@ where
                         None,
                     );
                 }
-                return Ok(crate::runtime::agent::Run::new(
-                    Box::pin(futures_util::stream::iter([result])),
-                    Arc::clone(&live_state),
-                    run_scope(None),
-                ));
+                return Ok(Box::pin(futures_util::stream::iter([result])));
             }
             stream = crate::runtime::agent::checkpoint::stream_mode(snapshot)?;
             crate::runtime::agent::model_steps::validate_scene(snapshot, self.hooks.len())?;
@@ -521,14 +557,16 @@ where
         if let Some(state) = &preparation {
             state.validate(self.hooks.len(), &original)?;
         }
-        let interaction = if embedded {
-            Some(match crate::runtime::agent::scope::interaction() {
-                Some(run) => run,
-                None => self.replies.start(original.metadata.clone())?,
-            })
-        } else {
-            Some(self.replies.start(original.metadata.clone())?)
-        };
+        let interaction = Some(match interaction {
+            Some(handle) => handle,
+            None if embedded => {
+                let handle =
+                    crate::runtime::reply::Hub::default().start(original.metadata.clone())?;
+                handle.disable_feedback();
+                handle
+            }
+            None => self.replies.start(original.metadata.clone())?,
+        });
         let targeted_wait = waiting_state.is_some() || embedded_restoring;
         if let Some(state) = waiting_state {
             interaction
@@ -579,19 +617,8 @@ where
             .as_ref()
             .map(|state| state.input.metadata.clone())
             .unwrap_or_else(|| original.metadata.clone());
-        let subagents = selected_subagents.map_or_else(
-            || self.subagents.clone(),
-            |selected| {
-                std::sync::Arc::new(
-                    self.subagents
-                        .iter()
-                        .filter(|subagent| selected.iter().any(|name| name == subagent.name()))
-                        .cloned()
-                        .collect(),
-                )
-            },
-        );
         let mut state = ReActState {
+            live_state: live_state.clone(),
             completion: None,
             restored_output: None,
             replayed_completion: false,
@@ -604,10 +631,11 @@ where
             stream,
             model: std::sync::Arc::clone(&self.model),
             dispatch: std::sync::Arc::new(dispatch),
-            subagents,
+            subagents: self.subagents.clone(),
             handoff_targets: self.handoff_targets.clone(),
             team_mode: self.team_mode,
             max_iters: self.max_iters,
+            system_time: self.system_time.clone(),
             max_concurrency: self.max_concurrency,
             cancellation,
             cancellation_waiter: None,
@@ -627,7 +655,7 @@ where
             // Messages, Plan or a serialized Graph. Plan execution is enabled
             // only when the caller supplied an ID function; a planning
             // confirmation or ordinary model/Tool call never allocates one.
-            id_fn: crate::runtime::agent::scope::id_fn().or_else(|| self.id_fn.clone()),
+            id_fn: self.id_fn.clone(),
             checkpoint,
             checkpoint_id,
             plan_execution: false,
@@ -732,7 +760,7 @@ where
                 crate::ErrorCode::Waiting | crate::ErrorCode::Cancelled
             )
         }) {
-            // Preserve direct preparation errors, but close the same native
+            // Close the same native
             // scene/Chat.state as an error emitted later from the run stream.
             let (result, _) = Box::pin(next_react_event(state))
                 .await
@@ -741,22 +769,18 @@ where
         }
         let chat_id = state.query.metadata.get("chat_id").and_then(Value::as_i64);
         let trace = state.trace.clone();
-        Ok(crate::runtime::agent::Run::new(
-            Box::pin(
-                unfold(state, next_react_event::<M>)
-                    .filter(move |result| {
-                        std::future::ready(stream || !matches!(result, Ok(Event::Delta { .. })))
-                    })
-                    .map(move |mut result| {
-                        if let Ok(event) = &mut result {
-                            crate::runtime::observation::associate(event, chat_id, None);
-                        }
-                        crate::runtime::observation::observe_trace(&trace, &result);
-                        result
-                    }),
-            ),
-            Arc::clone(&live_state),
-            run_scope(interaction),
+        Ok(Box::pin(
+            unfold(state, next_react_event::<M>)
+                .filter(move |result| {
+                    std::future::ready(stream || !matches!(result, Ok(Event::Delta { .. })))
+                })
+                .map(move |mut result| {
+                    if let Ok(event) = &mut result {
+                        crate::runtime::observation::associate(event, chat_id, None);
+                    }
+                    crate::runtime::observation::observe_trace(&trace, &result);
+                    result
+                }),
         ))
     }
 }

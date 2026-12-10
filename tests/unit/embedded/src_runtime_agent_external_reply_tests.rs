@@ -112,7 +112,7 @@ async fn one_external_reply_must_not_be_broadcast_to_multiple_waiting_nodes() {
         "payload":[{"type":"json","data":{"value":{"approved":true}}}]
     }))
     .unwrap();
-    let error = match agent.run(601, 501, reply, true, Cancellation::new()).await {
+    let error = match agent.run(Cancellation::new(), 601, 501, reply, true).await {
         Ok(_) => panic!("ambiguous feedback must not start a model stream"),
         Err(error) => error,
     };

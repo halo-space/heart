@@ -1,6 +1,6 @@
 include!("shared.rs");
 #[heart::node]
-fn wrong(input: Input, _: Cancellation) -> Result<Output, Error> {
-    Ok(Output { value: input.value })
+fn wrong(input: Message, _: Cancellation) -> Result<Message, Error> {
+    Ok(Message { value: input.value })
 }
 fn main() {}

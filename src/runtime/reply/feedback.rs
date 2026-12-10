@@ -92,20 +92,7 @@ pub(crate) async fn ask(
         .run
         .as_ref()
         .ok_or_else(|| Error::new("INVALID_STATE", "feedback requires an active Agent run"))?;
-    // Tasks hand progress to their plan owner; delegated Agents forward their
-    // native scene through every containing task/child before FIFO advances.
-    // Only scopes with their actual owner's progress handoff may enable it.
-    let direct_task = !crate::runtime::agent::scope::active()
-        && run.0.slot.is_some()
-        && run
-            .0
-            .parent
-            .as_ref()
-            .is_some_and(|parent| parent.0.parent.is_none());
-    let delegated = crate::runtime::agent::scope::feedback();
-    if (crate::runtime::agent::scope::active() && !delegated)
-        || (run.0.parent.is_some() && !direct_task && !delegated)
-    {
+    if !run.accepts_feedback() {
         return Err(Error::new(
             "UNSUPPORTED",
             "ordinary feedback requires its owner's native progress handoff",

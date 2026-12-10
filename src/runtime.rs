@@ -4,6 +4,7 @@ pub(crate) mod memory;
 pub(crate) mod middlewares;
 pub(crate) mod observation;
 pub(crate) mod reply;
+pub(crate) mod system_time;
 pub mod trace;
 pub(crate) mod usage;
 pub(crate) mod wait;

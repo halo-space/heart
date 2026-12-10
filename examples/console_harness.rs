@@ -79,22 +79,19 @@ fn reply(chat_id: i64, approved: bool) -> Input {
 
 type InputLines = Lines<BufReader<Stdin>>;
 
-async fn run_turn<M>(
-    agent: &harness::Agent<M>,
+async fn run_turn(
+    agent: &harness::Agent,
     chat_id: i64,
     value: String,
     lines: &mut InputLines,
-) -> Result<(), Error>
-where
-    M: chat::Chat + 'static,
-{
+) -> Result<(), Error> {
     let mut events = agent
         .run(
+            Cancellation::new(),
             9_500_001,
             chat_id,
             input(chat_id, value),
             true,
-            Cancellation::new(),
         )
         .await?;
     while let Some(event) = events.next().await {
@@ -130,10 +127,10 @@ where
                         });
                     agent
                         .reply(
+                            Cancellation::new(),
                             9_500_001,
                             chat_id,
                             reply(chat_id, approved),
-                            Cancellation::new(),
                         )
                         .await?;
                 } else if message.role == halo::agent::message::Role::Tool {

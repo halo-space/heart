@@ -10,7 +10,7 @@ pub use crate::components::goal;
 pub use crate::components::message::{Message, Messages};
 pub use crate::runtime::agent::subagent::SubAgent;
 pub use crate::runtime::agent::team;
-pub use crate::runtime::agent::{Run, chat, react};
+pub use crate::runtime::agent::{Run, State, chat, react};
 pub use crate::runtime::trace;
 
 /// Protocol adapters used by the outer HTTP or transport layer.
@@ -91,6 +91,11 @@ pub mod workflow {
 /// `runtime::agent`.
 pub mod graph {
     pub use crate::runtime::agent::graph::{History, State};
+}
+
+/// Reply handle supplied by the enclosing runtime to an Agent implementation.
+pub mod reply {
+    pub use crate::runtime::reply::Handle;
 }
 
 /// Public waiting data and reply helpers used by channel integrations.

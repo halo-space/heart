@@ -9,6 +9,7 @@ use super::*;
 /// The concrete stream returned by this Chat Agent. Its items remain the
 /// shared Event contract; this type only owns cancellation and partial state.
 pub struct Events<S> {
+    pub(in crate::runtime::agent::chat) live_state: Arc<Mutex<Option<Arc<Value>>>>,
     pub(in crate::runtime::agent::chat) completion:
         Arc<Mutex<Option<crate::runtime::agent::completion::State>>>,
     pub(in crate::runtime::agent::chat) preparation:
@@ -113,6 +114,7 @@ impl<S> Events<S> {
         trace: TraceRoot,
     ) -> Self {
         Self {
+            live_state: Default::default(),
             completion: Default::default(),
             preparation: None,
             _interaction_owner: None,
@@ -331,13 +333,9 @@ impl<S> Events<S> {
         );
         state["waits"] = serde_json::to_value(&self.waits).expect("waits serialization");
         self.closing = true;
-        let embedded = crate::runtime::agent::scope::capture(state.clone());
+        *self.live_state.lock().expect("Agent State lock poisoned") = Some(Arc::new(state.clone()));
         self.pending = Some(Box::pin(async move {
-            if embedded {
-                // The outer Workflow owns the embedded Agent checkpoint.
-            } else if let (Some(checkpoint), Some((session_id, chat_id))) =
-                (checkpoint, checkpoint_id)
-            {
+            if let (Some(checkpoint), Some((session_id, chat_id))) = (checkpoint, checkpoint_id) {
                 checkpoint
                     .save(session_id, chat_id, state.clone(), Cancellation::new())
                     .await?;

@@ -255,7 +255,7 @@ where
             .checkpoint(checkpoint)
             .build()?;
         Ok(agent
-            .run(4, 1001, input, true, Cancellation::new())
+            .run(Cancellation::new(), 4, 1001, input, true)
             .await?
             .collect()
             .await)
@@ -269,7 +269,7 @@ where
             .checkpoint(checkpoint)
             .build()?;
         Ok(agent
-            .run(4, 1001, input, true, Cancellation::new())
+            .run(Cancellation::new(), 4, 1001, input, true)
             .await?
             .collect()
             .await)
@@ -503,6 +503,10 @@ async fn invalid_preparation_is_rejected_before_hooks_or_memory_writeback() {
                 input(),
             )
             .await
+            .expect("construct the run")
+            .into_iter()
+            .next()
+            .expect("the stream reports invalid preparation")
             .unwrap_err();
             assert_eq!(error.code.as_str(), "INVALID_STATE");
             assert_eq!(
@@ -581,13 +585,15 @@ async fn repeated_prompt_waits_keep_the_previous_successful_transformations() {
     }
 }
 
-#[test]
-fn native_run_futures_do_not_inline_the_execution_closeout_machine() {
+#[tokio::test]
+async fn agent_run_returns_before_preparation_or_model_work() {
     let model = Model::never_called();
-    let chat = agent::chat().model(model.clone()).build().unwrap();
-    let react = agent::react().model(model.clone()).build().unwrap();
-    let chat_run = chat.run(4, 1001, input(), true, Cancellation::new());
-    let react_run = react.run(4, 1001, input(), true, Cancellation::new());
+    let chat_gate = Gate::new(Stage::Execute, Stop::Failure);
+    let react_gate = Gate::new(Stage::Execute, Stop::Failure);
+    let chat = agent::chat().model(model.clone()).middleware(chat_gate.clone()).build().unwrap();
+    let react = agent::react().model(model.clone()).middleware(react_gate.clone()).build().unwrap();
+    let chat_run = chat.run(Cancellation::new(), 4, 1001, input(), true);
+    let react_run = react.run(Cancellation::new(), 4, 1001, input(), true);
     let chat_bytes = std::mem::size_of_val(&chat_run);
     let react_bytes = std::mem::size_of_val(&react_run);
     assert!(
@@ -598,7 +604,16 @@ fn native_run_futures_do_not_inline_the_execution_closeout_machine() {
         react_bytes < 16 * 1024,
         "ReAct run future: {react_bytes} bytes"
     );
+    let mut chat_run = chat_run.await.unwrap();
+    let mut react_run = react_run.await.unwrap();
+    assert_eq!(chat_gate.hits.load(Ordering::SeqCst), 0);
+    assert_eq!(react_gate.hits.load(Ordering::SeqCst), 0);
     assert!(model.requests.lock().unwrap().is_empty());
+
+    assert!(matches!(chat_run.next().await, Some(Err(error)) if error.code.as_str() == "BACKEND"));
+    assert!(matches!(react_run.next().await, Some(Err(error)) if error.code.as_str() == "BACKEND"));
+    assert_eq!(chat_gate.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(react_gate.hits.load(Ordering::SeqCst), 1);
 }
 
 #[derive(Clone, Default)]
@@ -632,6 +647,7 @@ impl Middleware for Isolated {
             *prompt = json!("unfinished local mutation");
             return Err(Error::new("WAITING", "A prompt waits"));
         }
+        *prompt = json!(format!("{owner}: Respond directly with OK. This check needs no tools or plan."));
         Ok(())
     }
 }
@@ -702,7 +718,7 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
         let runtime = Runtime::with_compile(graph(react, hooks.clone(), model.clone()))
             .with_id_fn(ids);
         let events = runtime
-            .run(1001, 1001, workflow_input(), true, Cancellation::new())
+            .run(Cancellation::new(), 1001, 1001, workflow_input(), true)
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -733,7 +749,7 @@ async fn preparation_is_owned_by_the_actual_nested_agent_attempt_not_shared_comp
         .with_id_fn(ids);
         restored.resume("child", Messages::default()).unwrap();
         let events = restored
-            .run(1001, 1001, workflow_input(), true, Cancellation::new())
+            .run(Cancellation::new(), 1001, 1001, workflow_input(), true)
             .await
             .unwrap()
             .collect::<Vec<_>>()

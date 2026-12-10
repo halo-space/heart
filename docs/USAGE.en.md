@@ -53,7 +53,7 @@ let input = Input {
     metadata: Default::default(),
     payload: vec![Payload::text("Introduce Heart in one sentence")],
 };
-let mut events = agent.run(2001, 1001, input, true, Cancellation::new()).await?;
+let mut events = agent.run(Cancellation::new(), 2001, 1001, input, true).await?;
 while let Some(event) = futures_util::StreamExt::next(&mut events).await {
     println!("{:?}", event?);
 }
@@ -62,6 +62,8 @@ while let Some(event) = futures_util::StreamExt::next(&mut events).await {
 `session_id` scopes the conversation and `chat_id` identifies the run. The `stream` argument is fixed per invocation: `true` exposes `Delta` and `Complete`, while `false` exposes complete results only. A run is finite; a waiting run receives later user input through `reply`.
 
 Real provider examples: [`provider_deepseek.rs`](../examples/provider_deepseek.rs) and [`provider_vllm.rs`](../examples/provider_vllm.rs).
+
+`run(...).await` creates the run handle. Polling its event stream starts checkpoint loading, middleware, and model requests. The stream reports preparation and recovery errors. SubAgents and Workflow Agent nodes call the same `run`, and Heart attaches the parent Attempt before the first poll.
 
 ---
 
@@ -97,12 +99,16 @@ let agent = halo::agent::chat()
     .permission(permission)
     .checkpoint(checkpoint)
     .memory(memory)
+    .system_time(|| jiff::Zoned::now().to_string())
     .with_max_iters(20)
     .with_max_concurrency(100)
     .build()?;
 ```
 
 Chat `max_iters` limits complete model-tool rounds for one run. A round contains one model decision and the following Tool batch. Tool lifecycle stages do not consume additional rounds, and the budget remains in the current run instead of being written to the Checkpoint.
+`.system_time(...)` accepts a dynamic clock function. Heart calls it again immediately before every model request, including the request after a Tool batch. Without configuration, the default is `jiff::Zoned::now()`. The request's system message carries the value in `Message.values["system_time"]` and also includes readable system text. This ephemeral system message is not written to business messages, Memory, Events, or Checkpoints. A fixed function is suitable for tests, while production code should provide a current clock.
+
+Configure the clock on each Agent builder, including SubAgents, Team members, and Agents mounted as Workflow nodes. Pass the same ID generator through `.with_id_fn(...)` when building Agents that create questions for a shared reply queue.
 If the Provider returns `WAITING` before a complete `Complete` event, the current round pauses without consuming another budget unit. Waiting after a model `Complete`, including Tool or post-model stages, belongs to that completed round. Recovery continues the unfinished stage, while a new `run` starts a fresh in-memory budget.
 `.middleware(...)` accepts application implementations of `halo::agent::middleware::Middleware`. `halo::agent::core::middleware::Retry` is an explicit caller-owned retry executor, not an Agent Middleware. It wraps only the operation selected by the caller and does not create runtime state or Attempts. Workflow node retries are controlled by the node `RetryPolicy` and Runtime.
 
@@ -133,7 +139,7 @@ question to consume and returns the corresponding error without executing the te
 use futures_util::StreamExt;
 use halo::agent::{Agent, Cancellation, Input, Payload, event::Event};
 
-let mut events = agent.run(2001, 1001, input, true, Cancellation::new()).await?;
+let mut events = agent.run(Cancellation::new(), 2001, 1001, input, true).await?;
 while let Some(event) = events.next().await {
     let Event::Complete { .. } = event? else {
         continue;
@@ -142,7 +148,7 @@ while let Some(event) = events.next().await {
         metadata: Default::default(),
         payload: vec![Payload::text("approved")],
     };
-    agent.reply(2001, 1001, response_input, Cancellation::new()).await?;
+    agent.reply(Cancellation::new(), 2001, 1001, response_input).await?;
 }
 ```
 
@@ -226,7 +232,7 @@ let workflow = halo::agent::workflow::with_compile(workflow_builder()?.compile()
     .with_checkpoint(checkpoint.clone())
     .with_id_fn(next_exec_id);
 let mut events = workflow
-    .run(session_id, chat_id, Input::default(), true, Cancellation::new())
+    .run(Cancellation::new(), session_id, chat_id, Input::default(), true)
     .await?;
 while let Some(event) = events.next().await {
     handle(event?);
@@ -242,12 +248,16 @@ let restored = halo::agent::workflow::with_compile(workflow_builder()?.compile()
 
 Restore uses the same compiled definition and version, then loads the saved scene. Runtime reads saved facts instead of inferring success from a missing or present output. Waiting queues, attempts, failures, and completed nodes remain part of the State.
 
+This Version validates only the current Workflow definition. Heart does not record a separate execution-code version for Rust Nodes, Providers, Tools, or Agents, and it does not promise that a Checkpoint from an older deployment can be resumed by a newer deployment. Applications use new runtime identities for new runs and decide whether historical conversations or old Checkpoints should be ignored, deleted, or retained. There is no cross-deployment compatibility layer.
+
 The example uses the local File backend, so the current Runtime State remains available after a
 process restart. No configured Checkpoint means no cross-process recovery. [`checkpoint.rs`](../examples/checkpoint.rs) is the complete example.
 
 ---
 
 ## Workflow graph and execution
+
+Configure the Workflow clock before running with `.system_time(|| jiff::Zoned::now().to_string())`. A new run samples the clock once and stores `system_time` in the initial `Message.values`. Nodes can bind this field from `START`. The default clock uses `jiff::Zoned::now()`. The Workflow clock overrides a same-named field in the initial JSON. Checkpoint recovery uses the saved time. Node input and output schemas skip this field while nodes can still read it from the Message. Each embedded Agent uses its own configured clock when assembling model requests.
 
 Ordinary async functions can be added directly as nodes. Every Node receives and returns a complete `Message`.
 
@@ -271,12 +281,22 @@ Relations are explicit:
 ```rust
 builder.add_edge(START, "a")?;
 builder.add_join_edge(["b", "c"], "merge")?;
-builder.add_conditional_edges("route", route, ["b", "c"])?;
+builder.add_conditional_edges(
+    "route",
+    |messages| async move { route(messages).await },
+    ["b", "c"],
+)?;
 builder.add_fan_out_edges("split", "worker")?;
-builder.add_loop_edge("retry", "work", |messages| should_retry(messages))?;
+builder.add_loop_edge(
+    "retry",
+    "work",
+    |messages| async move { should_retry(messages).await },
+)?;
 ```
 
 An ordinary edge activates after a successful source; a Join edge waits for all listed sources. `add_join_edge` only declares that relation between existing nodes; it does not create a Join node. Conditional routes must select a declared target. Fan-out branches can run concurrently. `START` and `END` are graph boundary endpoints. `add_agent_node` embeds a built Agent; `add_graph_node` embeds a compiled subgraph with an explicit boundary.
+
+Condition and loop callbacks are asynchronous. Each callback receives the complete `Messages` produced by the source node and must return its decision without mutating Workflow State. The runtime awaits the callback before committing the selected edge.
 
 Run and observe the shared event stream:
 
@@ -287,7 +307,7 @@ let input = halo::agent::Input {
 };
 let stream = true;
 let mut events = workflow
-    .run(2001, 3002, input, stream, Cancellation::new())
+    .run(Cancellation::new(), 2001, 3002, input, stream)
     .await?;
 while let Some(event) = futures_util::StreamExt::next(&mut events).await {
     println!("{:?}", event?);
@@ -303,7 +323,7 @@ Normal completion, failure, or cancellation performs one final persistence close
 `Workflow.run` fixes the `stream` mode for the invocation. `true` exposes `Delta` and `Complete`, while `false`
 exposes `Complete` only. A later `reply` keeps the mode saved for that run. Workflow State contains graph, node
 status, executions, attempts, values, waiting items, and recovery data. The compiled graph is immutable;
-each `run(session_id, chat_id, ...)` owns one mutable State for exactly that identity.
+each `run(cancellation, session_id, chat_id, ...)` owns one mutable State for exactly that identity.
 
 ---
 

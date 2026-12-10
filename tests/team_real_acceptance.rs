@@ -125,14 +125,6 @@ fn is_waiting_question(event: &Event) -> bool {
             finish_reason: None,
             ..
         } if message.role == Role::Assistant
-            && message.parts.iter().any(|part| {
-                part.r#type == "text"
-                    && part
-                        .data
-                        .get("value")
-                        .and_then(Value::as_str)
-                        .is_some_and(|value| value.contains("Tool: ask_for_approval"))
-            })
     )
 }
 
@@ -219,7 +211,6 @@ impl Tool for CountedApproval {
         let question = call.arguments["question"]
             .as_str()
             .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "question is required"))?;
-        self.0.fetch_add(1, Ordering::SeqCst);
         let mut prompt = Message::new(Role::Assistant);
         prompt.parts.push(halo::agent::model::parts::Part {
             r#type: "text".into(),
@@ -227,6 +218,9 @@ impl Tool for CountedApproval {
             mime_type: None,
         });
         let feedback = halo::agent::wait::ask(prompt, 1, cancellation).await?;
+        // Resuming a pending ask re-enters the call. Count the effect only
+        // after the approval has actually been collected.
+        self.0.fetch_add(1, Ordering::SeqCst);
         Ok(Message::function(json!({"user_feedback": feedback.0})))
     }
 }
@@ -268,7 +262,7 @@ async fn real_team_member_failure_returns_to_leader_context() {
     let mut run_input = input();
     run_input.payload[0].data = json!({"value":"请让 reviewer 执行一次审查。"});
     let events = team
-        .run(9_200_002, 9_200_001, run_input, true, Cancellation::new())
+        .run(Cancellation::new(), 9_200_002, 9_200_001, run_input, true)
         .await
         .expect("start Team");
     let tail = tokio::time::timeout(std::time::Duration::from_secs(90), async {
@@ -311,7 +305,7 @@ async fn real_team_cancellation_propagates_to_active_member() {
         .expect("build Team");
     let cancellation = Cancellation::new();
     let mut events = team
-        .run(9_200_002, 9_200_001, input(), true, cancellation.clone())
+        .run(cancellation.clone(), 9_200_002, 9_200_001, input(), true)
         .await
         .expect("start Team");
     let mut saw_member = false;
@@ -372,7 +366,7 @@ async fn real_team_planner_task_assigns_member_and_reuses_agent_graph() {
         "value": "请让 researcher 只回复 RESEARCH_OK。"
     });
     let events = team
-        .run(9_200_002, 9_200_001, plan_input, true, Cancellation::new())
+        .run(Cancellation::new(), 9_200_002, 9_200_001, plan_input, true)
         .await
         .expect("start planned Team");
     let tail = tokio::time::timeout(std::time::Duration::from_secs(120), async {
@@ -399,6 +393,7 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
             "你是 reviewer 成员。必须调用 ask_for_approval，询问用户是否批准发布。收到反馈后，只回复 REVIEW_OK。",
         )
         .tools([AskForApproval])
+        .with_id_fn(next_id)
         .build()
         .expect("build reviewer");
     let team = agent::team()
@@ -419,7 +414,7 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
         .expect("build Team");
     let cancellation = Cancellation::new();
     let mut events = team
-        .run(9_200_002, 9_200_001, input(), true, cancellation.clone())
+        .run(cancellation.clone(), 9_200_002, 9_200_001, input(), true)
         .await
         .expect("start Team");
     let mut observed = Vec::new();
@@ -437,10 +432,10 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
         }
     }
     team.reply(
+        cancellation.clone(),
         9_200_002,
         9_200_001,
         reply(&input(), "批准发布。"),
-        cancellation.clone(),
     )
     .await
     .expect("reply to member");
@@ -452,10 +447,10 @@ async fn real_team_member_waits_for_reply_then_leader_continues() {
         let event = event.expect("Team failed after reply");
         if is_waiting_question(&event) {
             team.reply(
+                cancellation.clone(),
                 9_200_002,
                 9_200_001,
                 reply(&input(), "批准发布。"),
-                cancellation.clone(),
             )
             .await
             .expect("reply to the next Team approval");
@@ -514,11 +509,11 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
     let first = build_team();
     let mut events = first
         .run(
+            Cancellation::new(),
             9_200_002,
             9_200_003,
             first_input.clone(),
             true,
-            Cancellation::new(),
         )
         .await
         .expect("start Team");
@@ -537,7 +532,7 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
         }
     }
     let saved = checkpoint
-        .load(9200003, 9200003, &Cancellation::new())
+        .load(9_200_002, 9_200_003, &Cancellation::new())
         .await
         .expect("Team waiting checkpoint must exist");
     assert_eq!(saved["status"], "waiting");
@@ -547,11 +542,11 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
     let cancellation = Cancellation::new();
     let mut restored = resumed
         .run(
+            cancellation.clone(),
             9_200_002,
             9_200_003,
             first_input.clone(),
             true,
-            cancellation.clone(),
         )
         .await
         .expect("restore Team from Checkpoint");
@@ -564,10 +559,10 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
     assert!(is_waiting_question(&restored_question));
     resumed
         .reply(
+            cancellation.clone(),
             9_200_002,
             9_200_003,
             reply(&first_input, "批准发布。"),
-            cancellation.clone(),
         )
         .await
         .expect("submit approval to restored Team");
@@ -581,10 +576,10 @@ async fn real_team_checkpoint_restores_waiting_member_without_replaying_complete
         if is_waiting_question(&event) {
             resumed
                 .reply(
+                    cancellation.clone(),
                     9_200_002,
                     9_200_003,
                     reply(&first_input, "批准发布。"),
-                    cancellation.clone(),
                 )
                 .await
                 .expect("reply to the next Team approval");
@@ -635,6 +630,7 @@ async fn real_team_restores_mixed_members() {
                 "你是 waiting 成员。必须调用 ask_for_approval 询问用户是否批准；收到批准后只回复 WAITING_OK。",
             )
             .tools([CountedApproval(Arc::clone(&waiting_calls))])
+            .with_id_fn(next_id)
             .build()
             .expect("build waiting member");
         let failure = agent::chat()
@@ -679,11 +675,11 @@ async fn real_team_restores_mixed_members() {
     let cancellation = Cancellation::new();
     let mut events = first
         .run(
+            cancellation.clone(),
             session_id,
             chat_id,
             first_input.clone(),
             true,
-            cancellation.clone(),
         )
         .await
         .expect("start mixed Team");
@@ -735,11 +731,11 @@ async fn real_team_restores_mixed_members() {
     let restored_team = build_team();
     let mut restored = restored_team
         .run(
+            Cancellation::new(),
             session_id,
             chat_id,
             first_input.clone(),
             true,
-            Cancellation::new(),
         )
         .await
         .expect("restore mixed Team");
@@ -752,10 +748,10 @@ async fn real_team_restores_mixed_members() {
     assert!(is_waiting_question(&restored_question));
     restored_team
         .reply(
+            Cancellation::new(),
             session_id,
             chat_id,
             reply(&first_input, "批准。"),
-            Cancellation::new(),
         )
         .await
         .expect("reply to restored waiting member");
@@ -770,10 +766,10 @@ async fn real_team_restores_mixed_members() {
         if is_waiting_question(&event) {
             restored_team
                 .reply(
+                    Cancellation::new(),
                     session_id,
                     chat_id,
                     reply(&first_input, "批准。"),
-                    Cancellation::new(),
                 )
                 .await
                 .expect("reply to next FIFO waiting member");
@@ -833,7 +829,7 @@ async fn real_team_serializes_same_member_tasks_and_runs_other_members_concurren
     run_input.payload[0].data =
         json!({"value":"请 researcher 做两次独立研究，再让 coder 做一次编码。"});
     let mut events = team
-        .run(9_200_002, 9_200_001, run_input, true, Cancellation::new())
+        .run(Cancellation::new(), 9_200_002, 9_200_001, run_input, true)
         .await
         .expect("start Team");
     let mut member_execs = 0usize;
@@ -879,7 +875,7 @@ async fn real_team_handoff_transfers_control_to_member() {
         .expect("build Team with Handoff");
 
     let events = team
-        .run(9_200_002, 9_200_001, input(), true, Cancellation::new())
+        .run(Cancellation::new(), 9_200_002, 9_200_001, input(), true)
         .await
         .expect("start Team Handoff");
     let events = tokio::time::timeout(std::time::Duration::from_secs(120), async {
@@ -914,6 +910,7 @@ async fn real_team_handoff_waits_for_reply_then_finishes() {
             "你是 reviewer。必须调用 ask_for_approval 询问用户是否批准；收到反馈后只回复 HANDOFF_APPROVED。",
         )
         .tools([AskForApproval])
+        .with_id_fn(next_id)
         .build()
         .expect("build reviewer");
     let team = agent::team()
@@ -937,11 +934,11 @@ async fn real_team_handoff_waits_for_reply_then_finishes() {
         .insert("chat_id".into(), json!(9_300_101));
     let mut events = team
         .run(
+            cancellation.clone(),
             9_200_002,
             9_300_101,
             first_input.clone(),
             true,
-            cancellation.clone(),
         )
         .await
         .expect("start Handoff");
@@ -956,10 +953,10 @@ async fn real_team_handoff_waits_for_reply_then_finishes() {
         }
     }
     team.reply(
+        cancellation,
         9_200_002,
         9_300_101,
         reply(&first_input, "批准。"),
-        cancellation,
     )
     .await
     .expect("reply to reviewer");
@@ -989,7 +986,7 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
         let reviewer = agent::react()
             .model(chat(&provider).expect("reviewer model"))
             .system_prompt(
-                "你是 reviewer。必须调用 ask_for_approval 询问用户是否批准；收到反馈后只回复 HANDOFF_APPROVED。",
+                "你是 reviewer。没有审批工具结果时，调用 ask_for_approval 一次。看到工具结果中的用户反馈后直接给出结论，不能再次发起审批或调用任何工具。",
             )
             .tools([CountedApproval(Arc::clone(&calls))])
             .with_id_fn(next_id)
@@ -1020,11 +1017,11 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
     let cancellation = Cancellation::new();
     let mut events = first
         .run(
+            cancellation,
             9_200_002,
             9_300_102,
             first_input.clone(),
             true,
-            cancellation,
         )
         .await
         .expect("start Handoff with Checkpoint");
@@ -1034,25 +1031,33 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
             .expect("Handoff must reach waiting")
             .unwrap_or_else(|| panic!("Handoff ended before waiting"))
             .expect("Handoff event before waiting");
-        if is_waiting_question(&event) {
+        if matches!(
+            event,
+            Event::Complete {
+                finish_reason: None,
+                ..
+            }
+        ) && !events.state().unwrap().waits.is_empty()
+        {
             break;
         }
     }
     let saved = checkpoint
-        .load(9_300_102, 9_300_102, &Cancellation::new())
+        .load(9_200_002, 9_300_102, &Cancellation::new())
         .await
         .expect("waiting Handoff checkpoint");
     assert_eq!(saved["status"], "waiting");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
     drop(events);
 
     let restored_team = build_team();
     let restored = restored_team
         .run(
+            Cancellation::new(),
             9_200_002,
             9_300_102,
             first_input.clone(),
             true,
-            Cancellation::new(),
         )
         .await
         .expect("restore Handoff");
@@ -1063,21 +1068,50 @@ async fn real_team_handoff_checkpoint_restores_waiting_member_without_repeating_
             .expect("restored Handoff should present the saved approval")
             .expect("restored Handoff should keep the approval stream open")
             .expect("restored Handoff approval event");
-    assert!(is_waiting_question(&restored_question));
+    assert!(matches!(
+        restored_question,
+        Event::Complete {
+            finish_reason: None,
+            ..
+        }
+    ));
+    assert!(!restored.state().unwrap().waits.is_empty());
     restored_team
         .reply(
+            Cancellation::new(),
             9_200_002,
             9_300_102,
             reply(&first_input, "批准。"),
-            Cancellation::new(),
         )
         .await
         .expect("submit approval to restored Handoff");
-    let tail = tokio::time::timeout(std::time::Duration::from_secs(90), async {
-        restored.collect::<Vec<_>>().await
+    let mut tail = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        while let Some(event) = restored.next().await {
+            if let Ok(Event::Complete {
+                message,
+                finish_reason: Some(reason),
+                ..
+            }) = &event
+            {
+                assert!(
+                    !message.parts.iter().any(|part| part.r#type == "tool_call")
+                        || reason == "handoff",
+                    "member requested another tool after approval: {message:?}"
+                );
+            }
+            tail.push(event);
+        }
     })
     .await
-    .expect("restored Handoff must finish");
+    .unwrap_or_else(|_| {
+        let state = restored.state().expect("inspect timed-out Handoff");
+        panic!(
+            "restored Handoff must finish: waits={:?}, completed_tools={}, events={tail:?}",
+            state.waits,
+            calls.load(Ordering::SeqCst)
+        );
+    });
     assert!(
         tail.iter().all(Result::is_ok),
         "restored Handoff failed: {tail:?}"
@@ -1128,7 +1162,7 @@ async fn real_team_handoff_failure_returns_direct_error_and_saves_member_state()
         .metadata
         .insert("chat_id".into(), json!(9_300_103));
     let events = team
-        .run(9_200_002, 9_300_103, run_input, true, Cancellation::new())
+        .run(Cancellation::new(), 9_200_002, 9_300_103, run_input, true)
         .await
         .expect("start Handoff failure");
     let events = tokio::time::timeout(std::time::Duration::from_secs(120), async {
@@ -1150,7 +1184,7 @@ async fn real_team_handoff_failure_returns_direct_error_and_saves_member_state()
     )));
 
     let saved = checkpoint
-        .load(9_300_103, 9_300_103, &Cancellation::new())
+        .load(9_200_002, 9_300_103, &Cancellation::new())
         .await
         .expect("failed Handoff checkpoint");
     assert_eq!(saved["status"], "failed");
@@ -1194,7 +1228,7 @@ async fn real_team_handoff_cancellation_closes_run_and_preserves_member_state() 
         .metadata
         .insert("chat_id".into(), json!(9_300_104));
     let mut events = team
-        .run(9_200_002, 9_300_104, run_input, true, cancellation.clone())
+        .run(cancellation.clone(), 9_200_002, 9_300_104, run_input, true)
         .await
         .expect("start cancellable Handoff");
     let mut saw_member = false;
@@ -1234,7 +1268,7 @@ async fn real_team_handoff_cancellation_closes_run_and_preserves_member_state() 
         "cancelled Handoff did not close with cancellation: {tail:?}"
     );
     let saved = checkpoint
-        .load(9_300_104, 9_300_104, &Cancellation::new())
+        .load(9_200_002, 9_300_104, &Cancellation::new())
         .await
         .expect("cancelled Handoff checkpoint");
     assert!(matches!(

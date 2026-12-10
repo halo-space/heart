@@ -132,3 +132,52 @@ fn public_parser_rejects_an_invalid_json_schema() {
         "INVALID_ARGUMENTS"
     );
 }
+
+#[tokio::test]
+#[ignore = "requires python3 for a real local Workflow code node"]
+async fn code_node_keeps_workflow_clock_with_strict_schemas() {
+    use futures_util::StreamExt;
+    use halo::agent::{Cancellation, Input, Payload, event::Event};
+
+    let mut value = base();
+    let schema = json!({
+        "type": "object",
+        "properties": {"name": {"type": "string"}},
+        "required": ["name"],
+        "additionalProperties": false
+    });
+    value["nodes"]["reload_001"]["schema"] = json!({"input": schema, "output": schema});
+    value["nodes"]["reload_001"]["config"] = json!({
+        "language": "python",
+        "entry": "reload",
+        "source": "def reload(values): return {'name': values['name'].upper(), 'system_time': values['system_time']}"
+    });
+    let mut builder = from_dsl(value).unwrap();
+    builder
+        .bind_code("reload_001", halo::agent::core::sandbox::Local::default())
+        .unwrap();
+    let time = "2026-12-10T12:00:00+08:00";
+    let workflow = halo::agent::workflow::with_compile(builder.compile().unwrap())
+        .with_id_fn(|| 30_001)
+        .system_time(move || time.into());
+    let input = Input {
+        payload: vec![Payload {
+            r#type: "json".into(),
+            data: json!({"value": {"name": "review", "system_time": "caller time"}}),
+            mime_type: None,
+        }],
+        ..Default::default()
+    };
+    let events = workflow
+        .run(Cancellation::new(), 1, 1, input, true)
+        .await
+        .unwrap()
+        .collect::<Vec<_>>()
+        .await;
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Ok(Event::Complete { message, .. })
+            if message.values["name"] == "REVIEW" && message.values["system_time"] == time
+    )));
+}

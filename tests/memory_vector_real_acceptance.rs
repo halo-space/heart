@@ -258,7 +258,7 @@ async fn real_long_memory_writeback_prepares_and_stores_vector() -> Result<(), E
         }],
     };
     let mut events = agent
-        .run(8_300_001, 8_300_005, input, false, Cancellation::new())
+        .run(Cancellation::new(), 8_300_001, 8_300_005, input, false)
         .await?;
     while let Some(event) = events.next().await {
         event?;

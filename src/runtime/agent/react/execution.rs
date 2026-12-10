@@ -283,6 +283,7 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
             previous_usage,
             slot: slot.clone(),
             state: ReActState {
+                live_state: Default::default(),
                 completion,
                 restored_output: None,
                 replayed_completion: false,
@@ -299,6 +300,7 @@ pub(super) fn fill_ready<M: Chat + 'static>(state: &mut ReActState<M>) -> Result
                 handoff_targets: state.handoff_targets.clone(),
                 team_mode: state.team_mode,
                 max_iters: state.max_iters,
+                system_time: state.system_time.clone(),
                 max_concurrency: state.max_concurrency,
                 cancellation: state.cancellation.clone(),
                 cancellation_waiter: None,
@@ -538,10 +540,9 @@ pub(super) fn commit<M: Chat + 'static>(
         }
         let feedback = std::mem::take(&mut task.state.feedback_dirty);
         let phase = std::mem::take(&mut task.state.phase_progress);
-        let save = question
-            || (!phase
-                && (result.is_none() || feedback)
-                && (!state.waits.is_empty() || crate::runtime::agent::scope::active()));
+        // Commit the resolved feedback as well as the question: the final reply
+        // removes its wait locator before this task reports progress.
+        let save = question || (!phase && (result.is_none() || feedback));
         state.active_tasks.push(Box::pin(advance(task)));
         return Ok((result.and_then(Result::ok), save));
     }

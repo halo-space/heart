@@ -25,10 +25,16 @@ async fn goal_requires_positive_chat_id_before_model_dispatch() {
         payload: vec![Payload::text("hello")],
     };
 
-    let error = match agent.run(1, 0, input, true, Cancellation::new()).await {
+    let error = match agent.run(Cancellation::new(), 1, 0, input, true).await {
         Err(error) => error,
         Ok(_) => panic!("Goal-backed Harness must require a positive chat_id"),
     };
     assert_eq!(error.code.as_str(), "INVALID_ARGUMENTS");
     assert_eq!(error.message, "chat_id must be positive");
+}
+
+#[test]
+fn building_harness_requires_a_model() {
+    let result = halo::harness::builder().build();
+    assert!(matches!(result, Err(error) if error.code.as_str() == "INVALID_ARGUMENTS"));
 }

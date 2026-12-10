@@ -175,7 +175,6 @@ pub(crate) fn decode_subagent_input(
     Ok((name, input))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_subagent(
     subagents: Arc<Vec<SubAgent>>,
     handoff_targets: Arc<Vec<String>>,
@@ -183,7 +182,6 @@ pub(crate) async fn execute_subagent(
     parent: Map<String, Value>,
     restore: Option<Value>,
     cancellation: Cancellation,
-    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     observer: Option<crate::runtime::agent::subagent::Observer>,
 ) -> Result<SubAgentProgress, Box<SubAgentFailure>> {
     let handoff = call.name == "agent_handoff";
@@ -218,7 +216,6 @@ pub(crate) async fn execute_subagent(
         &call,
         restore,
         cancellation,
-        id_fn,
         observer.map(|observer| observer.suppress_terminal(handoff)),
     )
     .await

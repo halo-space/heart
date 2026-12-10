@@ -36,11 +36,11 @@ pub(crate) fn input(mut input: Input, session_id: i64, chat_id: i64) -> Input {
 /// runtime only projects it into the internal representation required by the
 /// waiting machinery.
 pub(crate) fn response(
-    response: Input,
+    input: Input,
     session_id: i64,
     chat_id: i64,
 ) -> Result<Message, crate::Error> {
-    let mut message = crate::components::payload::message(response)?;
+    let mut message = crate::components::payload::message(input)?;
     debug_assert_eq!(message.role, Role::User);
     message
         .metadata

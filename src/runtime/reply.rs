@@ -29,8 +29,10 @@ pub(crate) use apply::{Change, apply};
 pub(crate) use load::{consume, duplicate, load, waiting};
 pub(crate) use slot::Slot;
 
-#[derive(Default)]
-pub(crate) struct Hub(Mutex<BTreeMap<(i64, i64), Weak<RunState>>>);
+type Runs = BTreeMap<(i64, i64), Weak<RunState>>;
+
+#[derive(Clone, Default)]
+pub(crate) struct Hub(Arc<Mutex<Runs>>);
 
 #[derive(Clone)]
 #[doc(hidden)]
@@ -65,6 +67,7 @@ struct RunState {
     tasks: Mutex<BTreeMap<wait::Node, load::TaskState>>,
     loading: AtomicBool,
     feedback: Mutex<BTreeMap<String, feedback::Saved>>,
+    accepts_feedback: AtomicBool,
 }
 
 /// Reply waiting state reconstructed from a saved Agent scene.
@@ -159,6 +162,7 @@ impl Handle {
             questions: self.0.questions.clone(),
             order: self.0.order.clone(),
             parent: Some(self.clone()),
+            accepts_feedback: AtomicBool::new(self.accepts_feedback()),
             slot,
             enclosing,
             children: Default::default(),
@@ -178,6 +182,15 @@ impl Handle {
             .push(Arc::downgrade(&run.0));
         run
     }
+    pub(crate) fn accepts_feedback(&self) -> bool {
+        self.0.accepts_feedback.load(Ordering::Relaxed)
+    }
+
+    /// An embedded caller without progress delivery cannot present a question.
+    pub(crate) fn disable_feedback(&self) {
+        self.0.accepts_feedback.store(false, Ordering::Relaxed);
+    }
+
     fn closed(&self) -> bool {
         self.0.closed.load(Ordering::Acquire) || self.0.parent.as_ref().is_some_and(Handle::closed)
     }

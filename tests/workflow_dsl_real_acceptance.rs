@@ -6,7 +6,7 @@
 
 use futures_util::StreamExt;
 use halo::agent::core::provider::deepseek::DeepSeek;
-use halo::agent::workflow::{Runtime, from_dsl};
+use halo::agent::workflow::from_dsl;
 use halo::agent::{self, Cancellation, Input, Messages, Payload, event::Event, model::chat};
 use serde_json::{Value, json};
 
@@ -54,13 +54,13 @@ async fn native_dsl_binds_and_runs_a_real_agent_node() {
     .expect("create Agent DSL builder");
     builder.bind_agent("agent", agent).expect("bind Agent node");
     let workflow = builder.compile().expect("compile Agent DSL");
-    let mut runtime = Runtime::with_compile(workflow).with_id_fn(|| 72);
+    let workflow = halo::agent::workflow::with_compile(workflow).with_id_fn(|| 72);
     let user = Input {
         metadata: Default::default(),
         payload: vec![Payload::text("Return the required token.")],
     };
-    let mut events = runtime
-        .run(71, 71, user, true, Cancellation::new())
+    let mut events = workflow
+        .run(Cancellation::new(), 71, 71, user, true)
         .await
         .expect("start real Agent DSL workflow");
     let mut final_text = String::new();
@@ -74,17 +74,13 @@ async fn native_dsl_binds_and_runs_a_real_agent_node() {
                 .collect();
         }
     }
-    drop(events);
-
     assert!(final_text.contains("HEART_NATIVE_DSL_AGENT_OK"));
-    let execution = runtime.state().nodes["agent"]
+    let state = events.state().expect("workflow state");
+    let execution = state.nodes["agent"]
         .executions
         .values()
         .next()
         .expect("Agent execution");
     assert!(execution.attempts[0].usage.is_some());
-    assert_eq!(
-        runtime.state().status,
-        halo::agent::workflow::Status::Succeeded
-    );
+    assert_eq!(state.status, halo::agent::workflow::Status::Succeeded);
 }

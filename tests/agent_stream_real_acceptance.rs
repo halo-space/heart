@@ -150,7 +150,7 @@ async fn real_model_stream_mode_emits_deltas_and_complete() {
         .build()
         .expect("build Agent");
     let mut events = agent
-        .run(813_500, 813_501, input(813_501), true, Cancellation::new())
+        .run(Cancellation::new(), 813_500, 813_501, input(813_501), true)
         .await
         .expect("start streaming run");
     let mut saw_delta = false;
@@ -189,7 +189,7 @@ async fn real_model_nonstream_mode_emits_complete_without_deltas() {
         .build()
         .expect("build Agent");
     let mut events = agent
-        .run(813_500, 813_502, input(813_502), false, Cancellation::new())
+        .run(Cancellation::new(), 813_500, 813_502, input(813_502), false)
         .await
         .expect("start non-streaming run");
     let mut count = 0;
@@ -242,7 +242,7 @@ async fn real_chat_max_iters_counts_a_model_tool_round() {
         }],
     };
     let mut events = agent
-        .run(813_500, chat_id, input, false, Cancellation::new())
+        .run(Cancellation::new(), 813_500, chat_id, input, false)
         .await
         .expect("start real Chat run");
     let mut saw_tool_call = false;
@@ -289,11 +289,11 @@ async fn real_react_agent_honors_the_run_stream_mode() {
             .expect("build ReAct Agent");
         let mut events = agent
             .run(
+                Cancellation::new(),
                 813_500,
                 chat_id,
                 input(chat_id),
                 stream,
-                Cancellation::new(),
             )
             .await
             .expect("start real ReAct run");
@@ -346,6 +346,7 @@ async fn real_stream_cancellation_closes_with_the_received_partial_message() {
     let cancellation = Cancellation::new();
     let mut events = agent
         .run(
+            cancellation.clone(),
             813_500,
             chat_id,
             Input {
@@ -360,7 +361,6 @@ async fn real_stream_cancellation_closes_with_the_received_partial_message() {
                 }],
             },
             true,
-            cancellation.clone(),
         )
         .await
         .expect("start streaming run");
@@ -433,7 +433,7 @@ async fn real_model_result_is_not_replayed_when_its_after_hook_resumes() {
         .expect("build Agent with a real Provider");
 
     let first = agent
-        .run(813_500, chat_id, input(chat_id), true, Cancellation::new())
+        .run(Cancellation::new(), 813_500, chat_id, input(chat_id), true)
         .await
         .expect("start real model call")
         .collect::<Vec<_>>()
@@ -451,7 +451,7 @@ async fn real_model_result_is_not_replayed_when_its_after_hook_resumes() {
 
     allow_after.store(true, Ordering::SeqCst);
     let resumed = agent
-        .run(813_500, chat_id, input(chat_id), true, Cancellation::new())
+        .run(Cancellation::new(), 813_500, chat_id, input(chat_id), true)
         .await
         .expect("resume the saved hook stage")
         .collect::<Vec<_>>()
@@ -505,11 +505,11 @@ async fn real_provider_waiting_keeps_the_next_run_budget_available() {
 
     let first = agent
         .run(
+            Cancellation::new(),
             session_id,
             chat_id,
             input(chat_id),
             false,
-            Cancellation::new(),
         )
         .await
         .expect("start the real provider run")
@@ -535,11 +535,11 @@ async fn real_provider_waiting_keeps_the_next_run_budget_available() {
 
     let resumed = agent
         .run(
+            Cancellation::new(),
             session_id,
             chat_id,
             input(chat_id),
             false,
-            Cancellation::new(),
         )
         .await
         .expect("resume the provider waiting run")

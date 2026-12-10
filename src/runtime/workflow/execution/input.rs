@@ -44,7 +44,7 @@ impl Engine {
         messages
     }
 
-    pub(super) fn outgoing(
+    pub(super) async fn outgoing(
         &self,
         node_id: &str,
         messages: &Messages,
@@ -59,7 +59,7 @@ impl Engine {
             .flat_map(|relation| relation.to.iter().cloned())
             .collect();
         if !allowed.is_empty() {
-            let selected = self.workflow.route(node_id, messages)?;
+            let selected = self.workflow.route(node_id, messages).await?;
             if selected.is_empty() {
                 return Err(Error::new(
                     "INVALID_ROUTE",
@@ -75,16 +75,17 @@ impl Engine {
             targets.retain(|target| !allowed.contains(target));
             targets.extend(selected);
         }
-        let loop_targets: Vec<String> = self
-            .definition()
-            .graph
-            .loop_definitions
-            .iter()
-            .filter(|relation| relation.from == node_id)
-            .filter(|_| self.workflow.loop_enabled(node_id, messages))
-            .map(|relation| relation.to.clone())
-            .collect();
-        targets.extend(loop_targets);
+        let loop_enabled = self.workflow.loop_enabled(node_id, messages).await;
+        if loop_enabled {
+            targets.extend(
+                self.definition()
+                    .graph
+                    .loop_definitions
+                    .iter()
+                    .filter(|relation| relation.from == node_id)
+                    .map(|relation| relation.to.clone()),
+            );
+        }
         targets.sort();
         targets.dedup();
         Ok(targets)

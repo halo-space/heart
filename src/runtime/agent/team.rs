@@ -71,6 +71,9 @@ impl<M> Builder<M> {
         self
     }
 
+    /// Configure the Leader's ID generator during build.
+    /// Members that create questions for the same reply queue use the same
+    /// generator when they are built.
     pub fn with_id_fn<F>(mut self, id_fn: F) -> Self
     where
         F: Fn() -> i64 + Send + Sync + 'static,
@@ -149,36 +152,36 @@ pub struct Agent<M> {
     inner: react::Agent<M>,
 }
 
-impl<M> crate::components::agent::Agent for Agent<M>
+impl<M> crate::agent::Agent for Agent<M>
 where
     M: Chat + 'static,
 {
-    type Stream = crate::runtime::agent::Run<
-        Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>,
-    >;
+    type State = crate::agent::State;
+    type Reply = crate::agent::reply::Handle;
+    type Stream = Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>;
 
     async fn run(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
         input: Input,
         stream: bool,
-        cancellation: Cancellation,
-    ) -> Result<Self::Stream, Error> {
+    ) -> Result<crate::agent::Run<Self::Stream>, Error> {
         self.inner
-            .run(session_id, chat_id, input, stream, cancellation)
+            .run(cancellation, session_id, chat_id, input, stream)
             .await
     }
 
     async fn reply(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
-        response: Input,
-        cancellation: Cancellation,
+        input: Input,
     ) -> Result<(), Error> {
         self.inner
-            .reply(session_id, chat_id, response, cancellation)
+            .reply(cancellation, session_id, chat_id, input)
             .await
     }
 }

@@ -49,7 +49,7 @@ async fn main() -> Result<(), Error> {
             let agent = Arc::clone(&agent);
             async move {
                 let events = agent
-                    .run(1, 1, inbound.input, true, Cancellation::new())
+                    .run(Cancellation::new(), 1, 1, inbound.input, true)
                     .await?;
                 reply.events(events).await
             }

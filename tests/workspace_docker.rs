@@ -715,7 +715,7 @@ async fn real_model_workspace_permission_denial() {
         }],
     };
     let events: Vec<_> = agent
-        .run(3, 1, input, false, Cancellation::new())
+        .run(Cancellation::new(), 3, 1, input, false)
         .await
         .unwrap()
         .collect()

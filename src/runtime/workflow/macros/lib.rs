@@ -413,9 +413,9 @@ fn check_signature(signature: &Signature, method: bool, signal: bool) -> syn::Re
         return Err(syn::Error::new(
             signature.inputs.span(),
             if method {
-                "selected method must take &self, one owned business input, and Cancellation"
+                "selected method must take &self, one Message, and Cancellation"
             } else {
-                "node function must take one owned business input and Cancellation"
+                "node function must take one Message and Cancellation"
             },
         ));
     }
@@ -440,7 +440,7 @@ fn check_signature(signature: &Signature, method: bool, signal: bool) -> syn::Re
     let Some(FnArg::Typed(input)) = arguments.next() else {
         return Err(syn::Error::new(
             signature.inputs.span(),
-            "expected one owned business input",
+            "expected one Message",
         ));
     };
     owned(&input.ty)?;

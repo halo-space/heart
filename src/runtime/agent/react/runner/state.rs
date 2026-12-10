@@ -8,6 +8,7 @@
 use super::*;
 
 pub(crate) struct ReActState<M: Chat> {
+    pub(crate) live_state: Arc<Mutex<Option<Arc<Value>>>>,
     pub(crate) completion: Option<crate::runtime::agent::completion::State>,
     pub(crate) restored_output: Option<Event>,
     pub(crate) replayed_completion: bool,
@@ -22,6 +23,7 @@ pub(crate) struct ReActState<M: Chat> {
     pub(crate) handoff_targets: std::sync::Arc<Vec<String>>,
     pub(crate) team_mode: bool,
     pub(crate) max_iters: usize,
+    pub(crate) system_time: crate::runtime::system_time::Source,
     pub(crate) max_concurrency: usize,
     pub(crate) cancellation: Cancellation,
     pub(crate) cancellation_waiter: Option<crate::cancellation::Registration>,

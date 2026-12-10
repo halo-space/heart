@@ -126,7 +126,7 @@ async fn real_agent_waits_for_feedback_then_continues(count: usize, chat_id: i64
     .unwrap();
     let cancellation = Cancellation::new();
     let mut events = agent
-        .run(813002, chat_id, input, true, cancellation.clone())
+        .run(cancellation.clone(), 813002, chat_id, input, true)
         .await
         .expect("start real Agent run");
 
@@ -156,7 +156,7 @@ async fn real_agent_waits_for_feedback_then_continues(count: usize, chat_id: i64
         }))
         .unwrap();
         agent
-            .reply(813002, chat_id, reply, cancellation.clone())
+            .reply(cancellation.clone(), 813002, chat_id, reply)
             .await
             .expect("deliver user feedback to the waiting run");
     }
@@ -233,7 +233,7 @@ async fn real_parent_delegates_feedback_to_child_and_continues_after_reply() {
     .expect("valid parent input");
     let cancellation = halo::agent::Cancellation::new();
     let mut events = parent
-        .run(813002, 813004, input, true, cancellation.clone())
+        .run(cancellation.clone(), 813002, 813004, input, true)
         .await
         .expect("start live parent Agent");
     let mut observed = Vec::new();
@@ -261,7 +261,7 @@ async fn real_parent_delegates_feedback_to_child_and_continues_after_reply() {
     }))
     .expect("valid child feedback");
     parent
-        .reply(813002, 813004, reply, cancellation)
+        .reply(cancellation, 813002, 813004, reply)
         .await
         .expect("deliver feedback to the waiting child Step");
 
@@ -337,11 +337,11 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
     let first_parent = make_parent();
     let mut events = first_parent
         .run(
+            halo::agent::Cancellation::new(),
             813002,
             813005,
             input.clone(),
             true,
-            halo::agent::Cancellation::new(),
         )
         .await
         .expect("start live parent Agent");
@@ -369,10 +369,10 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
     .expect("valid first feedback");
     first_parent
         .reply(
+            halo::agent::Cancellation::new(),
             813002,
             813005,
             first_reply,
-            halo::agent::Cancellation::new(),
         )
         .await
         .expect("save first feedback");
@@ -393,11 +393,11 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
     let mut restored_events = Box::pin(
         resumed
             .run(
+                halo::agent::Cancellation::new(),
                 813002,
                 813005,
                 input,
                 true,
-                halo::agent::Cancellation::new(),
             )
             .await
             .expect("restore the parent from its outer Checkpoint"),
@@ -413,10 +413,10 @@ async fn real_child_feedback_restores_partial_collection_from_outer_checkpoint()
     }
     resumed
         .reply(
+            halo::agent::Cancellation::new(),
             813002,
             813005,
             second_reply,
-            halo::agent::Cancellation::new(),
         )
         .await
         .expect("submit the second feedback to the restored child");

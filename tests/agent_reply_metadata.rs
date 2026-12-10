@@ -121,7 +121,7 @@ async fn run(react: bool, with_tool: bool) -> (Vec<Request>, Vec<Event>, Value) 
         builder
             .build()
             .unwrap()
-            .run(2001, 1001, input, true, Cancellation::new())
+            .run(Cancellation::new(), 2001, 1001, input, true)
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -137,7 +137,7 @@ async fn run(react: bool, with_tool: bool) -> (Vec<Request>, Vec<Event>, Value) 
         builder
             .build()
             .unwrap()
-            .run(2001, 1001, input, true, Cancellation::new())
+            .run(Cancellation::new(), 2001, 1001, input, true)
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -145,7 +145,7 @@ async fn run(react: bool, with_tool: bool) -> (Vec<Request>, Vec<Event>, Value) 
     };
     let events = events.into_iter().collect::<Result<Vec<_>, _>>().unwrap();
     let state = checkpoint
-        .load(1001, 1001, &Cancellation::new())
+        .load(2001, 1001, &Cancellation::new())
         .await
         .unwrap();
     let requests = requests.lock().unwrap().clone();

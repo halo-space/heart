@@ -90,12 +90,14 @@ pub(crate) fn save_checkpoint<M: Chat>(
 ) -> impl Future<Output = Result<(), Error>> + 'static {
     // Own just the save handle and ID, not a borrow of the whole stream state.
     // Send event streams need not also be Sync.
+    if !state.is_plan_task {
+        *state.live_state.lock().expect("Agent State lock poisoned") =
+            Some(Arc::new(snapshot.clone()));
+    }
     let save = state.checkpoint.clone();
     let id = state.checkpoint_id;
     async move {
-        if crate::runtime::agent::scope::capture(snapshot.clone()) {
-            Ok(())
-        } else if let (Some(save), Some((session_id, chat_id))) = (save, id) {
+        if let (Some(save), Some((session_id, chat_id))) = (save, id) {
             save.save(session_id, chat_id, snapshot, Cancellation::new())
                 .await
         } else {

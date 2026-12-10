@@ -11,7 +11,7 @@ fn configured_chat() -> halo::agent::core::provider::vllm::chat::Chat {
 }
 
 fn run_future_needs_no_caller_pinning<A: Agent>(agent: &A) {
-    let future = agent.run(1, 1, Input::default(), true, Cancellation::new());
+    let future = agent.run(Cancellation::new(), 1, 1, Input::default(), true);
     drop(future);
 }
 

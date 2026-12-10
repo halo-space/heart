@@ -14,6 +14,14 @@ use crate::{
 /// remain ordered in `Message.parts`. This is the only runtime projection
 /// used by Agent and Workflow public input boundaries.
 pub(crate) fn message(input: Input) -> Result<Message, crate::Error> {
+    message_with_reserved(input, None)
+}
+
+/// Project an envelope whose reserved field will be set by its runtime.
+pub(crate) fn message_with_reserved(
+    input: Input,
+    reserved: Option<&str>,
+) -> Result<Message, crate::Error> {
     if input.payload.is_empty() {
         return Err(crate::Error::new(
             "INVALID_ARGUMENTS",
@@ -47,7 +55,9 @@ pub(crate) fn message(input: Input) -> Result<Message, crate::Error> {
                 crate::Error::new("INVALID_ARGUMENTS", "json payload must contain an object")
             })?;
             for (key, value) in object {
-                if values.insert(key.clone(), value.clone()).is_some() {
+                if values.insert(key.clone(), value.clone()).is_some()
+                    && reserved != Some(key.as_str())
+                {
                     return Err(crate::Error::new(
                         "INVALID_ARGUMENTS",
                         format!("duplicate input field {key}"),

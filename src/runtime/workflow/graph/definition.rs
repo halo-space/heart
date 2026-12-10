@@ -4,6 +4,8 @@
 //! not build a graph or mutate execution State.
 
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -16,9 +18,10 @@ use crate::components::middleware::RetryPolicy;
 use super::adapters::{ErasedAgent, ErasedNode};
 use super::{END, START};
 
-pub(super) type RouteFn =
-    Arc<dyn Fn(&Messages) -> Result<Vec<String>, Error> + Send + Sync + 'static>;
-pub(super) type LoopFn = Arc<dyn Fn(&Messages) -> bool + Send + Sync + 'static>;
+pub(super) type RouteFuture = Pin<Box<dyn Future<Output = Result<Vec<String>, Error>> + Send>>;
+pub(super) type LoopFuture = Pin<Box<dyn Future<Output = bool> + Send>>;
+pub(super) type RouteFn = Arc<dyn Fn(Messages) -> RouteFuture + Send + Sync + 'static>;
+pub(super) type LoopFn = Arc<dyn Fn(Messages) -> LoopFuture + Send + Sync + 'static>;
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Schema {
@@ -237,18 +240,21 @@ impl Compile {
         self.inner.executors.get(node_id).cloned()
     }
 
-    pub(crate) fn route(&self, node_id: &str, messages: &Messages) -> Result<Vec<String>, Error> {
-        self.inner
-            .routes
-            .get(node_id)
-            .map(|route| route(messages))
-            .unwrap_or_else(|| Ok(Vec::new()))
+    pub(crate) async fn route(
+        &self,
+        node_id: &str,
+        messages: &Messages,
+    ) -> Result<Vec<String>, Error> {
+        match self.inner.routes.get(node_id) {
+            Some(route) => route(messages.clone()).await,
+            None => Ok(Vec::new()),
+        }
     }
 
-    pub(crate) fn loop_enabled(&self, node_id: &str, messages: &Messages) -> bool {
-        self.inner
-            .loops
-            .get(node_id)
-            .is_some_and(|condition| condition(messages))
+    pub(crate) async fn loop_enabled(&self, node_id: &str, messages: &Messages) -> bool {
+        match self.inner.loops.get(node_id) {
+            Some(condition) => condition(messages.clone()).await,
+            None => false,
+        }
     }
 }

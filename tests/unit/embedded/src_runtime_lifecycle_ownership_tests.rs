@@ -169,7 +169,7 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
             .unwrap()
             .with_id_fn(next_id);
         let events = runtime
-            .run(3001, 3001, input(), true, Cancellation::new())
+            .run(Cancellation::new(), 3001, 3001, input(), true)
             .await
             .unwrap()
             .collect::<Vec<_>>()
@@ -232,7 +232,7 @@ async fn shared_model_tool_and_call_id_keep_distinct_workflow_node_scenes() {
             )
             .unwrap();
         let events = restored
-            .run(3001, 3001, input(), true, Cancellation::new())
+            .run(Cancellation::new(), 3001, 3001, input(), true)
             .await
             .unwrap()
             .collect::<Vec<_>>()

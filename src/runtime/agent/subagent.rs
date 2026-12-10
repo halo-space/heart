@@ -3,7 +3,8 @@ use crate::runtime::agent::node::status::Status;
 use crate::runtime::agent::node::{State, Step};
 use crate::{
     Cancellation, Error, Message,
-    components::agent::{Agent, Input},
+    agent::Agent,
+    components::agent::Input,
     event::Event,
     message::Role,
     model::token::{InputDetails, OutputDetails, Usage},
@@ -19,7 +20,8 @@ use std::task::{Context, Poll};
 
 type ErasedStream =
     Pin<Box<dyn futures_core::Stream<Item = Result<Event, Error>> + Send + 'static>>;
-type RunFuture = Pin<Box<dyn Future<Output = Result<ErasedStream, Error>> + Send + 'static>>;
+type Run = crate::components::agent::Run<ErasedStream, Value, crate::agent::reply::Handle>;
+type RunFuture = Pin<Box<dyn Future<Output = Result<Run, Error>> + Send + 'static>>;
 
 struct SerializedStream {
     inner: ErasedStream,
@@ -37,37 +39,49 @@ impl futures_core::Stream for SerializedStream {
 trait ErasedAgent: Send + Sync {
     fn run(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
         input: Input,
-        cancellation: Cancellation,
+        stream: bool,
     ) -> RunFuture;
 }
 
 mod adapter {
     use std::sync::Arc;
 
-    pub(super) struct Agent<A>(pub(super) Arc<A>);
+    pub(super) struct Agent<A> {
+        pub(super) agent: Arc<A>,
+        pub(super) serial: Arc<tokio::sync::Mutex<()>>,
+    }
 }
 
 impl<A> ErasedAgent for adapter::Agent<A>
 where
-    A: Agent + 'static,
+    A: Agent<Reply = crate::agent::reply::Handle> + 'static,
 {
     fn run(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
         input: Input,
-        cancellation: Cancellation,
+        stream: bool,
     ) -> RunFuture {
-        let agent = Arc::clone(&self.0);
+        let agent = Arc::clone(&self.agent);
+        let serial = Arc::clone(&self.serial);
         Box::pin(async move {
-            // Parent run owns outward mode filtering for delegated events.
-            let stream = agent
-                .run(session_id, chat_id, input, true, cancellation)
+            let guard = serial.lock_owned().await;
+            crate::cancellation::check(&cancellation)?;
+            let run = agent
+                .run(cancellation, session_id, chat_id, input, stream)
                 .await?;
-            Ok(Box::pin(stream) as ErasedStream)
+            Ok(run.map(move |stream| {
+                Box::pin(SerializedStream {
+                    inner: stream,
+                    _guard: guard,
+                }) as ErasedStream
+            }))
         })
     }
 }
@@ -82,13 +96,12 @@ pub struct SubAgent {
     name: String,
     description: String,
     runner: Arc<dyn ErasedAgent>,
-    serial: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SubAgent {
     pub fn new<A>(name: impl Into<String>, agent: A) -> Result<Self, Error>
     where
-        A: Agent + 'static,
+        A: Agent<Reply = crate::agent::reply::Handle> + 'static,
     {
         let name = name.into();
         if name.trim().is_empty() {
@@ -100,8 +113,10 @@ impl SubAgent {
         Ok(Self {
             name,
             description: String::new(),
-            runner: Arc::new(adapter::Agent(Arc::new(agent))),
-            serial: Arc::new(tokio::sync::Mutex::new(())),
+            runner: Arc::new(adapter::Agent {
+                agent: Arc::new(agent),
+                serial: Arc::new(tokio::sync::Mutex::new(())),
+            }),
         })
     }
 
@@ -202,21 +217,14 @@ impl SubAgent {
 
     pub(crate) fn run(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
         input: Input,
-        cancellation: Cancellation,
+        stream: bool,
     ) -> RunFuture {
-        let runner = Arc::clone(&self.runner);
-        let serial = Arc::clone(&self.serial);
-        Box::pin(async move {
-            let guard = serial.lock_owned().await;
-            let stream = runner.run(session_id, chat_id, input, cancellation).await?;
-            Ok(Box::pin(SerializedStream {
-                inner: stream,
-                _guard: guard,
-            }) as ErasedStream)
-        })
+        self.runner
+            .run(cancellation, session_id, chat_id, input, stream)
     }
 }
 

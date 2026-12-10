@@ -94,7 +94,7 @@ async fn main() -> Result<(), Error> {
         metadata: Default::default(),
         payload: vec![Payload::text("用一句话介绍 Heart")],
     };
-    let mut events = agent.run(2001, 1001, input, true, Cancellation::new()).await?;
+    let mut events = agent.run(Cancellation::new(), 2001, 1001, input, true).await?;
     while let Some(event) = events.next().await {
         match event? {
             Event::Delta { message } => println!("delta: {message:?}"),
@@ -105,7 +105,7 @@ async fn main() -> Result<(), Error> {
 }
 ```
 
-`run(session_id, chat_id, input, stream, cancellation)` 返回本次运行的拥有式句柄。句柄本身实现统一事件流，并通过 `run.state()` 提供当前运行中的只读 State；`stream = true` 让调用方看到 `Delta` 和 `Complete`，`stream = false` 只交付每次完整的 `Complete`。Agent 不是守护进程：一次 `run` 有明确开始和结束，等待人工反馈时通过 `reply` 恢复。
+`run(cancellation, session_id, chat_id, input, stream)` 返回本次运行的拥有式句柄。句柄本身实现统一事件流，并通过 `run.state()` 提供当前运行中的只读 State；`stream = true` 让调用方看到 `Delta` 和 `Complete`，`stream = false` 只交付每次完整的 `Complete`。Agent 不是守护进程：一次 `run` 有明确开始和结束，等待人工反馈时通过 `reply` 恢复。
 
 Workflow 的最小示例见 [第 06–08 章](#06-08-workflow图和执行关系) 和 [`workflow_events.rs`](../examples/workflow_events.rs)。
 
@@ -133,6 +133,8 @@ Agent 和 Workflow 都提供可复用的执行配置。一个配置可以服务�
 也不会让一个 Chat 读取另一个 Chat 的 State。`Compile` 是不可变定义，可以安全复用。
 `reply` 使用显式的 `session_id` 和 `chat_id` 定位已有 Run。Agent 和 Workflow 都通过统一 Event/Checkpoint 观察运行现场。Workflow Node 直接接收完整 `Message`，不会接收额外的局部 View。
 
+`run(...).await` 创建运行句柄。开始消费事件后，Agent 才加载 Checkpoint、运行中间件并发起模型请求。准备和恢复阶段的错误由事件流交付。SubAgent 和 Workflow 的 Agent 节点调用同一个 `run`，由框架在首次轮询前接入父 Attempt 的状态。
+
 ### 2.2 State、Event 和持久化的关系
 
 ```text
@@ -151,8 +153,8 @@ OpenTelemetry Trace -> 可选的链路观察投影，不是短期记忆记录
 
 ```rust
 // Agent 直接使用 session_id + chat_id；Workflow 的 run 句柄已经绑定这两个身份。
-agent.reply(session_id, chat_id, response_input.clone(), Cancellation::new()).await?;
-run.reply(response_input, Cancellation::new()).await?;
+agent.reply(Cancellation::new(), session_id, chat_id, response_input.clone()).await?;
+run.reply(Cancellation::new(), response_input).await?;
 ```
 
 `session_id` 和 `chat_id` 是回复定位所需的运行身份，应用显式传入。`response_input` 使用统一的
@@ -178,7 +180,7 @@ Runtime 只接受与当前等待事实一致的输入；已收口的运行没有
 use futures_util::StreamExt;
 use halo::agent::{Agent, Cancellation, Input, Payload, event::Event};
 
-let mut events = agent.run(2001, 1001, input, true, Cancellation::new()).await?;
+let mut events = agent.run(Cancellation::new(), 2001, 1001, input, true).await?;
 while let Some(event) = events.next().await {
     let Event::Complete { .. } = event? else {
         continue;
@@ -187,7 +189,7 @@ while let Some(event) = events.next().await {
         metadata: Default::default(),
         payload: vec![Payload::text("approved")],
     };
-    agent.reply(2001, 1001, response_input, Cancellation::new()).await?;
+    agent.reply(Cancellation::new(), 2001, 1001, response_input).await?;
 }
 ```
 
@@ -211,6 +213,7 @@ let agent = agent::chat()
     .permission(permission)
     .checkpoint(checkpoint)
     .memory(memory)
+    .system_time(|| jiff::Zoned::now().to_string())
     .with_max_iters(20)
     .evaluator(evaluator)
     .with_max_concurrency(100)
@@ -218,6 +221,9 @@ let agent = agent::chat()
 ```
 
 Chat 的 `max_iters` 限制一次运行的模型—工具完整轮次。一次轮次包含一次模型决策和随后整批工具执行，工具生命周期不会单独增加计数；预算只存在于当前运行内存，不写入 Checkpoint。
+`.system_time(...)` 接收动态时间函数，每次真正发起模型请求前重新读取时间，工具批次之后的下一次模型请求也会重新读取。未配置时使用 `jiff::Zoned::now()`。本次请求的系统消息会带有 `Message.values["system_time"]`，同时保留可读的系统文本。这个临时系统消息不写入业务消息、Memory、Event 或 Checkpoint；固定时间函数适合测试，生产代码应提供当前时间来源。
+
+给 SubAgent、Team 成员和 Workflow 中的 Agent 节点配置时间函数时，直接在各自的 Agent Builder 上调用 `.system_time(...)`。需要给同一回复队列创建问题的 Agent 应共用同一个 ID 生成器，在构建各 Agent 时传入 `.with_id_fn(...)`。
 Provider 在产生完整 `Complete` 前返回 `WAITING` 时，当前轮次暂停且不消耗预算；模型已经产生 `Complete` 后，工具或后置阶段等待仍属于已完成的当前轮次。恢复只继续未完成阶段，新的 `run` 从新的内存预算开始。
 
 `.middleware(...)` 只接收应用实现的 `halo::agent::middleware::Middleware`。`halo::agent::core::middleware::Retry` 是调用方显式使用的重试执行器，不是 Agent Middleware。它只包裹需要重试的操作，不创建新的运行状态或 Attempt；Workflow 的节点重试由节点上的 `RetryPolicy` 和 Runtime 执行。
@@ -369,7 +375,7 @@ let workflow = halo::agent::workflow::with_compile(workflow_builder()?.compile()
     .with_checkpoint(checkpoint.clone())
     .with_id_fn(next_exec_id);
 let mut events = workflow
-    .run(session_id, chat_id, Input::default(), true, Cancellation::new())
+    .run(Cancellation::new(), session_id, chat_id, Input::default(), true)
     .await?;
 while let Some(event) = events.next().await {
     handle(event?);
@@ -384,11 +390,15 @@ let restored = halo::agent::workflow::with_compile(workflow_builder()?.compile()
 
 恢复使用同一个 Workflow Definition 和 Version，再把保存的现场加载到新的 Runtime。Runtime 只从 Checkpoint 读取已保存事实，不从“某个节点是否有输出”猜测成功；错误 Attempt、等待节点和已完成节点都以 State 中的事实为准。
 
+这里的 Version 只用于校验当前 Workflow 定义。Heart 不额外记录 Rust Node、Provider、Tool 或 Agent 的执行代码版本，也不承诺旧部署的 Checkpoint 可以交给新部署继续执行。应用只处理新建的运行时身份；历史对话和旧 Checkpoint 由应用自行忽略、清理或保留，不增加跨部署兼容层。
+
 示例使用本地 File 后端，所以进程重启后仍可读取当前 Runtime 现场。Checkpoint 后端也可以由应用实现为数据库或其他服务；没有配置 Checkpoint，就没有跨进程恢复能力；没有配置 Memory，也不会自动保存会话历史。
 
 ---
 
 ## Workflow 图和执行关系
+
+在运行前通过 `.system_time(|| jiff::Zoned::now().to_string())` 配置 Workflow 的时钟，默认使用 `jiff::Zoned::now()`。每次新运行只取一次时间，写入初始 `Message.values["system_time"]`，节点可以从 `START` 绑定这个字段。Workflow 时钟覆盖初始 JSON 中的同名字段，Checkpoint 恢复沿用保存的时间。节点仍从 `Message.values` 读取该字段，输入和输出 Schema 校验会忽略它。嵌入的 Agent 在组装模型请求时使用自己配置的时钟。
 
 ### 6.1 构建节点
 
@@ -416,9 +426,17 @@ let workflow = builder.compile()?;
 builder.add_edge(START, "a")?;
 builder.add_edge("a", "b")?;
 builder.add_join_edge(["b", "c"], "merge")?;
-builder.add_conditional_edges("route", route, ["a", "b"])?;
+builder.add_conditional_edges(
+    "route",
+    |messages| async move { route(messages).await },
+    ["a", "b"],
+)?;
 builder.add_fan_out_edges("split", "worker")?;
-builder.add_loop_edge("retry", "work", |messages| should_retry(messages))?;
+builder.add_loop_edge(
+    "retry",
+    "work",
+    |messages| async move { should_retry(messages).await },
+)?;
 ```
 
 - `add_edge` 是普通关系：任一成功来源满足激活条件即可；多个来源的结果仍保存在各自 Node State，目标节点按 `attrs.input` 取所需字段。
@@ -426,6 +444,8 @@ builder.add_loop_edge("retry", "work", |messages| should_retry(messages))?;
 - `add_conditional_edges` 先执行来源节点的路由函数，实际选择必须属于声明的目标集合。
 - `add_fan_out_edges` 表示同一来源向多条执行分支分发，分支执行可并发；每个执行实例有自己的执行身份，结果回收遵循运行时状态。
 - `add_loop_edge` 是受条件控制的循环关系；不能创建自环、重复边或非法图环路。
+
+条件和循环回调统一使用异步闭包。每个闭包接收来源节点产生的完整 `Messages`，只返回路由或是否继续循环的判断，不直接修改 Workflow State；Runtime 等待判断完成后再提交选中的边。
 
 节点和边都是编译期图定义。`START` 和 `END` 是边界端点，应用不把它们当普通 Node 保存。
 
@@ -452,7 +472,7 @@ let input = halo::agent::Input {
 };
 let stream = true;
 let mut events = workflow
-    .run(2001, 3002, input, stream, Cancellation::new())
+    .run(Cancellation::new(), 2001, 3002, input, stream)
     .await?;
 while let Some(event) = events.next().await {
     println!("{:?}", event?);
@@ -469,7 +489,7 @@ Workflow 和 Agent 的公共运行入口都接收同一个 `Input` 类型。Work
 
 正常完成、失败或取消时，运行事实在既定收口边界统一落盘一次。事件流中的 Delta、工具中间结果和模型过程消息不会各自创建历史记录。下一次运行先加载已落盘的历史上下文，再追加新的当前输入。等待或异常中断时仍需保存可恢复的 Checkpoint，否则进程退出后无法继续现场。
 
-Workflow 一次按当前可执行前沿推进。一个 Step 内可以并发执行多个节点，但 Join 边必须等待全部来源完成；`State` 保存图、节点状态、执行实例、Attempt、结果和等待队列。每次 `run(session_id, chat_id, ...)` 只为这一对身份拥有一份可变 State。子图通过 `add_graph_node` 作为一个明确的图边界嵌入父图，不会变成父图的普通节点集合。
+Workflow 一次按当前可执行前沿推进。一个 Step 内可以并发执行多个节点，但 Join 边必须等待全部来源完成；`State` 保存图、节点状态、执行实例、Attempt、结果和等待队列。每次 `run(cancellation, session_id, chat_id, ...)` 只为这一对身份拥有一份可变 State。子图通过 `add_graph_node` 作为一个明确的图边界嵌入父图，不会变成父图的普通节点集合。
 
 ### 6.5 Workflow 与 Agent 的关系
 

@@ -8,7 +8,7 @@ use std::sync::{
 use futures_util::StreamExt;
 use halo::{
     agent::workflow::{
-        Builder, Runtime,
+        Builder,
         graph::{END, START},
     },
     agent::{
@@ -123,12 +123,12 @@ async fn workflow_runs_embedded_agent_with_real_model() {
     let workflow = builder.compile().expect("compile the Workflow");
     let next_id = Arc::new(AtomicI64::new(8_271_002));
     let ids = Arc::clone(&next_id);
-    let mut runtime =
-        Runtime::with_compile(workflow).with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
+    let runtime = halo::agent::workflow::with_compile(workflow)
+        .with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
     let user =
         text_input("Reply with exactly this token and nothing else: HEART_WORKFLOW_AGENT_OK");
     let mut events = runtime
-        .run(8_271_001, 8_271_001, user, true, Cancellation::new())
+        .run(Cancellation::new(), 8_271_001, 8_271_001, user, true)
         .await
         .expect("run the real Workflow");
 
@@ -145,13 +145,12 @@ async fn workflow_runs_embedded_agent_with_real_model() {
                 .collect::<String>();
         }
     }
-    drop(events);
-
     assert!(
         final_text.contains("HEART_WORKFLOW_AGENT_OK"),
         "real model did not follow the requested output: {final_text:?}"
     );
-    let execution = runtime.state().nodes["agent"]
+    let state = events.state().expect("Workflow state");
+    let execution = state.nodes["agent"]
         .executions
         .values()
         .next()
@@ -212,10 +211,10 @@ async fn workflow_runs_embedded_static_team_with_real_model() {
     builder.add_edge(START, "team").expect("connect START");
     builder.add_edge("team", END).expect("connect END");
     let workflow = builder.compile().expect("compile Team Workflow");
-    let mut runtime = Runtime::with_compile(workflow).with_id_fn(next_team_id);
+    let runtime = halo::agent::workflow::with_compile(workflow).with_id_fn(next_team_id);
     let user = text_input("协调 researcher 完成研究并汇总结果。");
     let mut events = runtime
-        .run(9_300_001, 9_300_001, user, true, Cancellation::new())
+        .run(Cancellation::new(), 9_300_001, 9_300_001, user, true)
         .await
         .expect("run Team Workflow");
     let mut member_events = 0usize;
@@ -228,13 +227,12 @@ async fn workflow_runs_embedded_static_team_with_real_model() {
             member_events += 1;
         }
     }
-    drop(events);
     assert!(
         member_events > 0,
         "Workflow must expose embedded Team member events"
     );
     assert_eq!(
-        runtime.state().nodes["team"].status,
+        events.state().expect("Workflow state").nodes["team"].status,
         halo::agent::workflow::node::status::Status::Succeeded
     );
 }
@@ -273,13 +271,13 @@ async fn workflow_forwards_a_real_partial_complete_after_cancellation() {
         .expect("connect Agent to END");
     let workflow = builder.compile().expect("compile the Workflow");
     let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
-    let runtime = Runtime::with_compile(workflow)
+    let runtime = halo::agent::workflow::with_compile(workflow)
         .with_checkpoint(checkpoint.clone())
         .with_id_fn(|| 8_272_002);
     let user = text_input("Explain the water cycle in detail.");
     let cancellation = Cancellation::new();
     let mut events = runtime
-        .run(8_272_001, 8_272_001, user, true, cancellation.clone())
+        .run(cancellation.clone(), 8_272_001, 8_272_001, user, true)
         .await
         .expect("run the real Workflow");
 
@@ -343,6 +341,8 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         )
         .expect("construct real Chat");
     let calls = Arc::new(AtomicUsize::new(0));
+    let question_ids = Arc::new(std::sync::atomic::AtomicI64::new(8_273_500));
+    let clock_calls = Arc::new(AtomicUsize::new(0));
     let worker = agent::react()
         .model(model)
         .system_prompt(
@@ -350,7 +350,17 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         )
         .tools(ApprovalClock(Arc::clone(&calls)))
         .permission(AskForApproval)
-        .with_id_fn(next_workflow_approval_id)
+        .with_id_fn({
+            let question_ids = question_ids.clone();
+            move || question_ids.fetch_add(1, Ordering::SeqCst)
+        })
+        .system_time({
+            let clock_calls = clock_calls.clone();
+            move || {
+                clock_calls.fetch_add(1, Ordering::SeqCst);
+                jiff::Zoned::now().to_string()
+            }
+        })
         .build()
         .expect("build embedded ReAct Agent");
 
@@ -364,18 +374,27 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
     let session_id = 8_273_002;
     let chat_id = 8_273_001;
     let workflow = builder.compile().expect("compile Workflow");
-    let runtime = Runtime::with_compile(workflow.clone())
+    let workflow_clock_calls = Arc::new(AtomicUsize::new(0));
+    let workflow_time = "2026-12-10T12:00:00+08:00";
+    let runtime = halo::agent::workflow::with_compile(workflow.clone())
         .with_checkpoint(checkpoint.clone())
-        .with_id_fn(|| 8_273_003);
+        .with_id_fn(next_workflow_approval_id)
+        .system_time({
+            let workflow_clock_calls = workflow_clock_calls.clone();
+            move || {
+                workflow_clock_calls.fetch_add(1, Ordering::SeqCst);
+                workflow_time.into()
+            }
+        });
 
     let initial = text_input("查询当前 Unix 时间戳，先申请工具权限。");
     let mut events = runtime
         .run(
+            Cancellation::new(),
             session_id,
             chat_id,
             initial.clone(),
             true,
-            Cancellation::new(),
         )
         .await
         .expect("start Workflow");
@@ -397,17 +416,21 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
     .expect("real model should ask for approval")
     .expect("approval question event");
     assert_eq!(calls.load(Ordering::SeqCst), 0, "approval gates the Tool");
+    assert_eq!(question_ids.load(Ordering::SeqCst), 8_273_501);
+    assert!(clock_calls.load(Ordering::SeqCst) > 0);
+    assert_eq!(workflow_clock_calls.load(Ordering::SeqCst), 1);
 
     // Rebuild the Workflow handle before submitting the response. This is the
     // same sequence used after a process restart: run restores the waiting
     // scene and reattaches the Event Stream, then reply delivers FIFO input.
     drop(events);
     drop(runtime);
-    let restored = Runtime::with_compile(workflow)
+    let restored = halo::agent::workflow::with_compile(workflow)
         .with_checkpoint(checkpoint.clone())
-        .with_id_fn(|| 8_273_004);
+        .with_id_fn(next_workflow_approval_id)
+        .system_time(|| panic!("recovery must use the saved Workflow time"));
     let mut events = restored
-        .run(session_id, chat_id, initial, true, Cancellation::new())
+        .run(Cancellation::new(), session_id, chat_id, initial, true)
         .await
         .expect("restore Workflow waiting state");
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -442,8 +465,8 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
             mime_type: None,
         }],
     };
-    restored
-        .reply(session_id, chat_id, approval, Cancellation::new())
+    events
+        .reply(Cancellation::new(), approval)
         .await
         .expect("submit approval to the embedded Agent");
     let output = tokio::time::timeout(std::time::Duration::from_secs(60), async {
@@ -477,9 +500,10 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         .as_secs();
     assert!(timestamp.abs_diff(now) <= 10);
     let saved = checkpoint
-        .load(8_273_001, 8_273_001, &Cancellation::new())
+        .load(session_id, chat_id, &Cancellation::new())
         .await
         .expect("Workflow Checkpoint was persisted");
     assert_eq!(saved["status"], "succeeded");
+    assert_eq!(saved["initial"][0]["values"]["system_time"], workflow_time);
     println!("LIVE_WORKFLOW_APPROVAL_TIMESTAMP={timestamp}");
 }

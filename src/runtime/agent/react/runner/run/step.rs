@@ -7,7 +7,7 @@ use super::*;
 
 /// Serialize the canonical Agent Runtime scene. Checkpoint and Chat.state
 /// store independent copies; neither a graph nor configured storage is required.
-pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
+pub(crate) async fn next<M: Chat + 'static>(
     // A planned parent may poll a delegated ReAct's own planned tasks. Heap
     // ownership avoids moving full run state through each nested poll frame.
     mut state: Box<ReActState<M>>,
@@ -194,7 +194,6 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                 let subagents = state.subagents.clone();
                 let handoff_targets = state.handoff_targets.clone();
                 let parent = state.metadata.clone();
-                let id_fn = state.id_fn.clone();
                 let cancellation = state.cancellation.clone();
                 state.active_tools.push(Box::pin(async move {
                     let entering = match &interaction {
@@ -216,7 +215,6 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                         parent,
                         restore,
                         cancellation,
-                        id_fn,
                         Some(observer),
                     )
                     .await;
@@ -387,11 +385,10 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                                 return Some((None, state));
                             }
                             if lifecycle {
-                                crate::runtime::agent::scope::capture(running_snapshot(&state));
+                                *state.live_state.lock().expect("Agent State lock poisoned") =
+                                    Some(Arc::new(running_snapshot(&state)));
                             }
                             if feedback
-                                && (!state.waits.is_empty()
-                                    || crate::runtime::agent::scope::active())
                                 && let Err(error) = save_checkpoint(
                                     &state,
                                     if execution::waiting_on_feedback(&state) {
@@ -1029,7 +1026,8 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                 match execution::commit(&mut state, progress) {
                     Ok((event, save)) => {
                         if !save && event.is_none() {
-                            crate::runtime::agent::scope::capture(running_snapshot(&state));
+                            *state.live_state.lock().expect("Agent State lock poisoned") =
+                                Some(Arc::new(running_snapshot(&state)));
                         }
                         let question = event.as_ref().is_some_and(|event| {
                             matches!(
@@ -1244,6 +1242,8 @@ pub(crate) async fn next_react_event_inner<M: Chat + 'static>(
                     ));
                 }
             };
+        let mut request = request;
+        crate::runtime::system_time::apply(&mut request, &state.system_time);
         state.input_tokens = crate::runtime::agent::chat::estimate_input_tokens(&request);
         state.completion = None;
         state.request = Some(Box::new(request.clone()));

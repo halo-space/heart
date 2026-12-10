@@ -114,7 +114,6 @@ pub async fn execute_tool_batch(
                         call.clone(),
                         restore,
                         cancellation,
-                        id_fn.clone(),
                         observer,
                     )
                     .await;
@@ -224,7 +223,6 @@ pub async fn execute_subagent(
     call: Call,
     restore: Option<Value>,
     cancellation: Cancellation,
-    id_fn: Option<crate::runtime::agent::identity::IdFn>,
     observer: Option<crate::runtime::agent::subagent::Observer>,
 ) -> Result<SubAgentProgress, Box<SubAgentFailure>> {
     let name = call
@@ -271,16 +269,8 @@ pub async fn execute_subagent(
                 "agent_spawn target is not registered",
             ))
         })?;
-    crate::runtime::agent::subagent::run(
-        subagent,
-        input,
-        &call,
-        restore,
-        cancellation,
-        id_fn,
-        observer,
-    )
-    .await
+    crate::runtime::agent::subagent::run(subagent, input, &call, restore, cancellation, observer)
+        .await
 }
 
 fn subagent_error_message(call: &Call, error: &Error) -> Message {

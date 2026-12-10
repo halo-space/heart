@@ -10,7 +10,7 @@ fn node_declarations_compile_or_fail_at_the_definition_site() {
         ("pass_cfg", None),
         ("keyword_alias", None),
         ("sync_function", Some("must be async")),
-        ("wrong_arity", Some("one owned business input")),
+        ("wrong_arity", Some("one Message")),
         ("borrowed_input", Some("concrete owned node I/O")),
         ("borrowed_output", Some("concrete owned node I/O")),
         ("borrowed_cancellation", Some("Cancellation by value")),
@@ -19,7 +19,7 @@ fn node_declarations_compile_or_fail_at_the_definition_site() {
             Some("expected call = method or signal = method"),
         ),
         ("conflicting_options", Some("exactly one")),
-        ("loose_method", Some("one owned business input")),
+        ("loose_method", Some("one Message")),
         ("missing_method", Some("defined in this inherent impl")),
         ("mutable_receiver", Some("immutable &self")),
         (
@@ -33,8 +33,6 @@ fn node_declarations_compile_or_fail_at_the_definition_site() {
         ),
         ("generic_function", Some("generic node signatures")),
         ("trait_impl", Some("concrete inherent impl")),
-        ("missing_schema", Some("JsonSchema")),
-        ("missing_serialize", Some("Serialize")),
         ("missing_error_conversion", Some("OtherError")),
         (
             "non_send_function",

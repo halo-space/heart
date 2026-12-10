@@ -312,7 +312,7 @@ async fn real_harness_crud_and_permission_use_the_existing_tool_chain() {
         };
         let result = tokio::time::timeout(Duration::from_secs(30), async {
             agent
-                .run(33, chat_id, input, false, Cancellation::new())
+                .run(Cancellation::new(), 33, chat_id, input, false)
                 .await?
                 .collect::<Vec<_>>()
                 .await

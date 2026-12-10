@@ -1,19 +1,8 @@
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use r#type::agent::{Cancellation, Error};
-
-#[derive(Deserialize, JsonSchema)]
-struct Input {
-    value: i64,
-}
-#[derive(Serialize, JsonSchema)]
-struct Output {
-    value: i64,
-}
+use r#type::agent::{Cancellation, Error, Message};
 
 #[r#type::node]
-async fn calculate(input: Input, _: Cancellation) -> Result<Output, Error> {
-    Ok(Output { value: input.value })
+async fn calculate(input: Message, _: Cancellation) -> Result<Message, Error> {
+    Ok(input)
 }
 
 fn main() {

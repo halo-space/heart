@@ -4,9 +4,9 @@ struct Component;
 impl Component {
     async fn compute(
         &self,
-        _: Input,
+        _: Message,
         _: Cancellation,
-    ) -> Result<heart::agent::node::Signal<Output>, Error> {
+    ) -> Result<heart::agent::node::Signal<Message>, Error> {
         unimplemented!()
     }
 }

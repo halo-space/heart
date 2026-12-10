@@ -91,15 +91,14 @@ pub(super) fn waiting_checkpoint_state(
 }
 
 pub(super) fn checkpoint_future(
+    live_state: Arc<Mutex<Option<Arc<Value>>>>,
     checkpoint: Option<CheckpointSave>,
     checkpoint_key: Option<(i64, i64)>,
     state: Value,
 ) -> CheckpointFuture {
+    *live_state.lock().expect("Agent State lock poisoned") = Some(Arc::new(state.clone()));
     Box::pin(async move {
-        if crate::runtime::agent::scope::capture(state.clone()) {
-            Ok(())
-        } else if let (Some(checkpoint), Some((session_id, chat_id))) = (checkpoint, checkpoint_key)
-        {
+        if let (Some(checkpoint), Some((session_id, chat_id))) = (checkpoint, checkpoint_key) {
             checkpoint
                 .save(session_id, chat_id, state, Cancellation::new())
                 .await

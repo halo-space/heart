@@ -44,27 +44,30 @@ impl Engine {
                     Target::Agent(..) => {
                         let execution = &self.state.nodes[&node_id].executions[&exec_id];
                         let mut input = self.agent_input_for(&node_id, &execution.from)?;
-                        let reply = current_message(&response)?
-                            .map(crate::components::payload::from_message)
-                            .ok_or_else(|| {
-                                Error::new(
-                                    "INVALID_ARGUMENTS",
-                                    "Workflow reply requires a current Message",
-                                )
-                            })?;
-                        input.payload = reply.payload;
-                        // Reply metadata may supply extra context, but conflicting
-                        // ownership still reaches the Agent's canonical check.
-                        input.metadata.extend(reply.metadata);
+                        // A resumed preparation may have no user reply. Reuse the
+                        // original node input and let its Attempt resume that phase.
+                        if let Some(message) = current_message(&response)? {
+                            let reply = crate::components::payload::from_message(message);
+                            input.payload = reply.payload;
+                            input.metadata.extend(reply.metadata);
+                        }
                         serde_json::to_value(input)
                             .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?
                     }
-                    Target::Graph { .. } => self.input_for(
+                    Target::Graph { .. } => self.graph_input_for(
                         &node_id,
                         &self.state.nodes[&node_id].executions[&exec_id].from,
                     )?,
-                    Target::Node(_) => serde_json::to_value(response)
-                        .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?,
+                    Target::Node(_) => {
+                        let message = current_message(&response)?.ok_or_else(|| {
+                            Error::new(
+                                "INVALID_ARGUMENTS",
+                                "Workflow reply requires a current Message",
+                            )
+                        })?;
+                        serde_json::to_value(message)
+                            .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?
+                    }
                 };
                 let retry = self.definition().nodes[&node_id].retry.clone();
                 let start_idx = self.state.nodes[&node_id].executions[&exec_id]
@@ -105,7 +108,7 @@ impl Engine {
                 match invocation.outcome {
                     Outcome::Complete(value) => {
                         let messages = self.output_messages(&node_id, value)?;
-                        let to = self.outgoing(&node_id, &messages)?;
+                        let to = self.outgoing(&node_id, &messages).await?;
                         self.state
                             .complete_execution(&node_id, exec_id, messages, to)?;
                     }
@@ -370,7 +373,7 @@ impl Engine {
                 match result.outcome {
                     Outcome::Complete(value) => {
                         let messages = self.output_messages(&node_id, value)?;
-                        let to = self.outgoing(&node_id, &messages)?;
+                        let to = self.outgoing(&node_id, &messages).await?;
                         self.state
                             .complete_execution(&node_id, exec_id, messages, to)?;
                     }

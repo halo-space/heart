@@ -26,7 +26,7 @@ async fn main() -> Result<(), Error> {
         .with_checkpoint(checkpoint.clone())
         .with_id_fn(move || next_id.fetch_add(1, Ordering::SeqCst));
     let mut events = workflow_config
-        .run(9001, 9001, Input::default(), true, Cancellation::new())
+        .run(Cancellation::new(), 9001, 9001, Input::default(), true)
         .await?;
     while let Some(event) = events.next().await {
         println!("event = {:?}", event?);
@@ -39,7 +39,7 @@ async fn main() -> Result<(), Error> {
         .with_checkpoint(checkpoint)
         .with_id_fn(|| 2);
     let events = restored
-        .run(9001, 9001, Input::default(), true, Cancellation::new())
+        .run(Cancellation::new(), 9001, 9001, Input::default(), true)
         .await?;
     println!("restored events = {}", events.count().await);
     Ok(())

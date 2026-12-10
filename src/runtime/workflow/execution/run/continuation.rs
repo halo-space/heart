@@ -304,7 +304,7 @@ impl Engine {
             match invocation.outcome {
                 Outcome::Complete(value) => {
                     let messages = self.output_messages(&node_id, value)?;
-                    let to = self.outgoing(&node_id, &messages)?;
+                    let to = self.outgoing(&node_id, &messages).await?;
                     self.state
                         .complete_execution(&node_id, exec_id, messages, to)?;
                 }

@@ -42,6 +42,7 @@ fn main() -> Result<(), Error> {
         {
             let mut events = workflow
                 .run(
+                    Cancellation::new(),
                     8301,
                     8301,
                     Input {
@@ -53,7 +54,6 @@ fn main() -> Result<(), Error> {
                         }],
                     },
                     true,
-                    Cancellation::new(),
                 )
                 .await?;
             while let Some(event) = events.next().await {

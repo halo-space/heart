@@ -6,10 +6,10 @@
 use super::*;
 
 mod cancel;
-mod machine;
+mod step;
 
 pub(crate) use cancel::cancelled_event;
-pub(crate) use machine::next_react_event_inner;
+pub(crate) use step::next;
 
 #[doc(hidden)]
 pub(crate) async fn next_react_event<M: Chat + 'static>(
@@ -30,7 +30,7 @@ pub(crate) fn next_react_progress<M: Chat + 'static>(state: ReActState<M>) -> Pr
     Box::pin(async move {
         // Keep the complete invocation machine out of each forwarding/task frame.
         // Deeply nested native scenes still use the same executor and state owner.
-        let (result, state) = Box::pin(next_react_event_inner(Box::new(state))).await?;
+        let (result, state) = Box::pin(next(Box::new(state))).await?;
         let mut state = *state;
         let Some(result) = result else {
             return Some((None, state));
@@ -106,16 +106,13 @@ pub(crate) fn next_react_progress<M: Chat + 'static>(state: ReActState<M>) -> Pr
         } else {
             result
         };
-        if !state.done
-            && !state.is_plan_task
-            && matches!(&result, Ok(Event::Complete { .. }))
-            && crate::runtime::agent::scope::active()
-        {
-            crate::runtime::agent::scope::capture(if execution::waiting_on_feedback(&state) {
-                waiting_snapshot(&state)
-            } else {
-                running_snapshot(&state)
-            });
+        if !state.done && !state.is_plan_task && matches!(&result, Ok(Event::Complete { .. })) {
+            *state.live_state.lock().expect("Agent State lock poisoned") =
+                Some(Arc::new(if execution::waiting_on_feedback(&state) {
+                    waiting_snapshot(&state)
+                } else {
+                    running_snapshot(&state)
+                }));
         }
         Some((Some(result), state))
     })

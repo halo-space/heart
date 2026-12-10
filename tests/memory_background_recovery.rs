@@ -140,7 +140,7 @@ async fn worker() -> Result<(), Error> {
         }],
     };
     let mut events = agent
-        .run(session_id, chat_id, input, false, Cancellation::new())
+        .run(Cancellation::new(), session_id, chat_id, input, false)
         .await?;
     while let Some(event) = events.next().await {
         event?;

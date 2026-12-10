@@ -88,6 +88,7 @@ impl Hub {
             questions: Default::default(),
             order: Default::default(),
             parent: None,
+            accepts_feedback: AtomicBool::new(true),
             slot: None,
             enclosing: Vec::new(),
             children: Default::default(),

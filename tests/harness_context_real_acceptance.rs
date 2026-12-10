@@ -98,7 +98,7 @@ async fn complete(agent: &impl Agent, input: Input) -> Result<String, Error> {
         .and_then(Value::as_i64)
         .ok_or_else(|| Error::new("INVALID_ARGUMENTS", "test input requires chat_id"))?;
     let events = agent
-        .run(session_id, chat_id, input, false, Cancellation::new())
+        .run(Cancellation::new(), session_id, chat_id, input, false)
         .await?;
     futures_util::pin_mut!(events);
     let mut answer = None;
@@ -386,7 +386,7 @@ async fn real_harness_file_checkpoint_restores_waiting_run() {
         .expect("build Harness with file Checkpoint");
 
     let mut events = agent
-        .run(session_id, chat_id, initial, true, Cancellation::new())
+        .run(Cancellation::new(), session_id, chat_id, initial, true)
         .await
         .expect("start real Harness run");
     let mut observed = Vec::new();
@@ -512,7 +512,7 @@ async fn real_harness_file_checkpoint_worker() {
         "查询当前 Unix 时间戳，必须先调用 current_time 工具并等待权限审批。回答中只使用工具结果。 ",
     );
     let mut events = resumed
-        .run(session_id, chat_id, original, true, Cancellation::new())
+        .run(Cancellation::new(), session_id, chat_id, original, true)
         .await
         .expect("restarted Harness should rebuild the File Checkpoint scene");
     let restored_question =
@@ -529,7 +529,7 @@ async fn real_harness_file_checkpoint_worker() {
         }
     ));
     resumed
-        .reply(session_id, chat_id, reply, Cancellation::new())
+        .reply(Cancellation::new(), session_id, chat_id, reply)
         .await
         .expect("restarted Harness should submit approval");
     let mut final_text = String::new();

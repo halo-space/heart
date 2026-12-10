@@ -359,7 +359,7 @@ async fn real_react_agent_uses_a_live_tool_result() {
         ..Default::default()
     };
     let mut events = agent
-        .run(1, 1, input, true, Cancellation::new())
+        .run(Cancellation::new(), 1, 1, input, true)
         .await
         .expect("start real ReAct run");
     let mut final_text = String::new();
@@ -441,11 +441,11 @@ async fn real_react_max_iters_is_saved_and_restored_without_replaying_work() {
 
     let first = build()
         .run(
+            Cancellation::new(),
             session_id,
             chat_id,
             input.clone(),
             false,
-            Cancellation::new(),
         )
         .await
         .expect("start the live ReAct run")
@@ -475,7 +475,7 @@ async fn real_react_max_iters_is_saved_and_restored_without_replaying_work() {
     );
 
     let restored = build()
-        .run(session_id, chat_id, input, false, Cancellation::new())
+        .run(Cancellation::new(), session_id, chat_id, input, false)
         .await
         .expect("restore the capped ReAct run")
         .collect::<Vec<_>>()
@@ -545,7 +545,7 @@ async fn real_model_emits_and_executes_a_multi_tool_batch() {
         ..Default::default()
     };
     let mut events = agent
-        .run(1, 1, input, true, Cancellation::new())
+        .run(Cancellation::new(), 1, 1, input, true)
         .await
         .expect("start live multi-tool run");
     let mut model_tool_batches = Vec::new();
@@ -609,7 +609,7 @@ async fn real_react_agent_uses_its_builtin_plan_for_independent_live_tasks() {
     .expect("valid planned Agent input");
 
     let events = agent
-        .run(8_139_102, chat_id, input, true, Cancellation::new())
+        .run(Cancellation::new(), 8_139_102, chat_id, input, true)
         .await
         .expect("start real planned Agent")
         .collect::<Vec<_>>()
@@ -738,7 +738,7 @@ async fn real_model_tool_selection_is_stopped_by_live_permission_before_side_eff
     };
 
     let events = agent
-        .run(1, 1, input, true, Cancellation::new())
+        .run(Cancellation::new(), 1, 1, input, true)
         .await
         .expect("start real ReAct run")
         .collect::<Vec<_>>()
@@ -819,7 +819,7 @@ async fn real_tool_permission_ask_waits_for_reply_before_the_live_side_effect() 
     };
     let cancellation = Cancellation::new();
     let mut events = agent
-        .run(session_id, chat_id, input, true, cancellation.clone())
+        .run(cancellation.clone(), session_id, chat_id, input, true)
         .await
         .expect("start real permission run");
     while let Some(event) = tokio::time::timeout(std::time::Duration::from_secs(60), events.next())
@@ -870,7 +870,7 @@ async fn real_tool_permission_ask_waits_for_reply_before_the_live_side_effect() 
         }],
     };
     agent
-        .reply(session_id, chat_id, reply, cancellation)
+        .reply(cancellation, session_id, chat_id, reply)
         .await
         .expect("deliver explicit approval");
     let tail = tokio::time::timeout(std::time::Duration::from_secs(180), async {
@@ -959,7 +959,7 @@ async fn real_model_requires_new_approval_after_tool_before_changes_call_argumen
         }],
     };
     let mut events = agent
-        .run(session_id, chat_id, input, true, Cancellation::new())
+        .run(Cancellation::new(), session_id, chat_id, input, true)
         .await
         .expect("start real model run");
     let mut approvals = 0;
@@ -979,6 +979,7 @@ async fn real_model_requires_new_approval_after_tool_before_changes_call_argumen
             assert!(approvals <= 2, "denial must not trigger an approval loop");
             agent
                 .reply(
+                    Cancellation::new(),
                     session_id,
                     chat_id,
                     Input {
@@ -993,7 +994,6 @@ async fn real_model_requires_new_approval_after_tool_before_changes_call_argumen
                             mime_type: None,
                         }],
                     },
-                    Cancellation::new(),
                 )
                 .await
                 .expect("submit explicit decision for this exact operation");
@@ -1055,6 +1055,7 @@ async fn real_chat_agent_waits_for_tool_approval_then_executes_the_live_tool() {
     let mut events = Box::pin(
         agent
             .run(
+                Cancellation::new(),
                 session_id,
                 chat_id,
                 Input {
@@ -1069,7 +1070,6 @@ async fn real_chat_agent_waits_for_tool_approval_then_executes_the_live_tool() {
                     }],
                 },
                 true,
-                Cancellation::new(),
             )
             .await
             .expect("start real Chat Agent run"),
@@ -1099,6 +1099,7 @@ async fn real_chat_agent_waits_for_tool_approval_then_executes_the_live_tool() {
 
     agent
         .reply(
+            Cancellation::new(),
             session_id,
             chat_id,
             Input {
@@ -1113,7 +1114,6 @@ async fn real_chat_agent_waits_for_tool_approval_then_executes_the_live_tool() {
                     mime_type: None,
                 }],
             },
-            Cancellation::new(),
         )
         .await
         .expect("approve the exact live Tool call");
@@ -1160,11 +1160,11 @@ async fn real_agent_restores_a_saved_tool_approval_with_a_fresh_instance() {
     let mut events = Box::pin(
         initial
             .run(
+                Cancellation::new(),
                 session_id,
                 chat_id,
                 initial_input.clone(),
                 true,
-                Cancellation::new(),
             )
             .await
             .expect("start real model run"),
@@ -1208,11 +1208,11 @@ async fn real_agent_restores_a_saved_tool_approval_with_a_fresh_instance() {
     let mut resumed = Box::pin(
         restored
             .run(
+                Cancellation::new(),
                 session_id,
                 chat_id,
                 initial_input,
                 true,
-                Cancellation::new(),
             )
             .await
             .expect("fresh Agent rebuilds the saved approval scene"),
@@ -1231,7 +1231,7 @@ async fn real_agent_restores_a_saved_tool_approval_with_a_fresh_instance() {
         }
     ));
     restored
-        .reply(session_id, chat_id, reply, Cancellation::new())
+        .reply(Cancellation::new(), session_id, chat_id, reply)
         .await
         .expect("submit approval to the restored Agent");
     let mut final_text = String::new();
@@ -1326,7 +1326,7 @@ async fn real_model_approval_is_not_published_when_waiting_checkpoint_save_fails
     };
 
     let mut events = agent
-        .run(session_id, chat_id, input, true, Cancellation::new())
+        .run(Cancellation::new(), session_id, chat_id, input, true)
         .await
         .expect("start real model run");
     let mut saw_persistence_error = false;
@@ -1421,7 +1421,7 @@ async fn real_child_approval_is_not_published_when_outer_waiting_checkpoint_fail
         .expect("build real parent Agent with failing Checkpoint");
 
     let mut events = parent
-        .run(8_139_402, 8_139_401, input, true, Cancellation::new())
+        .run(Cancellation::new(), 8_139_402, 8_139_401, input, true)
         .await
         .expect("start real parent/child run");
     let mut saw_persistence_error = false;
@@ -1508,11 +1508,11 @@ async fn real_model_resumes_a_waiting_tool_evaluation_without_repeating_the_tool
     let first = build();
     let events = first
         .run(
+            Cancellation::new(),
             session_id,
             chat_id,
             input.clone(),
             true,
-            Cancellation::new(),
         )
         .await
         .expect("start real Tool evaluation run")
@@ -1540,7 +1540,7 @@ async fn real_model_resumes_a_waiting_tool_evaluation_without_repeating_the_tool
 
     let restored = build();
     let resumed = restored
-        .run(session_id, chat_id, input, true, Cancellation::new())
+        .run(Cancellation::new(), session_id, chat_id, input, true)
         .await
         .expect("restore waiting Tool evaluation")
         .collect::<Vec<_>>()
@@ -1646,7 +1646,7 @@ async fn real_agent_calls_a_live_mcp_stdio_service() {
     };
 
     let mut events = agent
-        .run(1, 1, input, true, cancellation)
+        .run(cancellation, 1, 1, input, true)
         .await
         .expect("run Agent against the live provider and MCP service");
     let mut final_text = None;
@@ -1730,7 +1730,7 @@ async fn real_deepseek_agent_calls_a_live_mcp_stdio_service() {
         ..Default::default()
     };
     let mut events = agent
-        .run(1, 1, input, true, cancellation)
+        .run(cancellation, 1, 1, input, true)
         .await
         .expect("run Agent against DeepSeek and the MCP service");
     let mut final_text = None;

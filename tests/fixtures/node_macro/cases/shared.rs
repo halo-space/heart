@@ -1,8 +1,4 @@
-use heart::agent::{Cancellation, Error};
-use serde::{Deserialize, Serialize};
-use schemars::JsonSchema;
+use heart::agent::{Cancellation, Error, Message};
 
-#[derive(Deserialize, JsonSchema)]
-struct Input { value: i64 }
-#[derive(Serialize, JsonSchema)]
-struct Output { value: i64 }
+type Input = Message;
+type Output = Message;

@@ -58,7 +58,9 @@ pub(crate) struct Agent<A> {
     pub(super) agent: Arc<A>,
 }
 
-impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
+impl<A: crate::agent::Agent<Reply = crate::agent::reply::Handle> + 'static> ErasedAgent
+    for Agent<A>
+{
     fn call(
         &self,
         input: agent::Input,
@@ -69,6 +71,11 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
         Box::pin(async move {
             let interaction =
                 crate::runtime::workflow::events::interaction().map(|run| run.child());
+            if !crate::runtime::workflow::events::has_parent()
+                && let Some(handle) = &interaction
+            {
+                handle.disable_feedback();
+            }
             if let Some(scene) = restore.as_ref() {
                 let prepared = if input.payload.is_empty() {
                     let message = crate::components::payload::user_message(input.clone());
@@ -96,10 +103,7 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                         .load(restored);
                 }
             }
-            let scope = crate::runtime::agent::scope::Scope::new(restore)
-                .with_feedback(crate::runtime::workflow::events::has_parent())
-                .with_interaction(interaction);
-            let observed = scope.clone();
+            let mut state = None;
             let session_id = input
                 .metadata
                 .get("session_id")
@@ -110,14 +114,16 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                 .get("chat_id")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
-            let mut run = crate::runtime::agent::scope::run(scope.clone(), async move {
+            let mut run = async {
                 let mut messages = Messages::default();
                 let mut steps = Vec::new();
                 let mut usage = None;
-                let stream = match agent
-                    .run(session_id, chat_id, input, true, cancellation.clone())
-                    .await
-                {
+                let invocation = async {
+                    let mut stream = agent.run(cancellation, session_id, chat_id, input, true).await?;
+                    stream.load(restore, interaction)?;
+                    Ok::<_, Error>(stream)
+                }.await;
+                let stream = match invocation {
                     Ok(stream) => stream,
                     Err(error) => {
                         return AgentRun {
@@ -129,6 +135,8 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                         };
                     }
                 };
+                let observed = stream.live_state();
+                state = Some(observed.clone());
                 futures_util::pin_mut!(stream);
                 let mut final_assistant = None;
                 let mut cancelled_run = false;
@@ -145,7 +153,7 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                             ),
                             std::task::Poll::Pending => {
                                 if crate::runtime::workflow::events::has_parent()
-                                    && let Some(scene) = observed.latest_shared()
+                                    && let Some(scene) = observed.lock().expect("Agent State lock poisoned").clone()
                                     && published.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &scene))
                                     && crate::runtime::wait::has_input(&scene)
                                 {
@@ -168,7 +176,7 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                             continue;
                         }
                         Update::Event(event) => {
-                            published = observed.latest_shared();
+                            published = observed.lock().expect("Agent State lock poisoned").clone();
                             *event
                         }
                     };
@@ -311,7 +319,7 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                                 // its final scene and observations reach this
                                 // Workflow before the invocation ends.
                                 cancelled_run = true;
-                                if observed.latest_shared().is_none() {
+                                if observed.lock().expect("Agent State lock poisoned").clone().is_none() {
                                     // Opaque custom Agents expose no nested
                                     // native owner to finish. Their cancelled
                                     // Complete retains its terminal meaning.
@@ -348,9 +356,15 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
                     usage,
                     scene: None,
                 }
-            })
+            }
             .await;
-            run.scene = scope.latest();
+            run.scene = state.and_then(|state| {
+                state
+                    .lock()
+                    .expect("Agent State lock poisoned")
+                    .as_deref()
+                    .cloned()
+            });
             // A continuation only observes new calls; the captured scene owns
             // cumulative consumption for this same Agent execution. Do not
             // replace that total with the resumed segment's event usage.
@@ -369,12 +383,16 @@ impl<A: crate::components::agent::Agent + 'static> ErasedAgent for Agent<A> {
 }
 
 fn agent_attempt(
-    scope: &crate::runtime::agent::scope::Scope,
+    state: &crate::runtime::agent::LiveState,
     steps: &[Step],
     messages: &Messages,
     usage: Option<Usage>,
 ) -> crate::runtime::workflow::node::Attempt {
-    let scene = scope.latest();
+    let scene = state
+        .lock()
+        .expect("Agent State lock poisoned")
+        .as_deref()
+        .cloned();
     let usage = scene
         .as_ref()
         .and_then(|scene| scene.get("usage"))
@@ -461,21 +479,17 @@ where
         Box::pin(async move {
             let message = serde_json::from_value::<crate::Message>(input)
                 .map_err(|error| Error::new("INVALID_ARGUMENTS", error.to_string()))?;
-            // The DSL schema describes business values carried by the Message,
-            // while role, parts and metadata remain part of the stable envelope.
-            crate::components::node::schema::validate(
+            crate::core::workflow::validate_values(
                 &input_schema,
-                &Value::Object(message.values.clone()),
+                &message.values,
                 "INVALID_ARGUMENTS",
                 "node input values violate their declared schema",
             )?;
             match node.call(message, cancellation).await.map_err(Into::into)? {
                 Signal::Complete(output) => {
-                    let value = serde_json::to_value(&output.values)
-                        .map_err(|error| Error::new("INVALID_OUTPUT", error.to_string()))?;
-                    crate::components::node::schema::validate(
+                    crate::core::workflow::validate_values(
                         &output_schema,
-                        &value,
+                        &output.values,
                         "INVALID_OUTPUT",
                         "node output violates its declared schema",
                     )?;

@@ -66,7 +66,7 @@ fn message_node_runs_in_workflow() {
         let workflow =
             halo::agent::workflow::with_compile(builder.compile().unwrap()).with_id_fn(|| 701);
         let events = workflow
-            .run(8301, 8301, Input::default(), true, Cancellation::new())
+            .run(Cancellation::new(), 8301, 8301, Input::default(), true)
             .await
             .unwrap()
             .collect::<Vec<_>>()

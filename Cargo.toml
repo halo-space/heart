@@ -28,6 +28,7 @@ axum = { version = "0.8.9", default-features = false, features = ["json", "http1
 heart-node-macros = { path = "src/runtime/workflow/macros", version = "0.1.2" }
 futures-core = "0.3"
 futures-util = { version = "0.3", features = ["alloc"] }
+jiff = "0.2.38"
 jsonschema = { version = "0.58.5", default-features = false }
 liteparse = { version = "2.17.0", default-features = false }
 csv = "1.4"

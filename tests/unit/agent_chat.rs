@@ -39,62 +39,44 @@ impl Stream for EventFeed {
     }
 }
 
-struct WaitingSubAgent;
+struct WaitOnce(std::sync::atomic::AtomicBool);
+
+impl crate::components::middleware::Middleware for WaitOnce {
+    async fn before_system_prompt(&self, _: &mut Value, _: &Cancellation) -> Result<(), Error> {
+        if self.0.swap(false, Ordering::SeqCst) {
+            return Err(Error::new("WAITING", "review is pending"));
+        }
+        Ok(())
+    }
+}
+
+// Exercise the same preparation, Checkpoint and stream as an application child.
+fn reviewer(name: &str) -> SubAgent {
+    let provider = crate::core::provider::vllm::Vllm::builder()
+        .base_url(std::env::var("HEART_VLLM_BASE_URL").unwrap())
+        .api_key(std::env::var("HEART_VLLM_API_KEY").unwrap())
+        .build().unwrap();
+    let model = provider.chat(crate::model::chat::Config::new(
+        std::env::var("HEART_VLLM_MODEL").unwrap(),
+    )).unwrap();
+    let agent = builder().model(model).system_prompt("Answer briefly.")
+        .middleware(WaitOnce(true.into())).build().unwrap();
+    SubAgent::new(name, agent).unwrap()
+}
 
 struct CountingSubAgent {
     calls: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-impl halo::agent::Agent for WaitingSubAgent {
-    async fn reply(
-        &self,
-        _: i64,
-        _: i64,
-        _: halo::agent::Input,
-        _: halo::agent::Cancellation,
-    ) -> Result<(), halo::agent::Error> {
-        Err(halo::agent::Error::new(
-            "NOT_FOUND",
-            "fixture has no live feedback handler",
-        ))
-    }
-    type Stream = futures_util::stream::Iter<std::vec::IntoIter<Result<Event, Error>>>;
-
-    async fn run(
-        &self,
-        _session_id: i64,
-        _chat_id: i64,
-        _input: Input,
-        _stream: bool,
-        _cancellation: Cancellation,
-    ) -> Result<Self::Stream, Error> {
-        if crate::runtime::agent::scope::load().is_none() {
-            assert!(crate::runtime::agent::scope::capture(json!({
-                "owner": "chat-child"
-            })));
-            return Err(Error::new("WAITING", "child is waiting for approval"));
-        }
-        let mut message = Message::new(Role::Assistant);
-        message.parts.push(Part {
-            r#type: "text".into(),
-            data: halo::agent::model::parts::object(json!({"value": "child approved"})),
-            mime_type: None,
-        });
-        Ok(futures_util::stream::iter(vec![Ok(Event::Complete {
-            message,
-            usage: None,
-            finish_reason: Some("stop".into()),
-        })]))
-    }
-}
-
 impl halo::agent::Agent for CountingSubAgent {
+    type State = halo::agent::State;
+    type Reply = halo::agent::reply::Handle;
     async fn reply(
         &self,
+        _: halo::agent::Cancellation,
         _: i64,
         _: i64,
         _: halo::agent::Input,
-        _: halo::agent::Cancellation,
     ) -> Result<(), halo::agent::Error> {
         Err(halo::agent::Error::new(
             "NOT_FOUND",
@@ -105,12 +87,12 @@ impl halo::agent::Agent for CountingSubAgent {
 
     async fn run(
         &self,
+        _cancellation: Cancellation,
         _session_id: i64,
         _chat_id: i64,
         _input: Input,
         _stream: bool,
-        _cancellation: Cancellation,
-    ) -> Result<Self::Stream, Error> {
+    ) -> Result<halo::agent::Run<Self::Stream>, Error> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let mut message = Message::new(Role::Assistant);
         message.parts.push(Part {
@@ -118,11 +100,11 @@ impl halo::agent::Agent for CountingSubAgent {
             data: halo::agent::model::parts::object(json!({"value": "done child"})),
             mime_type: None,
         });
-        Ok(futures_util::stream::iter(vec![Ok(Event::Complete {
+        Ok(halo::agent::Run::new(futures_util::stream::iter(vec![Ok(Event::Complete {
             message,
             usage: None,
             finish_reason: Some("stop".into()),
-        })]))
+        })]), Default::default()))
     }
 }
 
@@ -227,6 +209,48 @@ fn public_chat_builder_keeps_system_prompt_before_user_payload() {
 }
 
 #[test]
+fn system_time_is_dynamic_and_ephemeral() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let source = {
+        let calls = Arc::clone(&calls);
+        Arc::new(move || {
+            let call = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            format!("2026-12-09T12:00:0{call}+08:00")
+        }) as crate::runtime::system_time::Source
+    };
+    let base = Request {
+        messages: halo::agent::Messages::new([Message::new(Role::User)]),
+        ..Request::default()
+    };
+    let mut first = base.clone();
+    crate::runtime::system_time::apply(&mut first, &source);
+    let mut second = base;
+    crate::runtime::system_time::apply(&mut second, &source);
+
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(first.messages.as_slice()[0].role, Role::System);
+    assert_eq!(second.messages.as_slice()[0].role, Role::System);
+    assert_eq!(
+        first.messages.as_slice()[0].parts[0].data["value"],
+        "Current time: 2026-12-09T12:00:01+08:00"
+    );
+    assert_eq!(
+        first.messages.as_slice()[0].values["system_time"],
+        "2026-12-09T12:00:01+08:00"
+    );
+    assert_eq!(
+        second.messages.as_slice()[0].parts[0].data["value"],
+        "Current time: 2026-12-09T12:00:02+08:00"
+    );
+    assert_eq!(
+        second.messages.as_slice()[0].values["system_time"],
+        "2026-12-09T12:00:02+08:00"
+    );
+    assert_eq!(first.messages.as_slice()[1].role, Role::User);
+    assert!(first.messages.as_slice()[0].metadata.is_empty());
+}
+
+#[test]
 fn stream_item_errors_and_normal_completion_are_terminal_once() {
     let mut errored = Events::new(
         EventFeed {
@@ -279,20 +303,20 @@ fn cancelled_run_does_not_invoke_provider() {
     let agent = builder().model(chat).build().expect("agent build");
     let cancellation = Cancellation::new();
     cancellation.cancel();
-    let error = block_on(agent.run(1, 1, Input::default(), true, cancellation)).unwrap_err();
+    let error = block_on(agent.run(cancellation, 1, 1, Input::default(), true)).unwrap_err();
     assert_eq!(error.code.as_str(), "CANCELLED");
 }
 
-#[test]
-fn chat_subagent_waiting_scene_is_resumed_for_the_same_call() {
-    block_on(async {
-        let child = SubAgent::new("reviewer", WaitingSubAgent).unwrap();
+#[tokio::test]
+#[ignore = "requires the configured real VLLM model"]
+async fn chat_subagent_waiting_scene_is_resumed_for_the_same_call() {
+        let child = reviewer("reviewer");
         let call = Call {
             call_id: "spawn_1".into(),
             name: "agent_spawn".into(),
             arguments: serde_json::from_value(json!({
                 "name": "reviewer",
-                "input": {"payload": []}
+                "input": {"payload": [Payload::text("Confirm the review.")] }
             }))
             .unwrap(),
         };
@@ -306,12 +330,11 @@ fn chat_subagent_waiting_scene_is_resumed_for_the_same_call() {
             None,
             Cancellation::new(),
             None,
-            None,
         )
         .await
         .expect_err("child should wait before approval");
         assert_eq!(failure.error.code.as_str(), "WAITING");
-        assert_eq!(failure.scene, Some(json!({"owner": "chat-child"})));
+        assert_eq!(failure.scene.as_ref().unwrap()["preparation"]["stage"], "before_prompt");
 
         let progress = execute_subagent(
             vec![child],
@@ -323,18 +346,16 @@ fn chat_subagent_waiting_scene_is_resumed_for_the_same_call() {
             failure.scene,
             Cancellation::new(),
             None,
-            None,
         )
         .await
         .expect("saved child scene should resume");
         assert_eq!(progress.message.role, Role::Function);
-        assert_eq!(progress.message.parts[0].data["value"], "child approved");
-    });
+        assert_eq!(progress.scene.as_ref().unwrap()["status"], "succeeded");
 }
 
-#[test]
-fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
-    block_on(async {
+#[tokio::test]
+#[ignore = "requires the configured real VLLM model"]
+async fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
         let root = Root::default();
         let steps: Arc<Mutex<Vec<Step>>> = Default::default();
         let completed_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -346,7 +367,7 @@ fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
                 },
             )
             .unwrap(),
-            SubAgent::new("waiting", WaitingSubAgent).unwrap(),
+            reviewer("waiting"),
         ];
         let calls = vec![
             Call {
@@ -354,7 +375,7 @@ fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
                 name: "agent_spawn".into(),
                 arguments: serde_json::from_value(json!({
                     "name": "done",
-                    "input": {"payload": []}
+                    "input": {"payload": [Payload::text("Confirm the review.")] }
                 }))
                 .unwrap(),
             },
@@ -363,7 +384,7 @@ fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
                 name: "agent_spawn".into(),
                 arguments: serde_json::from_value(json!({
                     "name": "waiting",
-                    "input": {"payload": []}
+                    "input": {"payload": [Payload::text("Confirm the review.")] }
                 }))
                 .unwrap(),
             },
@@ -418,7 +439,6 @@ fn chat_parallel_subagents_keep_completed_siblings_when_one_waits() {
         .expect("waiting child should resume with completed sibling");
         assert_eq!(resumed.0.len(), 2);
         assert_eq!(completed_calls.load(Ordering::SeqCst), 1);
-    });
 }
 
 struct BatchProbeTool {

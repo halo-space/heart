@@ -88,7 +88,7 @@ async fn real_provider_complete_and_usage_are_saved_at_chat_closeout() {
         }],
     };
     let mut events = agent
-        .run(10, 813_610, input, true, Cancellation::new())
+        .run(Cancellation::new(), 10, 813_610, input, true)
         .await
         .expect("start real Chat run");
     let mut final_message: Option<Message> = None;

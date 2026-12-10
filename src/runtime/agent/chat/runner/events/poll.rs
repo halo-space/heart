@@ -46,10 +46,8 @@ where
 
 impl<S: Stream<Item = Result<Event, Error>> + 'static> Events<S> {
     fn capture_live(&self) {
-        if !crate::runtime::agent::scope::active() {
-            return;
-        }
-        crate::runtime::agent::scope::capture(self.live_snapshot());
+        *self.live_state.lock().expect("Agent State lock poisoned") =
+            Some(Arc::new(self.live_snapshot()));
     }
     fn live_snapshot(&self) -> Value {
         let steps = self.steps.lock().expect("Tool steps lock poisoned");
@@ -227,6 +225,7 @@ impl<S: Stream<Item = Result<Event, Error>> + 'static> Events<S> {
                                     serde_json::to_value(&this.waits).expect("waits serialization");
                                 this.questions.push_back(question);
                                 this.pending_checkpoint = Some(checkpoint_future(
+                                    this.live_state.clone(),
                                     this.checkpoint.clone(),
                                     this.checkpoint_id,
                                     snapshot,
@@ -253,6 +252,7 @@ impl<S: Stream<Item = Result<Event, Error>> + 'static> Events<S> {
                                     snapshot["waits"] = serde_json::to_value(&this.waits)
                                         .expect("waits serialization");
                                     this.pending_checkpoint = Some(checkpoint_future(
+                                        this.live_state.clone(),
                                         this.checkpoint.clone(),
                                         this.checkpoint_id,
                                         snapshot,
@@ -324,6 +324,7 @@ impl<S: Stream<Item = Result<Event, Error>> + 'static> Events<S> {
                                     this.questions.push_back(event);
                                 }
                                 this.pending_checkpoint = Some(checkpoint_future(
+                                    this.live_state.clone(),
                                     this.checkpoint.clone(),
                                     this.checkpoint_id,
                                     snapshot,
@@ -340,6 +341,7 @@ impl<S: Stream<Item = Result<Event, Error>> + 'static> Events<S> {
                     this.pending_subagents.clear();
                     this.tool_results.extend(messages.0);
                     this.pending_checkpoint = Some(checkpoint_future(
+                        this.live_state.clone(),
                         this.checkpoint.clone(),
                         this.checkpoint_id,
                         checkpoint_state(
@@ -495,6 +497,7 @@ impl<S: Stream<Item = Result<Event, Error>> + 'static> Events<S> {
                                         }
                                     }
                                     this.pending_checkpoint = Some(checkpoint_future(
+                                        this.live_state.clone(),
                                         this.checkpoint.clone(),
                                         this.checkpoint_id,
                                         waiting_checkpoint_state(

@@ -47,6 +47,7 @@ pub struct Builder<M = ()> {
     checkpoint: Option<CheckpointSave>,
     memory: Memory,
     max_iters: usize,
+    system_time: Option<crate::runtime::system_time::Source>,
     #[doc(hidden)]
     pub max_concurrency: usize,
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
@@ -64,6 +65,7 @@ pub fn builder() -> Builder {
         checkpoint: None,
         memory: Memory::default(),
         max_iters: 20,
+        system_time: None,
         max_concurrency: 100,
         id_fn: None,
     }
@@ -82,6 +84,7 @@ impl<M> Builder<M> {
             checkpoint: self.checkpoint,
             memory: self.memory,
             max_iters: self.max_iters,
+            system_time: self.system_time.clone(),
             max_concurrency: self.max_concurrency,
             id_fn: self.id_fn.clone(),
         }
@@ -89,6 +92,15 @@ impl<M> Builder<M> {
 
     pub fn system_prompt(mut self, prompt: impl Into<String>) -> Self {
         self.system_prompt = Some(prompt.into());
+        self
+    }
+
+    /// Configure the dynamic clock added to each model request.
+    pub fn system_time<F>(mut self, system_time: F) -> Self
+    where
+        F: Fn() -> String + Send + Sync + 'static,
+    {
+        self.system_time = Some(Arc::new(system_time));
         self
     }
 
@@ -188,7 +200,7 @@ impl<M> Builder<M> {
     }
 
     /// Application-owned execution/question identity function, independent of Memory.
-    /// Construction does not invoke it; embedded children inherit their owner.
+    /// Configure the same generator on Agents that share a reply queue.
     pub fn with_id_fn<F>(mut self, id_fn: F) -> Self
     where
         F: Fn() -> i64 + Send + Sync + 'static,
@@ -232,6 +244,9 @@ where
             checkpoint: self.checkpoint,
             memory: self.memory,
             max_iters: self.max_iters,
+            system_time: self
+                .system_time
+                .unwrap_or_else(crate::runtime::system_time::default),
             max_concurrency: self.max_concurrency,
             id_fn: self.id_fn,
         })
@@ -250,8 +265,30 @@ pub struct Agent<M> {
     checkpoint: Option<CheckpointSave>,
     memory: Memory,
     max_iters: usize,
+    system_time: crate::runtime::system_time::Source,
     max_concurrency: usize,
     id_fn: Option<crate::runtime::agent::identity::IdFn>,
+}
+
+impl<M> Clone for Agent<M> {
+    fn clone(&self) -> Self {
+        Self {
+            replies: self.replies.clone(),
+            model: self.model.clone(),
+            system_prompt: self.system_prompt.clone(),
+            dispatch: self.dispatch.clone(),
+            subagents: self.subagents.clone(),
+            hooks: self.hooks.clone(),
+            access: self.access.clone(),
+            evaluator: self.evaluator.clone(),
+            checkpoint: self.checkpoint.clone(),
+            memory: self.memory.clone(),
+            max_iters: self.max_iters,
+            system_time: self.system_time.clone(),
+            max_concurrency: self.max_concurrency,
+            id_fn: self.id_fn.clone(),
+        }
+    }
 }
 
 fn validate_subagents(subagents: &[SubAgent]) -> Result<(), Error> {
@@ -313,68 +350,93 @@ fn ensure_round(counter: &AtomicUsize, max_iters: usize) -> Result<(), Error> {
     }
 }
 
-impl<M> crate::components::agent::Agent for Agent<M>
+impl<M> crate::agent::Agent for Agent<M>
 where
     M: Chat + 'static,
 {
-    type Stream = crate::runtime::agent::Run<Events<M::Stream>>;
+    type State = crate::agent::State;
+    type Reply = crate::agent::reply::Handle;
+    type Stream = Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>;
 
     async fn reply(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
-        response: Input,
-        cancellation: Cancellation,
+        input: Input,
     ) -> Result<(), Error> {
-        let message = crate::runtime::agent::identity::response(response, session_id, chat_id)?;
+        let message = crate::runtime::agent::identity::response(input, session_id, chat_id)?;
         self.replies.submit(message, &cancellation)
     }
 
     async fn run(
         &self,
+        cancellation: Cancellation,
         session_id: i64,
         chat_id: i64,
         input: Input,
-        mut stream: bool,
-        cancellation: Cancellation,
-    ) -> Result<Self::Stream, Error> {
-        let input = crate::runtime::agent::identity::input(input, session_id, chat_id);
+        stream: bool,
+    ) -> Result<super::Run<Self::Stream>, Error> {
         if cancellation.is_cancelled() {
             return Err(Error::new("CANCELLED", "agent run cancelled"));
         }
+        let input = super::identity::input(input, session_id, chat_id);
+        let state = serde_json::to_value(super::State {
+            chat_id: Some(chat_id),
+            r#type: "chat".into(),
+            stream,
+            ..Default::default()
+        })
+        .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?;
+        let live_state = Arc::new(std::sync::Mutex::new(Some(Arc::new(state))));
+        let agent = self.clone();
+        Ok(super::Run::defer(
+            live_state.clone(),
+            move |embedded, previous, reply| {
+                use futures_util::TryStreamExt as _;
+
+                Box::pin(
+                    futures_util::stream::once(async move {
+                        Box::pin(agent.prepare(
+                            cancellation,
+                            input,
+                            stream,
+                            embedded,
+                            previous,
+                            live_state,
+                            reply,
+                        ))
+                        .await
+                    })
+                    .try_flatten(),
+                ) as Self::Stream
+            },
+        ))
+    }
+}
+
+impl<M: Chat + 'static> Agent<M> {
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare(
+        &self,
+        cancellation: Cancellation,
+        input: Input,
+        mut stream: bool,
+        embedded: bool,
+        previous: Option<Value>,
+        live_state: super::LiveState,
+        interaction: Option<crate::runtime::reply::Handle>,
+    ) -> Result<Events<M::Stream>, Error> {
         let trace = TraceRoot::start("agent.chat");
-        // Record the public input at the Agent span boundary. Runtime State
-        // remains the recovery truth; this is only the trace projection.
         trace.property_json("agent.input", &input);
         if let Some(chat_id) = input.metadata.get("chat_id").and_then(Value::as_i64) {
             trace.property("chat_id", chat_id.to_string());
         }
-        let embedded_snapshot = crate::runtime::agent::scope::load();
-        let embedded = crate::runtime::agent::scope::active();
+        let system_time = self.system_time.clone();
         if !embedded {
             self.replies.ensure_idle(&input.metadata)?;
         }
-        let id_fn = crate::runtime::agent::scope::id_fn().or_else(|| self.id_fn.clone());
-        let live_state = Arc::new(Mutex::new(None));
-        *live_state
-            .lock()
-            .map_err(|_| Error::new("CONFLICT", "Agent State lock poisoned"))? = Some(
-            serde_json::to_value(crate::runtime::agent::State {
-                chat_id: Some(chat_id),
-                r#type: "chat".into(),
-                stream,
-                ..Default::default()
-            })
-            .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?,
-        );
-        let scope_id_fn = id_fn.clone();
-        let run_scope = |interaction| {
-            crate::runtime::agent::scope::Scope::new(None)
-                .with_id_fn(scope_id_fn.clone())
-                .with_feedback(crate::runtime::agent::scope::feedback())
-                .with_interaction(interaction)
-                .with_state(Arc::clone(&live_state))
-        };
+        let id_fn = self.id_fn.clone();
         let checkpoint = self.checkpoint.clone().filter(|_| !embedded);
         let memory = if embedded {
             Memory::default()
@@ -396,9 +458,9 @@ where
         let mut restored_root = Root::default();
         let mut waiting_state = None;
         let mut embedded_waits = Vec::new();
-        if let Some(snapshot) = embedded_snapshot {
+        if let Some(snapshot) = previous {
             if let Ok(mut state) = live_state.lock() {
-                *state = Some(snapshot.clone());
+                *state = Some(Arc::new(snapshot.clone()));
             }
             if !checkpoint_identity_matches(&snapshot, &input.metadata) {
                 return Err(Error::new(
@@ -406,7 +468,7 @@ where
                     "checkpoint belongs to a different Agent identity",
                 ));
             }
-            if crate::runtime::agent::scope::interaction().is_some_and(|run| run.is_loading()) {
+            if interaction.as_ref().is_some_and(|run| run.is_loading()) {
                 crate::runtime::wait::validate(&snapshot)?;
                 embedded_waits = snapshot
                     .get("waits")
@@ -424,11 +486,7 @@ where
                 events.metadata = input.metadata.clone();
                 events.closing = true;
                 events.pending = Some(Box::pin(async move { result }));
-                return Ok(crate::runtime::agent::Run::new(
-                    events,
-                    Arc::clone(&live_state),
-                    run_scope(None),
-                ));
+                return Ok(events);
             }
             stream = crate::runtime::agent::checkpoint::stream_mode(&snapshot)?;
             restored_messages = Some(checkpoint_messages(&snapshot)?);
@@ -452,7 +510,7 @@ where
                 .await?
         {
             if let Ok(mut state) = live_state.lock() {
-                *state = Some(snapshot.clone());
+                *state = Some(Arc::new(snapshot.clone()));
             }
             if !checkpoint_identity_matches(&snapshot, &input.metadata) {
                 return Err(Error::new(
@@ -481,11 +539,7 @@ where
                 events.closing = true;
                 events.metadata = input.metadata.clone();
                 events.pending = Some(Box::pin(async move { result }));
-                return Ok(crate::runtime::agent::Run::new(
-                    events,
-                    Arc::clone(&live_state),
-                    run_scope(None),
-                ));
+                return Ok(events);
             }
             stream = crate::runtime::agent::checkpoint::stream_mode(&snapshot)?;
             restored_messages = Some(checkpoint_messages(&snapshot)?);
@@ -529,14 +583,16 @@ where
             Vec::new()
         };
         let original = restored_query.clone().unwrap_or_else(|| input.clone());
-        let interaction = if embedded {
-            Some(match crate::runtime::agent::scope::interaction() {
-                Some(run) => run,
-                None => self.replies.start(original.metadata.clone())?,
-            })
-        } else {
-            Some(self.replies.start(original.metadata.clone())?)
-        };
+        let interaction = Some(match interaction {
+            Some(handle) => handle,
+            None if embedded => {
+                let handle =
+                    crate::runtime::reply::Hub::default().start(original.metadata.clone())?;
+                handle.disable_feedback();
+                handle
+            }
+            None => self.replies.start(original.metadata.clone())?,
+        });
         let restored_waits = waiting_state
             .map(|state| {
                 interaction
@@ -649,8 +705,9 @@ where
                 };
                 let request =
                     prepare_model(&self.hooks, &model_steps, request, &cancellation).await?;
-                let request = fit_request(request, model.context_limit())?;
+                let mut request = fit_request(request, model.context_limit())?;
                 ensure_round(&rounds, self.max_iters)?;
+                crate::runtime::system_time::apply(&mut request, &system_time);
                 let input_tokens = estimate_input_tokens(&request);
                 preparation_input_tokens = input_tokens;
                 *request_scene.lock().expect("Model request lock poisoned") =
@@ -679,6 +736,7 @@ where
             let factory_request = request_scene.clone();
             let factory_rounds = Arc::clone(&rounds);
             let max_iters = self.max_iters;
+            let request_time = system_time.clone();
             let factory: ProviderFactory<M::Stream> =
                 Arc::new(move |messages, cancellation, input_tokens, steps| {
                     let model = Arc::clone(&model);
@@ -686,6 +744,7 @@ where
                     let tools = tool_definitions.clone();
                     let request_scene = factory_request.clone();
                     let rounds = Arc::clone(&factory_rounds);
+                    let request_time = request_time.clone();
                     Box::pin(async move {
                         let request = Request {
                             messages,
@@ -694,8 +753,9 @@ where
                             ..Request::default()
                         };
                         let request = prepare_model(&hooks, &steps, request, &cancellation).await?;
-                        let request = fit_request(request, model.context_limit())?;
+                        let mut request = fit_request(request, model.context_limit())?;
                         ensure_round(&rounds, max_iters)?;
+                        crate::runtime::system_time::apply(&mut request, &request_time);
                         input_tokens.store(estimate_input_tokens(&request), Ordering::Relaxed);
                         *request_scene.lock().expect("Model request lock poisoned") =
                             Some(Box::new(request.clone()));
@@ -741,6 +801,7 @@ where
                 rounds: rounds.clone(),
                 max_iters: self.max_iters,
             });
+            events.live_state = live_state.clone();
             events.stream = stream;
             events.request = request_scene.clone();
             if let Some(request) = events
@@ -813,17 +874,14 @@ where
                 if let Some(usage) = restored_usage {
                     events.run.settle(Some(usage));
                 }
-                Ok(crate::runtime::agent::Run::new(
-                    events,
-                    Arc::clone(&live_state),
-                    run_scope(interaction),
-                ))
+                Ok(events)
             }
             Err(error) => {
                 if restore_validation_error {
                     return Err(error);
                 }
                 let mut events = Events::<M::Stream>::empty(cancellation, self.hooks.clone());
+                events.live_state = live_state.clone();
                 events.stream = stream;
                 events.preparation = preparation;
                 events.completion = Arc::new(Mutex::new(completion));
@@ -846,21 +904,13 @@ where
                     // replayed by the frozen terminal checkpoint contract.
                     let result = events.cancelled();
                     events.close(Ok(result));
-                    Ok(crate::runtime::agent::Run::new(
-                        events,
-                        Arc::clone(&live_state),
-                        run_scope(interaction),
-                    ))
+                    Ok(events)
                 } else if error.code == crate::ErrorCode::Waiting {
                     // Waiting is a saved, nonterminal run. Closing through the
                     // existing stream keeps Memory and embedded Workflow
                     // scenes consistent with waiting during Provider polling.
                     events.close(Err(error));
-                    Ok(crate::runtime::agent::Run::new(
-                        events,
-                        Arc::clone(&live_state),
-                        run_scope(interaction),
-                    ))
+                    Ok(events)
                 } else {
                     // Preserve preparation-error return behavior, but save
                     // the same scene and terminal Chat.state as an in-stream error.

@@ -6,6 +6,7 @@
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
 use std::sync::Arc;
 
 use schemars::schema_for;
@@ -14,7 +15,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::Error;
-use crate::components::agent::{self, Agent};
+use crate::agent::Agent;
+use crate::components::agent;
 use crate::components::message::Messages;
 use crate::components::middleware::RetryPolicy;
 use crate::components::node::Node;
@@ -209,7 +211,7 @@ impl Builder {
     }
 
     /// Bind an Agent node declared by the DSL.
-    pub fn bind_agent<A: Agent + 'static>(
+    pub fn bind_agent<A: Agent<Reply = crate::agent::reply::Handle> + 'static>(
         &mut self,
         node_id: impl Into<String>,
         agent: A,
@@ -247,13 +249,14 @@ impl Builder {
     }
 
     /// Bind the application-owned route function for one DSL condition.
-    pub fn bind_condition<F>(
+    pub fn bind_condition<F, Fut>(
         &mut self,
         from: impl Into<String>,
         route: F,
     ) -> Result<&mut Self, GraphError>
     where
-        F: Fn(&Messages) -> Result<Vec<String>, Error> + Send + Sync + 'static,
+        F: Fn(Messages) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<String>, Error>> + Send + 'static,
     {
         let from = from.into();
         if !self
@@ -267,7 +270,11 @@ impl Builder {
                 "condition is not declared",
             ));
         }
-        if self.routes.insert(from, Arc::new(route)).is_some() {
+        if self
+            .routes
+            .insert(from, Arc::new(move |messages| Box::pin(route(messages))))
+            .is_some()
+        {
             return Err(GraphError::new(
                 "DUPLICATE_CONDITION",
                 "condition is already bound",
@@ -277,13 +284,14 @@ impl Builder {
     }
 
     /// Bind the application-owned loop predicate for one DSL loop.
-    pub fn bind_loop<F>(
+    pub fn bind_loop<F, Fut>(
         &mut self,
         from: impl Into<String>,
         condition: F,
     ) -> Result<&mut Self, GraphError>
     where
-        F: Fn(&Messages) -> bool + Send + Sync + 'static,
+        F: Fn(Messages) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
     {
         let from = from.into();
         if !self
@@ -294,7 +302,14 @@ impl Builder {
         {
             return Err(GraphError::new("UNKNOWN_LOOP", "loop is not declared"));
         }
-        if self.loops.insert(from, Arc::new(condition)).is_some() {
+        if self
+            .loops
+            .insert(
+                from,
+                Arc::new(move |messages| Box::pin(condition(messages))),
+            )
+            .is_some()
+        {
             return Err(GraphError::new("DUPLICATE_LOOP", "loop is already bound"));
         }
         Ok(self)
@@ -406,7 +421,7 @@ impl Builder {
     }
 
     /// Registers a framework Agent without making it implement ordinary Node.
-    pub fn add_agent_node<A: Agent + 'static>(
+    pub fn add_agent_node<A: Agent<Reply = crate::agent::reply::Handle> + 'static>(
         &mut self,
         node_id: impl Into<String>,
         agent: A,
@@ -419,7 +434,7 @@ impl Builder {
         self.add_agent_node_with_schema_and_values(node_id, agent, input, output)
     }
 
-    fn add_agent_node_with_schema<A: Agent + 'static>(
+    fn add_agent_node_with_schema<A: Agent<Reply = crate::agent::reply::Handle> + 'static>(
         &mut self,
         node_id: String,
         agent: A,
@@ -431,7 +446,9 @@ impl Builder {
         self.add_agent_node_with_schema_and_values(node_id, agent, input, output)
     }
 
-    fn add_agent_node_with_schema_and_values<A: Agent + 'static>(
+    fn add_agent_node_with_schema_and_values<
+        A: Agent<Reply = crate::agent::reply::Handle> + 'static,
+    >(
         &mut self,
         node_id: String,
         agent: A,
@@ -658,14 +675,15 @@ impl Builder {
 
     /// Declares the statically allowed targets of a conditional relation.
     /// The actual selected targets are still committed in NodeExecution.to.
-    pub fn add_conditional_edges<F>(
+    pub fn add_conditional_edges<F, Fut>(
         &mut self,
         from: impl Into<String>,
         route: F,
         to: impl IntoIterator<Item = impl Into<String>>,
     ) -> Result<&mut Self, GraphError>
     where
-        F: Fn(&Messages) -> Result<Vec<String>, Error> + Send + Sync + 'static,
+        F: Fn(Messages) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Vec<String>, Error>> + Send + 'static,
     {
         let source = from.into();
         let relation = Conditional {
@@ -713,7 +731,8 @@ impl Builder {
             ));
         }
         self.graph.conditional_edges.push(relation);
-        self.routes.insert(source, Arc::new(route));
+        self.routes
+            .insert(source, Arc::new(move |messages| Box::pin(route(messages))));
         Ok(self)
     }
 
@@ -742,14 +761,15 @@ impl Builder {
         Ok(self)
     }
 
-    pub fn add_loop_edge<F>(
+    pub fn add_loop_edge<F, Fut>(
         &mut self,
         from: impl Into<String>,
         to: impl Into<String>,
         condition: F,
     ) -> Result<&mut Self, GraphError>
     where
-        F: Fn(&Messages) -> bool + Send + Sync + 'static,
+        F: Fn(Messages) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
     {
         let source = from.into();
         let relation = Loop {
@@ -776,7 +796,10 @@ impl Builder {
             return Err(GraphError::new("DUPLICATE_EDGE", "duplicate loop edge"));
         }
         self.graph.loop_definitions.push(relation);
-        self.loops.insert(source, Arc::new(condition));
+        self.loops.insert(
+            source,
+            Arc::new(move |messages| Box::pin(condition(messages))),
+        );
         Ok(self)
     }
 

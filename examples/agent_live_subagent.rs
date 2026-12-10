@@ -105,7 +105,7 @@ pub async fn run() -> Result<(), Error> {
         ..Default::default()
     };
 
-    let mut events = parent.run(1, 1, input, true, Cancellation::new()).await?;
+    let mut events = parent.run(Cancellation::new(), 1, 1, input, true).await?;
     let mut saw_child_tool_result = false;
     let mut saw_child_model_delta = false;
     while let Some(event) = events.next().await {
