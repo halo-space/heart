@@ -484,13 +484,13 @@ while let Some(event) = events.next().await {
 
 `Workflow.run` 返回的是拥有式事件流，不借用可复用配置，因此可以直接交给独立的 Tokio 任务消费。事件流拥有本次 Run 的执行现场。
 同一个配置可以启动另一个 Chat，后者不会复用前一个 Chat 的 State。
-返回句柄同时提供 `run.state()`。它读取当前运行中的只读 Workflow State，与实时事件流相互独立；需要读取进程重启后的持久化状态时使用配置的 `Checkpoint::load`，不通过 Runtime 的快照诊断方法替代。
+运行或等待期间，通过 `run.state()` 读取只读 Workflow State。Run 收口后，即使还持有句柄，也要通过配置的 `Checkpoint::load` 查看已保存的终态。未配置 Checkpoint 的 Run 收口后直接释放 State。
 
 Workflow 和 Agent 的公共运行入口都接收同一个 `Input` 类型。Workflow 只在内部做一次初始投影：非 JSON 的文本和媒体 payload 追加到初始 `Messages` 中当前 `Message` 的 `parts`，`type = "json"` 且 `data` 为对象的 payload 合并到这条 `Message.values`。节点可以通过 `attrs.input` 读取结构化业务字段，节点返回值也继续写入各自输出消息的 `values`。不会新增 Workflow 专用输入类型，也不会把 `metadata` 自动变成节点字段。
 
-`Workflow.run` 显式接收 `session_id`、`chat_id` 和 `stream`。`stream` 在本次 run 启动时确定。`stream = true` 对外交付 `Delta` 和 `Complete`，`stream = false` 只交付 `Complete`。本次输入必须能明确对应一个当前 `Message`，不能在同一批输入中放入多个未标识的 User 消息让 Runtime 猜测。Runtime 会把这两个身份写入当前消息的 `metadata`，并将其余业务 metadata 保留到初始 State、Checkpoint、Memory 和嵌入的 Agent。应用不需要再通过输入消息重复传递运行身份。
+`Workflow.run` 显式接收 `session_id`、`chat_id` 和 `stream`。新 Chat 使用本次调用的 `stream`，恢复沿用 Checkpoint 保存的模式。`stream = true` 对外交付 `Delta` 和 `Complete`，`stream = false` 过滤 `Delta`。两种模式都交付错误。本次输入必须能明确对应一个当前 `Message`，不能在同一批输入中放入多个未标识的 User 消息让 Runtime 猜测。Runtime 会把这两个身份写入当前消息的 `metadata`，并将其余业务 metadata 保留到初始 State、Checkpoint、Memory 和嵌入的 Agent。应用不需要再通过输入消息重复传递运行身份。
 
-正常完成、失败或取消时，运行事实在既定收口边界统一落盘一次。事件流中的 Delta、工具中间结果和模型过程消息不会各自创建历史记录。下一次运行先加载已落盘的历史上下文，再追加新的当前输入。等待或异常中断时仍需保存可恢复的 Checkpoint，否则进程退出后无法继续现场。
+配置 Checkpoint 后，Workflow 在终态收口时保存运行现场。如果最终保存失败，流返回存储错误。同一进程用相同的 `session_id` 和 `chat_id` 再次调用 `run`，只重试保存终态，节点执行次数保持不变。进程重启后从实际保存的 Checkpoint 恢复。
 
 Workflow 一次按当前可执行前沿推进。一个 Step 内可以并发执行多个节点，但 Join 边必须等待全部来源完成；`State` 保存图、节点状态、执行实例、Attempt、结果和等待队列。每次 `run(cancellation, session_id, chat_id, ...)` 只为这一对身份拥有一份可变 State。子图通过 `add_graph_node` 作为一个明确的图边界嵌入父图，不会变成父图的普通节点集合。
 

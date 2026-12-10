@@ -198,6 +198,11 @@ fn message(event: &Event) -> &Message {
     }
 }
 
+async fn saved(checkpoint: &impl halo::agent::checkpoint::Checkpoint, id: i64) -> graph::State {
+    let value = checkpoint.load(id, id, &Cancellation::new()).await.unwrap();
+    serde_json::from_value(value).unwrap()
+}
+
 #[test]
 fn nested_graphs_forward_each_real_event_once_with_message_values() {
     block_on(async {
@@ -239,7 +244,7 @@ fn nested_graphs_forward_each_real_event_once_with_message_values() {
             while let Some(event) = events.next().await {
                 observed.push(event.unwrap());
             }
-            let state = events.state().unwrap();
+            let state = saved(checkpoint.as_ref(), 1001).await;
             (observed, state)
         };
         assert_eq!(observed.len(), 5, "no container aggregate Complete");
@@ -334,7 +339,10 @@ fn invocation_completes_do_not_assert_agent_or_workflow_completion() {
             0,
             downstream.clone(),
         );
-        let runtime = halo::agent::workflow::with_compile(workflow).with_id_fn(ids(21000));
+        let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+        let runtime = halo::agent::workflow::with_compile(workflow)
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(ids(21000));
         let state = {
             let mut events = runtime
                 .run(Cancellation::new(), 1011, 1011, Input::default(), true)
@@ -360,7 +368,7 @@ fn invocation_completes_do_not_assert_agent_or_workflow_completion() {
                 events.next().await.is_none(),
                 "no independent status notifications"
             );
-            events.state().unwrap()
+            saved(checkpoint.as_ref(), 1011).await
         };
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(state.status, graph::Status::Succeeded);
@@ -475,7 +483,7 @@ fn delta_arrives_before_agent_and_downstream_completion() {
             while let Some(event) = events.next().await {
                 event.unwrap();
             }
-            events.state().unwrap()
+            saved(checkpoint.as_ref(), 1002).await
         };
         assert_eq!(downstream.load(Ordering::SeqCst), 1);
         assert_eq!(state.status, graph::Status::Succeeded);
@@ -492,6 +500,7 @@ fn delta_arrives_before_agent_and_downstream_completion() {
 #[test]
 fn concurrent_root_runs_do_not_cross_observation_scopes() {
     block_on(async {
+        let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
         let left = halo::agent::workflow::with_compile(graph_with_agent(
             ReadyAgent {
                 events: vec![Ok(complete("left", 21, 1))],
@@ -500,6 +509,7 @@ fn concurrent_root_runs_do_not_cross_observation_scopes() {
             0,
             Default::default(),
         ))
+        .with_checkpoint(checkpoint.clone())
         .with_id_fn(ids(12000));
         let right = halo::agent::workflow::with_compile(graph_with_agent(
             ReadyAgent {
@@ -509,6 +519,7 @@ fn concurrent_root_runs_do_not_cross_observation_scopes() {
             1,
             Default::default(),
         ))
+        .with_checkpoint(checkpoint.clone())
         .with_id_fn(ids(13000));
         let (left_state, right_state) = {
             let mut left = left
@@ -533,7 +544,10 @@ fn concurrent_root_runs_do_not_cross_observation_scopes() {
                 message(right_events[0].as_ref().unwrap()).parts[0].data["value"],
                 "right"
             );
-            (left.state().unwrap(), right.state().unwrap())
+            (
+                saved(checkpoint.as_ref(), 1003).await,
+                saved(checkpoint.as_ref(), 1004).await,
+            )
         };
         assert_eq!(left_state.status, graph::Status::Succeeded);
         assert_eq!(right_state.status, graph::Status::Succeeded);
@@ -586,7 +600,7 @@ fn final_error_is_direct_and_checkpoint_is_saved_before_it_is_delivered() {
             );
             assert!(events.next().await.is_none());
             assert!(events.next().await.is_none());
-            events.state().unwrap()
+            serde_json::from_value::<graph::State>(saved).unwrap()
         };
         assert_eq!(state.status, graph::Status::Failed);
         assert!(state.nodes["agent"].executions[&14000].messages.is_empty());
@@ -868,8 +882,8 @@ async fn new_runtime_loads_the_current_checkpoint_by_chat_id() {
             .await
             .unwrap();
         assert_eq!(
-            events.state().unwrap().initial.unwrap().0[0].values["system_time"],
-            time
+            events.state().unwrap_err().code,
+            halo::agent::ErrorCode::NotFound
         );
         let observed = events.by_ref().collect::<Vec<_>>().await;
         assert!(observed.iter().all(Result::is_ok));
@@ -1000,14 +1014,14 @@ async fn workflow_events_can_move_to_an_independent_task() {
         .unwrap();
     let (observed, state) = tokio::spawn(async move {
         let observed = events.by_ref().collect::<Vec<_>>().await;
-        let state = events.state().unwrap();
+        let state = events.state().unwrap_err();
         (observed, state)
     })
     .await
     .unwrap();
 
     assert!(observed.iter().all(Result::is_ok));
-    assert_eq!(state.status, graph::Status::Succeeded);
+    assert_eq!(state.code, halo::agent::ErrorCode::NotFound);
 }
 
 #[test]
@@ -1023,14 +1037,17 @@ fn terminal_run_observes_cached_results_without_calls_or_new_ids() {
             2,
             downstream.clone(),
         );
-        let runtime = halo::agent::workflow::with_compile(workflow.clone()).with_id_fn(ids(17000));
+        let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+        let runtime = halo::agent::workflow::with_compile(workflow.clone())
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(ids(17000));
         let snapshot = {
             let mut events = runtime
                 .run(Cancellation::new(), 1008, 1008, Input::default(), true)
                 .await
                 .unwrap();
             assert_eq!(events.by_ref().collect::<Vec<_>>().await.len(), 2);
-            let state = events.state().unwrap();
+            let state = saved(checkpoint.as_ref(), 1008).await;
             let source_id = leaf(&state).nodes["double"]
                 .executions
                 .values()
@@ -1040,10 +1057,10 @@ fn terminal_run_observes_cached_results_without_calls_or_new_ids() {
             (serde_json::to_value(state).unwrap(), source_id)
         };
         let (snapshot, source_id) = snapshot;
-        let restored = support::from_checkpoint(workflow, 1008, snapshot.clone())
+        let (restored, _) = support::from_checkpoint(workflow, 1008, snapshot.clone())
             .await
-            .unwrap()
-            .with_id_fn(|| panic!("terminal read allocates no ids"));
+            .unwrap();
+        let restored = restored.with_id_fn(|| panic!("terminal read allocates no ids"));
         {
             let mut restored_run = restored
                 .run(Cancellation::new(), 1008, 1008, Input::default(), true)
@@ -1058,8 +1075,8 @@ fn terminal_run_observes_cached_results_without_calls_or_new_ids() {
             assert_eq!(source["node_id"], "double");
             assert_eq!(source["exec_id"], source_id);
             assert_eq!(
-                serde_json::to_value(restored_run.state().unwrap()).unwrap(),
-                snapshot
+                restored_run.state().unwrap_err().code,
+                halo::agent::ErrorCode::NotFound
             );
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1128,11 +1145,13 @@ impl Agent for LocalAgent {
 #[test]
 fn native_send_agent_stream_runs_without_extra_executor() {
     block_on(async {
+        let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
         let runtime = halo::agent::workflow::with_compile(graph_with_agent(
             LocalAgent,
             1,
             Default::default(),
         ))
+        .with_checkpoint(checkpoint.clone())
         .with_id_fn(ids(18000));
         let state = {
             let mut events = runtime
@@ -1142,7 +1161,7 @@ fn native_send_agent_stream_runs_without_extra_executor() {
             let observed = events.by_ref().collect::<Vec<_>>().await;
             assert_eq!(observed.len(), 2);
             assert!(observed.iter().all(Result::is_ok));
-            events.state().unwrap()
+            saved(checkpoint.as_ref(), 1009).await
         };
         assert_eq!(state.status, graph::Status::Succeeded);
         let wrapper = state.nodes["child"].executions.values().next().unwrap();
@@ -1172,8 +1191,10 @@ fn model_message_usage_is_preserved_when_the_event_usage_is_missing() {
             })],
             calls: Default::default(),
         };
+        let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
         let runtime =
             halo::agent::workflow::with_compile(graph_with_agent(agent, 0, Default::default()))
+                .with_checkpoint(checkpoint.clone())
                 .with_id_fn(ids(20000));
         let state = {
             let mut run = runtime
@@ -1191,7 +1212,7 @@ fn model_message_usage_is_preserved_when_the_event_usage_is_missing() {
             };
             assert_eq!(*observed_usage, usage);
             assert_eq!(message.usage, usage);
-            run.state().unwrap()
+            saved(checkpoint.as_ref(), 1011).await
         };
         assert_eq!(state.usage, usage);
     });
@@ -1252,7 +1273,9 @@ fn native_tool_batch_observes_saved_successes_once_without_error_messages() {
             builder.add_edge(START, "tools").unwrap();
             builder.add_edge("tools", END).unwrap();
             let input = tool_input(&["good", "bad"]);
+            let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
             let runtime = halo::agent::workflow::with_compile(builder.compile().unwrap())
+                .with_checkpoint(checkpoint.clone())
                 .with_id_fn(ids(19000));
             let (events, state) = {
                 let mut run = runtime
@@ -1260,7 +1283,7 @@ fn native_tool_batch_observes_saved_successes_once_without_error_messages() {
                     .await
                     .unwrap();
                 let events = run.by_ref().collect::<Vec<_>>().await;
-                let state = run.state().unwrap();
+                let state = saved(checkpoint.as_ref(), 1010).await;
                 (events, state)
             };
             assert_eq!(good.load(Ordering::SeqCst), 1);
@@ -1340,6 +1363,145 @@ fn compiled_workflow_run_returns_owned_handle() {
         assert_eq!(run.state().unwrap().status, graph::Status::Running);
         let events = run.by_ref().collect::<Vec<_>>().await;
         assert!(events.iter().all(Result::is_ok));
-        assert_eq!(run.state().unwrap().status, graph::Status::Succeeded);
+        assert_eq!(
+            run.state().unwrap_err().code,
+            halo::agent::ErrorCode::NotFound
+        );
     });
+}
+
+#[tokio::test]
+async fn failed_file_checkpoint_save_retries_without_executing_nodes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("checkpoints");
+    let obstruction = root.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let node_calls = calls.clone();
+    let mut builder = Builder::new("retry-final-checkpoint");
+    builder
+        .add_node("work", move |_: Message, _: Cancellation| {
+            let calls = node_calls.clone();
+            let obstruction = obstruction.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                tokio::fs::write(obstruction, b"blocks the checkpoint directory")
+                    .await
+                    .unwrap();
+                Ok::<_, Error>(Message::function(json!({"receipt": 42})))
+            }
+        })
+        .unwrap();
+    builder.add_edge(START, "work").unwrap();
+    builder.add_edge("work", END).unwrap();
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::file::File::new(&root).unwrap());
+    let runtime = with_compile(builder.compile().unwrap())
+        .with_checkpoint(checkpoint.clone())
+        .with_id_fn(ids(6_201));
+    let mut first = runtime
+        .run(Cancellation::new(), 6200, 6200, Input::default(), true)
+        .await
+        .unwrap();
+    let events = first.by_ref().collect::<Vec<_>>().await;
+    assert_eq!(
+        events.last().unwrap().as_ref().unwrap_err().code.as_str(),
+        "IO_ERROR"
+    );
+    assert_eq!(
+        first.state().unwrap_err().code,
+        halo::agent::ErrorCode::NotFound
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    tokio::fs::remove_file(&root).await.unwrap();
+    let mut retry = runtime
+        .run(Cancellation::new(), 6200, 6200, Input::default(), true)
+        .await
+        .unwrap();
+    let events = retry.by_ref().collect::<Vec<_>>().await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(message(events[0].as_ref().unwrap()).values["receipt"], 42);
+    let state = saved(checkpoint.as_ref(), 6200).await;
+    assert_eq!(state.status, graph::Status::Succeeded);
+    assert!(state.nodes["work"].executions.contains_key(&6_201));
+    assert_eq!(
+        retry.state().unwrap_err().code,
+        halo::agent::ErrorCode::NotFound
+    );
+
+    let replay = runtime
+        .run(Cancellation::new(), 6200, 6200, Input::default(), true)
+        .await
+        .unwrap();
+    assert!(replay.collect::<Vec<_>>().await.iter().all(Result::is_ok));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn workflow_configuration_applies_to_new_runs_with_an_existing_handle() {
+    let mut builder = Builder::new("configure-next-run");
+    builder.add_node("echo", halo::agent::node::Echo).unwrap();
+    builder.add_edge(START, "echo").unwrap();
+    builder.add_edge("echo", END).unwrap();
+    let workflow =
+        with_compile(builder.compile().unwrap()).system_time(|| "2026-12-10T08:00:00Z".into());
+    let missing_id = workflow
+        .run(Cancellation::new(), 6310, 6311, Input::default(), true)
+        .await;
+    assert_eq!(
+        missing_id.err().unwrap().code,
+        halo::agent::ErrorCode::InvalidArguments
+    );
+
+    let mut first = workflow.with_id_fn(|| 1);
+    let mut run = first
+        .run(Cancellation::new(), 6310, 6311, Input::default(), true)
+        .await
+        .unwrap();
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+    first = first
+        .with_checkpoint(checkpoint.clone())
+        .system_time(|| "2026-12-10T09:00:00Z".into())
+        .with_id_fn(|| 2)
+        .with_max_concurrency(1)
+        .unwrap();
+    let mut later = first
+        .run(Cancellation::new(), 6310, 6312, Input::default(), true)
+        .await
+        .unwrap();
+    assert_eq!(
+        run.state().unwrap().initial.unwrap().0[0].values["system_time"],
+        "2026-12-10T08:00:00Z"
+    );
+    assert_eq!(
+        later.state().unwrap().initial.unwrap().0[0].values["system_time"],
+        "2026-12-10T09:00:00Z"
+    );
+    assert!(
+        run.by_ref()
+            .collect::<Vec<_>>()
+            .await
+            .iter()
+            .all(Result::is_ok)
+    );
+    assert!(
+        later
+            .by_ref()
+            .collect::<Vec<_>>()
+            .await
+            .iter()
+            .all(Result::is_ok)
+    );
+    assert_eq!(
+        checkpoint
+            .load(6310, 6311, &Cancellation::new())
+            .await
+            .unwrap_err()
+            .code,
+        halo::agent::ErrorCode::NotFound
+    );
+    let second = checkpoint
+        .load(6310, 6312, &Cancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(second["nodes"]["echo"]["executions"]["2"]["exec_id"], 2);
 }

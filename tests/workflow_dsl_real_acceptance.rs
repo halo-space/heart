@@ -54,7 +54,10 @@ async fn native_dsl_binds_and_runs_a_real_agent_node() {
     .expect("create Agent DSL builder");
     builder.bind_agent("agent", agent).expect("bind Agent node");
     let workflow = builder.compile().expect("compile Agent DSL");
-    let workflow = halo::agent::workflow::with_compile(workflow).with_id_fn(|| 72);
+    let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::Memory::new());
+    let workflow = halo::agent::workflow::with_compile(workflow)
+        .with_checkpoint(checkpoint.clone())
+        .with_id_fn(|| 72);
     let user = Input {
         metadata: Default::default(),
         payload: vec![Payload::text("Return the required token.")],
@@ -75,7 +78,17 @@ async fn native_dsl_binds_and_runs_a_real_agent_node() {
         }
     }
     assert!(final_text.contains("HEART_NATIVE_DSL_AGENT_OK"));
-    let state = events.state().expect("workflow state");
+    let state: halo::agent::workflow::State = serde_json::from_value(
+        halo::agent::checkpoint::Checkpoint::load(
+            checkpoint.as_ref(),
+            71,
+            71,
+            &Cancellation::new(),
+        )
+        .await
+        .expect("workflow checkpoint"),
+    )
+    .expect("workflow state");
     let execution = state.nodes["agent"]
         .executions
         .values()

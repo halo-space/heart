@@ -85,7 +85,10 @@ fn async_condition_is_evaluated_during_execution() {
         builder.add_edge("left", END).unwrap();
         builder.add_edge("right", END).unwrap();
         let compiled = builder.compile().unwrap();
-        let workflow = halo::agent::workflow::with_compile(compiled).with_id_fn(ids(1));
+        let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::Memory::new());
+        let workflow = halo::agent::workflow::with_compile(compiled)
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(ids(1));
         let mut events = workflow
             .run(
                 Cancellation::new(),
@@ -102,7 +105,17 @@ fn async_condition_is_evaluated_during_execution() {
         while let Some(event) = events.next().await {
             event.unwrap();
         }
-        let state = events.state().unwrap();
+        let state: halo::agent::workflow::State = serde_json::from_value(
+            halo::agent::checkpoint::Checkpoint::load(
+                checkpoint.as_ref(),
+                1,
+                1,
+                &Cancellation::new(),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(state.nodes["left"].executions.len(), 1);
         assert!(state.nodes["right"].executions.is_empty());
     });
@@ -133,7 +146,10 @@ fn async_loop_is_evaluated_for_each_iteration() {
         }
 
         let compiled = builder.compile().unwrap();
-        let workflow = halo::agent::workflow::with_compile(compiled).with_id_fn(ids(10));
+        let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::Memory::new());
+        let workflow = halo::agent::workflow::with_compile(compiled)
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(ids(10));
         let mut events = workflow
             .run(
                 Cancellation::new(),
@@ -150,7 +166,17 @@ fn async_loop_is_evaluated_for_each_iteration() {
         while let Some(event) = events.next().await {
             event.unwrap();
         }
-        let state = events.state().unwrap();
+        let state: halo::agent::workflow::State = serde_json::from_value(
+            halo::agent::checkpoint::Checkpoint::load(
+                checkpoint.as_ref(),
+                1,
+                1,
+                &Cancellation::new(),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
         assert_eq!(checks.load(Ordering::SeqCst), 2);
         assert_eq!(state.nodes["generate"].executions.len(), 2);
         assert_eq!(state.nodes["validate"].executions.len(), 2);

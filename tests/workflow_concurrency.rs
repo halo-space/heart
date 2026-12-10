@@ -310,16 +310,24 @@ async fn local_runtime_keeps_chat_states_separate() {
         .run(Cancellation::new(), 1001, 1001, Input::default(), true)
         .await
         .unwrap();
+    assert_eq!(first.state().unwrap().chat_id, 1001);
     let output = first.by_ref().collect::<Vec<_>>().await;
     assert!(output.iter().all(Result::is_ok), "{output:?}");
     let mut second = workflow
         .run(Cancellation::new(), 2002, 2002, Input::default(), true)
         .await
         .unwrap();
+    assert_eq!(second.state().unwrap().chat_id, 2002);
     let output = second.by_ref().collect::<Vec<_>>().await;
     assert!(output.iter().all(Result::is_ok), "{output:?}");
-    assert_eq!(first.state().unwrap().chat_id, 1001);
-    assert_eq!(second.state().unwrap().chat_id, 2002);
+    assert_eq!(
+        first.state().unwrap_err().code,
+        halo::agent::ErrorCode::NotFound
+    );
+    assert_eq!(
+        second.state().unwrap_err().code,
+        halo::agent::ErrorCode::NotFound
+    );
 }
 
 #[tokio::test]
@@ -331,10 +339,80 @@ async fn one_compile_runtime_keeps_concurrent_chat_states_separate() {
     let (first, second) = tokio::join!(first, second);
     let mut first = first.unwrap();
     let mut second = second.unwrap();
+    assert_eq!(first.state().unwrap().chat_id, 3001);
+    assert_eq!(second.state().unwrap().chat_id, 3002);
     let first_events = first.by_ref().collect::<Vec<_>>().await;
     let second_events = second.by_ref().collect::<Vec<_>>().await;
     assert!(first_events.iter().all(Result::is_ok), "{first_events:?}");
     assert!(second_events.iter().all(Result::is_ok), "{second_events:?}");
-    assert_eq!(first.state().unwrap().chat_id, 3001);
-    assert_eq!(second.state().unwrap().chat_id, 3002);
+    assert_eq!(
+        first.state().unwrap_err().code,
+        halo::agent::ErrorCode::NotFound
+    );
+    assert_eq!(
+        second.state().unwrap_err().code,
+        halo::agent::ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn separate_threads_only_conflict_on_the_same_active_chat() {
+    let workflow =
+        halo::agent::workflow::with_compile(compiled(Default::default(), 2, 0)).with_id_fn(ids());
+    let gate = std::sync::Barrier::new(8);
+    let cancellation = Cancellation::new();
+    let active = futures_executor::block_on(workflow.run(
+        cancellation.clone(),
+        1,
+        1,
+        Input::default(),
+        true,
+    ))
+    .unwrap();
+    let failures = std::thread::scope(|threads| {
+        let workers = (0..8)
+            .map(|worker| {
+                let (workflow, gate, cancellation) = (&workflow, &gate, &cancellation);
+                threads.spawn(move || {
+                    gate.wait();
+                    let duplicate = futures_executor::block_on(workflow.run(
+                        cancellation.clone(),
+                        1,
+                        1,
+                        Input::default(),
+                        true,
+                    ));
+                    let duplicate = duplicate.err().map(|error| error.code);
+                    let mut failures = Vec::new();
+                    // Record failures after each barrier so a regression cannot
+                    // leave the other threads waiting at the next barrier.
+                    for index in 0..64 {
+                        gate.wait();
+                        let chat_id = 2 + worker * 64 + index;
+                        match futures_executor::block_on(workflow.run(
+                            Cancellation::new(),
+                            1,
+                            chat_id,
+                            Input::default(),
+                            true,
+                        )) {
+                            Ok(run) if run.state().is_ok_and(|state| state.chat_id == chat_id) => {}
+                            Ok(_) => failures.push(format!("incorrect State for Chat {chat_id}")),
+                            Err(error) => failures.push(format!("Chat {chat_id}: {error}")),
+                        }
+                    }
+                    (duplicate, failures)
+                })
+            })
+            .collect::<Vec<_>>();
+        workers
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    for (duplicate, failures) in failures {
+        assert_eq!(duplicate, Some(halo::agent::ErrorCode::Conflict));
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+    drop(active);
 }

@@ -262,14 +262,27 @@ impl Output {
     }
 }
 
-async fn run(workflow: &Workflow, input: Input) -> Output {
+fn configure(graph: Compile) -> (Workflow, Arc<halo::agent::core::checkpoint::Memory>) {
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+    (
+        halo::agent::workflow::with_compile(graph)
+            .with_checkpoint(checkpoint.clone())
+            .with_id_fn(ids()),
+        checkpoint,
+    )
+}
+
+async fn run(workflow: &Workflow, checkpoint: &impl Checkpoint, input: Input) -> Output {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let mut run = workflow
             .run(Cancellation::new(), 1001, 1001, input, true)
             .await
             .unwrap();
         let events = run.by_ref().collect().await;
-        let snapshot = serde_json::to_value(run.state().unwrap()).unwrap();
+        let snapshot = checkpoint
+            .load(1001, 1001, &Cancellation::new())
+            .await
+            .unwrap();
         Output { events, snapshot }
     })
     .await
@@ -281,10 +294,8 @@ async fn before_call_after_waits_resume_only_unfinished_methods() {
         for parallel in [false, true] {
             for depth in [0, 2] {
                 let log = Arc::new(Log::new(phase));
-                let runtime =
-                    halo::agent::workflow::with_compile(workflow(log.clone(), parallel, depth, 0))
-                        .with_id_fn(ids());
-                let events = run(&runtime, run_input(&["A", "B"])).await;
+                let (runtime, checkpoint) = configure(workflow(log.clone(), parallel, depth, 0));
+                let events = run(&runtime, checkpoint.as_ref(), run_input(&["A", "B"])).await;
                 assert!(
                     matches!(events.last(),Some(Err(error)) if error.code.as_str() == "WAITING"),
                     "{phase:?}/{parallel}/{depth}/{events:?}"
@@ -328,28 +339,28 @@ async fn before_call_after_waits_resume_only_unfinished_methods() {
                 } else {
                     None
                 };
-                let restored = support::from_checkpoint(
+                let (restored, checkpoint) = support::from_checkpoint(
                     workflow(log.clone(), parallel, depth, 0),
                     1001,
                     saved.clone(),
                 )
                 .await
-                .unwrap()
-                .with_id_fn(ids());
-                let again = run(&restored, run_input(&["A", "B"])).await;
+                .unwrap();
+                let restored = restored.with_id_fn(ids());
+                let again = run(&restored, checkpoint.as_ref(), run_input(&["A", "B"])).await;
                 assert!(
                     matches!(again.last(),Some(Err(error)) if error.code.as_str() == "WAITING")
                 );
                 log.gate.store(false, Ordering::SeqCst);
-                let runtime = support::from_checkpoint(
+                let (runtime, checkpoint) = support::from_checkpoint(
                     workflow(log.clone(), parallel, depth, 0),
                     1001,
                     again.snapshot().clone(),
                 )
                 .await
-                .unwrap()
-                .with_id_fn(ids());
-                let done = run(&runtime, run_input(&["A", "B"])).await;
+                .unwrap();
+                let runtime = runtime.with_id_fn(ids());
+                let done = run(&runtime, checkpoint.as_ref(), run_input(&["A", "B"])).await;
                 assert!(done.iter().all(Result::is_ok), "{done:?}");
                 let final_scene = done.snapshot();
                 assert_eq!(final_scene["status"], "succeeded");
@@ -403,10 +414,8 @@ async fn node_retry_keeps_successful_before_and_call_facts() {
                 technical: true,
                 ..Log::new(phase)
             });
-            let runtime =
-                halo::agent::workflow::with_compile(workflow(log.clone(), parallel, 0, 1))
-                    .with_id_fn(ids());
-            let events = run(&runtime, run_input(&["A", "B"])).await;
+            let (runtime, checkpoint) = configure(workflow(log.clone(), parallel, 0, 1));
+            let events = run(&runtime, checkpoint.as_ref(), run_input(&["A", "B"])).await;
             assert!(events.iter().all(Result::is_ok), "{phase:?}/{events:?}");
             assert_eq!(
                 log.counts("A"),
@@ -446,9 +455,8 @@ async fn cancelled_hook_preserves_last_success_without_normal_node_output() {
             cancel: true,
             ..Log::new(phase)
         });
-        let runtime = halo::agent::workflow::with_compile(workflow(log.clone(), false, 0, 0))
-            .with_id_fn(ids());
-        let events = run(&runtime, run_input(&["A"])).await;
+        let (runtime, checkpoint) = configure(workflow(log.clone(), false, 0, 0));
+        let events = run(&runtime, checkpoint.as_ref(), run_input(&["A"])).await;
         assert!(matches!(events.last(),Some(Err(error)) if error.code.as_str() == "CANCELLED"));
         let saved = events.snapshot();
         assert_eq!(saved["status"], "cancelled");
@@ -466,9 +474,8 @@ async fn cancelled_hook_preserves_last_success_without_normal_node_output() {
 #[tokio::test]
 async fn invalid_native_tool_scene_fails_before_component_work() {
     let log = Arc::new(Log::new(Phase::After));
-    let runtime =
-        halo::agent::workflow::with_compile(workflow(log.clone(), false, 0, 0)).with_id_fn(ids());
-    let first = run(&runtime, run_input(&["A"])).await;
+    let (runtime, checkpoint) = configure(workflow(log.clone(), false, 0, 0));
+    let first = run(&runtime, checkpoint.as_ref(), run_input(&["A"])).await;
     let saved = first.snapshot().clone();
     let before = log.counts("A");
     for field in [
@@ -500,10 +507,10 @@ async fn invalid_native_tool_scene_fails_before_component_work() {
             }
             _ => native["steps"][0]["attempts"][0]["status"] = json!("failed"),
         }
-        let invalid = support::from_checkpoint(workflow(log.clone(), false, 0, 0), 1001, bad)
+        let (invalid, _) = support::from_checkpoint(workflow(log.clone(), false, 0, 0), 1001, bad)
             .await
-            .unwrap()
-            .with_id_fn(ids());
+            .unwrap();
+        let invalid = invalid.with_id_fn(ids());
         assert!(
             invalid
                 .run(Cancellation::new(), 1001, 1001, Input::default(), true)
@@ -560,7 +567,7 @@ async fn phase_acknowledgements_do_not_add_checkpoint_writes() {
     let runtime = halo::agent::workflow::with_compile(workflow(log.clone(), true, 2, 0))
         .with_checkpoint(store.clone())
         .with_id_fn(ids());
-    let first = run(&runtime, run_input(&["A", "B"])).await;
+    let first = run(&runtime, store.as_ref(), run_input(&["A", "B"])).await;
     assert_eq!(store.saves.load(Ordering::SeqCst), 1);
     let saved = store.load(1001, 1001, &Cancellation::new()).await.unwrap();
     assert_eq!(saved, *first.snapshot());
@@ -568,7 +575,7 @@ async fn phase_acknowledgements_do_not_add_checkpoint_writes() {
     let restored = halo::agent::workflow::with_compile(workflow(log.clone(), true, 2, 0))
         .with_checkpoint(store.clone())
         .with_id_fn(ids());
-    let events = run(&restored, run_input(&["A", "B"])).await;
+    let events = run(&restored, store.as_ref(), run_input(&["A", "B"])).await;
     assert!(events.iter().all(Result::is_ok));
     assert_eq!(store.saves.load(Ordering::SeqCst), 2);
 }
@@ -597,18 +604,18 @@ fn shared_nodes(log: Arc<Log>) -> Compile {
 #[tokio::test]
 async fn shared_component_and_call_id_keep_distinct_node_scenes() {
     let log = Arc::new(Log::new(Phase::After));
-    let runtime = halo::agent::workflow::with_compile(shared_nodes(log.clone())).with_id_fn(ids());
-    let events = run(&runtime, Input::default()).await;
+    let (runtime, checkpoint) = configure(shared_nodes(log.clone()));
+    let events = run(&runtime, checkpoint.as_ref(), Input::default()).await;
     assert!(matches!(events.last(),Some(Err(error)) if error.code.as_str() == "WAITING"));
     let saved = events.snapshot().clone();
     let sibling = saved["nodes"]["b"].clone();
     assert_eq!(log.counts("B"), [1, 1, 1]);
     log.gate.store(false, Ordering::SeqCst);
-    let restored = support::from_checkpoint(shared_nodes(log.clone()), 1001, saved)
+    let (restored, checkpoint) = support::from_checkpoint(shared_nodes(log.clone()), 1001, saved)
         .await
-        .unwrap()
-        .with_id_fn(ids());
-    let restored_output = run(&restored, Input::default()).await;
+        .unwrap();
+    let restored = restored.with_id_fn(ids());
+    let restored_output = run(&restored, checkpoint.as_ref(), Input::default()).await;
     assert!(restored_output.iter().all(Result::is_ok));
     assert_eq!(restored_output.snapshot()["nodes"]["b"], sibling);
     assert_eq!(log.counts("A"), [1, 1, 2]);
@@ -620,9 +627,8 @@ async fn tool_hook_phase_recovers_in_a_fresh_process() {
     for parallel in [false, true] {
         for depth in [0, 2] {
             let log = Arc::new(Log::new(Phase::After));
-            let runtime = halo::agent::workflow::with_compile(workflow(log, parallel, depth, 0))
-                .with_id_fn(ids());
-            let first = run(&runtime, run_input(&["A", "B"])).await;
+            let (runtime, checkpoint) = configure(workflow(log, parallel, depth, 0));
+            let first = run(&runtime, checkpoint.as_ref(), run_input(&["A", "B"])).await;
             let saved = first.snapshot().clone();
             let path = std::env::temp_dir().join(format!(
                 "heart-tool-phase-{}-{parallel}-{depth}.json",
@@ -667,14 +673,14 @@ async fn tool_phase_process_worker() {
         .unwrap();
     let log = Arc::new(Log::new(Phase::After));
     log.gate.store(false, Ordering::SeqCst);
-    let runtime = support::from_checkpoint(
+    let (runtime, checkpoint) = support::from_checkpoint(
         workflow(log.clone(), parallel, depth, 0),
         1001,
         saved.clone(),
     )
     .await
-    .unwrap()
-    .with_id_fn(ids());
+    .unwrap();
+    let runtime = runtime.with_id_fn(ids());
     let mut run_handle = runtime
         .run(
             Cancellation::new(),
@@ -692,15 +698,19 @@ async fn tool_phase_process_worker() {
         log.counts("B"),
         if parallel { [0, 0, 0] } else { [1, 1, 1] }
     );
-    let done = serde_json::to_value(run_handle.state().unwrap()).unwrap();
+    let done = checkpoint
+        .load(1001, 1001, &Cancellation::new())
+        .await
+        .unwrap();
     assert_eq!(execution(&done)["exec_id"], execution(&saved)["exec_id"]);
     assert_eq!(execution(&done)["attempts"].as_array().unwrap().len(), 1);
-    let terminal = support::from_checkpoint(workflow(log.clone(), parallel, depth, 0), 1001, done)
-        .await
-        .unwrap()
-        .with_id_fn(ids());
+    let (terminal, checkpoint) =
+        support::from_checkpoint(workflow(log.clone(), parallel, depth, 0), 1001, done)
+            .await
+            .unwrap();
+    let terminal = terminal.with_id_fn(ids());
     assert!(
-        run(&terminal, run_input(&["A", "B"]))
+        run(&terminal, checkpoint.as_ref(), run_input(&["A", "B"]))
             .await
             .iter()
             .all(Result::is_ok)

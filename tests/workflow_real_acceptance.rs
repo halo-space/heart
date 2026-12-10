@@ -83,6 +83,20 @@ impl Permission for AskForApproval {
     }
 }
 
+#[derive(Clone, Default)]
+struct ModelGate {
+    entered: Arc<std::sync::atomic::AtomicBool>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl halo::agent::middleware::Middleware for ModelGate {
+    async fn before_model(&self, _: &mut serde_json::Value, _: &Cancellation) -> Result<(), Error> {
+        self.entered.store(true, Ordering::Release);
+        self.release.notified().await;
+        Ok(())
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires a real DeepSeek API key"]
 async fn workflow_runs_embedded_agent_with_real_model() {
@@ -105,7 +119,9 @@ async fn workflow_runs_embedded_agent_with_real_model() {
             )])),
         )
         .expect("construct the real Chat model");
+    let gate = ModelGate::default();
     let worker = agent::chat()
+        .middleware(gate.clone())
         .model(model)
         .system_prompt("Follow the user's exact output instruction.")
         .build()
@@ -123,18 +139,75 @@ async fn workflow_runs_embedded_agent_with_real_model() {
     let workflow = builder.compile().expect("compile the Workflow");
     let next_id = Arc::new(AtomicI64::new(8_271_002));
     let ids = Arc::clone(&next_id);
-    let runtime = halo::agent::workflow::with_compile(workflow)
-        .with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+    let workflow = || {
+        halo::agent::workflow::with_compile(workflow.clone()).with_checkpoint(checkpoint.clone())
+    };
     let user =
         text_input("Reply with exactly this token and nothing else: HEART_WORKFLOW_AGENT_OK");
-    let mut events = runtime
-        .run(Cancellation::new(), 8_271_001, 8_271_001, user, true)
+    // Store the scene before polling the original Run. Recovery must apply
+    // the saved non-streaming mode to real embedded Agent output.
+    let original = workflow().with_id_fn(|| panic!("unpolled run allocates no IDs"));
+    let run = original
+        .run(Cancellation::new(), 8_271_001, 8_271_001, user, false)
         .await
-        .expect("run the real Workflow");
+        .expect("initialize the real Workflow");
+    checkpoint
+        .save(
+            8_271_001,
+            8_271_001,
+            serde_json::to_value(run.state().unwrap()).unwrap(),
+            &Cancellation::new(),
+        )
+        .await
+        .expect("save the initialized scene");
+    drop(run);
+    drop(original);
+    let runtime = workflow().with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
+    let mut events = runtime
+        .run(
+            Cancellation::new(),
+            8_271_001,
+            8_271_001,
+            Input::default(),
+            true,
+        )
+        .await
+        .expect("recover the live Workflow");
+    assert!(!events.state().unwrap().stream);
+    // Advance the real Agent as far as its before_model hook, without any
+    // model event or terminal result having been delivered.
+    let mut next = Box::pin(events.next());
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            assert!(futures_util::poll!(next.as_mut()).is_pending());
+            if gate.entered.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the real Agent reaches before_model");
+    drop(next);
+    let active = events.state().unwrap();
+    let attempt = &active.nodes["agent"]
+        .executions
+        .values()
+        .next()
+        .unwrap()
+        .attempts[0];
+    assert_eq!(attempt.agent.as_ref().unwrap()["type"], "chat");
+    gate.release.notify_one();
 
     let mut final_text = String::new();
     while let Some(event) = events.next().await {
-        if let Event::Complete { message, .. } = event.expect("Workflow event")
+        let event = event.expect("Workflow event");
+        assert!(
+            !matches!(event, Event::Delta { .. }),
+            "recovery must keep the saved mode"
+        );
+        if let Event::Complete { message, .. } = event
             && message.role == halo::agent::message::Role::Assistant
         {
             final_text = message
@@ -149,7 +222,17 @@ async fn workflow_runs_embedded_agent_with_real_model() {
         final_text.contains("HEART_WORKFLOW_AGENT_OK"),
         "real model did not follow the requested output: {final_text:?}"
     );
-    let state = events.state().expect("Workflow state");
+    assert_eq!(
+        events.state().unwrap_err().code,
+        halo::agent::ErrorCode::NotFound
+    );
+    let state: halo::agent::workflow::State = serde_json::from_value(
+        checkpoint
+            .load(8_271_001, 8_271_001, &Cancellation::new())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     let execution = state.nodes["agent"]
         .executions
         .values()
@@ -211,7 +294,10 @@ async fn workflow_runs_embedded_static_team_with_real_model() {
     builder.add_edge(START, "team").expect("connect START");
     builder.add_edge("team", END).expect("connect END");
     let workflow = builder.compile().expect("compile Team Workflow");
-    let runtime = halo::agent::workflow::with_compile(workflow).with_id_fn(next_team_id);
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+    let runtime = halo::agent::workflow::with_compile(workflow)
+        .with_checkpoint(checkpoint.clone())
+        .with_id_fn(next_team_id);
     let user = text_input("协调 researcher 完成研究并汇总结果。");
     let mut events = runtime
         .run(Cancellation::new(), 9_300_001, 9_300_001, user, true)
@@ -231,8 +317,15 @@ async fn workflow_runs_embedded_static_team_with_real_model() {
         member_events > 0,
         "Workflow must expose embedded Team member events"
     );
+    let state: halo::agent::workflow::State = serde_json::from_value(
+        checkpoint
+            .load(9_300_001, 9_300_001, &Cancellation::new())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(
-        events.state().expect("Workflow state").nodes["team"].status,
+        state.nodes["team"].status,
         halo::agent::workflow::node::status::Status::Succeeded
     );
 }

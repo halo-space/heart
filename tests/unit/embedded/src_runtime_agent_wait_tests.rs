@@ -93,7 +93,6 @@ fn nested_child_feedback_is_resolved_through_its_native_owner_and_locator() {
     assert!(validate(&scene).unwrap());
     assert!(question(&scene).unwrap());
     assert_eq!(input_progress(&scene).get(&question_id.to_string()), Some(&1));
-    assert!(has_input(&scene));
     assert!(has_waiting_input(&scene));
     assert_eq!(scene["waits"][0]["nodes"][0]["node_id"], "reviewer");
 }

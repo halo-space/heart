@@ -29,14 +29,35 @@ pub async fn ask(
     crate::runtime::reply::feedback::ask(question, count, cancellation).await
 }
 
-/// Inspect only current native containers, not business JSON or history.
-/// Resolved records also matter: their changed scene must reach the root.
-pub(crate) fn has_input(scene: &Value) -> bool {
-    input_record(scene, false)
-}
-
 pub(crate) fn has_waiting_input(scene: &Value) -> bool {
-    input_record(scene, true)
+    fn owner(value: &Value) -> bool {
+        value["steps"].as_array().is_some_and(|steps| {
+            steps.iter().any(|step| {
+                step["waits"].as_object().is_some_and(|waits| {
+                    waits
+                        .values()
+                        .any(|record| record["kind"] == "input" && record["status"] == "waiting")
+                })
+            })
+        }) || nodes(value.get("nodes"))
+    }
+    fn nodes(value: Option<&Value>) -> bool {
+        value.and_then(Value::as_object).is_some_and(|nodes| {
+            nodes.values().any(|node| {
+                node["execution"]["attempts"]
+                    .as_array()
+                    .and_then(|attempts| attempts.last())
+                    .is_some_and(|attempt| {
+                        owner(attempt) || attempt.get("agent").is_some_and(has_waiting_input)
+                    })
+            })
+        })
+    }
+    owner(scene)
+        || scene["execution"]["attempts"]
+            .as_array()
+            .and_then(|attempts| attempts.last())
+            .is_some_and(|attempt| nodes(attempt.get("nodes")))
 }
 
 pub(crate) fn input_progress(scene: &Value) -> std::collections::BTreeMap<String, usize> {
@@ -82,40 +103,6 @@ pub(crate) fn input_progress(scene: &Value) -> std::collections::BTreeMap<String
     let mut progress = std::collections::BTreeMap::new();
     visit(scene, &mut progress);
     progress
-}
-
-fn input_record(scene: &Value, waiting: bool) -> bool {
-    fn owner(value: &Value, waiting: bool) -> bool {
-        value["steps"].as_array().is_some_and(|steps| {
-            steps.iter().any(|step| {
-                step["waits"].as_object().is_some_and(|waits| {
-                    waits.values().any(|record| {
-                        record["kind"] == "input" && (!waiting || record["status"] == "waiting")
-                    })
-                })
-            })
-        }) || nodes(value.get("nodes"), waiting)
-    }
-    fn nodes(value: Option<&Value>, waiting: bool) -> bool {
-        value.and_then(Value::as_object).is_some_and(|nodes| {
-            nodes.values().any(|node| {
-                node["execution"]["attempts"]
-                    .as_array()
-                    .and_then(|attempts| attempts.last())
-                    .is_some_and(|attempt| {
-                        owner(attempt, waiting)
-                            || attempt
-                                .get("agent")
-                                .is_some_and(|scene| input_record(scene, waiting))
-                    })
-            })
-        })
-    }
-    owner(scene, waiting)
-        || scene["execution"]["attempts"]
-            .as_array()
-            .and_then(|attempts| attempts.last())
-            .is_some_and(|attempt| nodes(attempt.get("nodes"), waiting))
 }
 
 /// Existing execution coordinates of one containing node, outermost first.

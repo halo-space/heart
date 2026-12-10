@@ -80,7 +80,9 @@ async fn duplicate_dsl_bindings_keep_the_original_condition_and_loop() {
     assert_eq!(predicate.code.as_str(), "DUPLICATE_LOOP");
 
     let ids = AtomicI64::new(100);
+    let checkpoint = std::sync::Arc::new(halo::agent::core::checkpoint::Memory::new());
     let workflow = with_compile(builder.compile().unwrap())
+        .with_checkpoint(checkpoint.clone())
         .with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
     let mut run = workflow
         .run(Cancellation::new(), 1, 1, Input::default(), true)
@@ -89,7 +91,12 @@ async fn duplicate_dsl_bindings_keep_the_original_condition_and_loop() {
     while let Some(event) = run.next().await {
         event.unwrap();
     }
-    let state = run.state().unwrap();
+    let state: halo::agent::workflow::State = serde_json::from_value(
+        halo::agent::checkpoint::Checkpoint::load(checkpoint.as_ref(), 1, 1, &Cancellation::new())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(state.nodes["select"].executions.len(), 2);
     assert_eq!(state.nodes["left"].executions.len(), 2);
     assert!(state.nodes["right"].executions.is_empty());

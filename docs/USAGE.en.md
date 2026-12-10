@@ -316,14 +316,14 @@ while let Some(event) = futures_util::StreamExt::next(&mut events).await {
 }
 ```
 
-`Workflow.run` returns an owned run handle that implements the Event Stream and exposes `run.state()` as a read-only copy of the current in-memory Workflow State. The stream does not borrow the reusable configuration, so it can be moved directly into an independent Tokio task. The stream and State are separate observation paths. Starting another chat with the same configuration never reuses the first chat's State. Use the configured `Checkpoint::load` for persisted recovery data after a process restart.
+`Workflow.run` returns an owned run handle that implements the Event Stream and exposes `run.state()` as a read-only copy of the current in-memory Workflow State. The stream does not borrow the reusable configuration, so it can be moved directly into an independent Tokio task. The stream and State are separate observation paths. Each chat owns its own State. `run.state()` is available while the Workflow runs or waits. Once it settles, inspect saved State through the configured `Checkpoint::load`. The Run releases State at closeout, even when the application still holds its handle.
 
 Workflow and Agent use the same public `Input` type. Workflow performs one internal initial projection: text and media payloads are appended to the `parts` of the current `Message` inside the initial `Messages`, while a `json` payload whose `data` is an object is merged into that `Message.values`. Ordinary Nodes read those fields through `attrs.input`, and Node results continue to live in each output message's `values`. No Workflow-specific input type is added, and `metadata` is not copied into Node business fields.
 
-Normal completion, failure, or cancellation performs one final persistence closeout at the existing boundary. Deltas, tool intermediates, and model process messages do not create separate history records. The next run loads the committed history and appends its new current input. A waiting or interrupted run still saves a resumable Checkpoint so a process restart can continue the live scene.
+When configured, Checkpoint saves the Workflow's terminal State. If that write fails, the stream yields the storage error. In the same process, call `run` again with the same session and chat IDs to retry only the write. After a restart, recovery uses the actual saved Checkpoint.
 
-`Workflow.run` fixes the `stream` mode for the invocation. `true` exposes `Delta` and `Complete`, while `false`
-exposes `Complete` only. A later `reply` keeps the mode saved for that run. Workflow State contains graph, node
+A new `Workflow.run` uses the requested `stream` mode. Recovery uses the mode saved in Checkpoint. `true` delivers
+`Delta` and `Complete`. `false` filters out `Delta`. Both modes deliver errors. Workflow State contains graph, node
 status, executions, attempts, values, waiting items, and recovery data. The compiled graph is immutable;
 each `run(cancellation, session_id, chat_id, ...)` owns one mutable State for exactly that identity.
 

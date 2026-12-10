@@ -155,7 +155,6 @@ impl<A: crate::agent::Agent<Reply = crate::agent::reply::Handle> + 'static> Eras
                                 if crate::runtime::workflow::events::has_parent()
                                     && let Some(scene) = observed.lock().expect("Agent State lock poisoned").clone()
                                     && published.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &scene))
-                                    && crate::runtime::wait::has_input(&scene)
                                 {
                                     published = Some(scene);
                                     std::task::Poll::Ready(Some(Update::Scene))
@@ -176,7 +175,20 @@ impl<A: crate::agent::Agent<Reply = crate::agent::reply::Handle> + 'static> Eras
                             continue;
                         }
                         Update::Event(event) => {
-                            published = observed.lock().expect("Agent State lock poisoned").clone();
+                            let scene = observed.lock().expect("Agent State lock poisoned").clone();
+                            if matches!(&*event, Ok(Event::Delta { .. }))
+                                && crate::runtime::workflow::events::has_parent()
+                                && scene.as_ref().is_some_and(|scene| {
+                                    published.as_ref().is_none_or(|old| !Arc::ptr_eq(old, scene))
+                                })
+                                && let Err(error) = crate::runtime::workflow::events::progress(
+                                    agent_attempt(&observed, &steps, &messages, usage.clone()),
+                                    None,
+                                ).await
+                            {
+                                return AgentRun { result: Err(error), messages, steps, usage, scene: None };
+                            }
+                            published = scene;
                             *event
                         }
                     };

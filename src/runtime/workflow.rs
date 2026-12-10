@@ -12,7 +12,7 @@ pub mod tool;
 pub mod wait;
 
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -37,9 +37,10 @@ pub use graph::{
 /// Reusable Workflow definition and execution configuration.
 ///
 /// A `Workflow` does not represent one session or chat. Each call to `run`
-/// returns its own `Run` handle for the supplied identity.
+/// returns its own `Run` handle for the supplied identity. Configuration
+/// changes apply to subsequent runs; existing executions retain their configuration.
 pub struct Workflow {
-    runtime: Arc<Runtime>,
+    runtime: Runtime,
 }
 
 /// One running Workflow and its event stream.
@@ -48,10 +49,11 @@ pub struct Workflow {
 /// independent from other handles created from the same `Workflow` value.
 pub struct Run {
     stream: Pin<Box<dyn Stream<Item = Result<crate::event::Event, Error>> + Send + 'static>>,
-    workflow: Arc<Runtime>,
+    contexts: Arc<Mutex<BTreeMap<Key, Option<Engine>>>>,
+    replies: crate::runtime::reply::Hub,
     session_id: i64,
     chat_id: i64,
-    state: Arc<Mutex<State>>,
+    state: Arc<Mutex<Option<State>>>,
 }
 
 impl Unpin for Run {}
@@ -65,12 +67,13 @@ impl Stream for Run {
 }
 
 impl Run {
-    /// Read the latest in-memory state for this running Workflow.
+    /// Read in-memory State while this Workflow is running or waiting.
     pub fn state(&self) -> Result<State, Error> {
         self.state
             .lock()
-            .map(|state| state.clone())
-            .map_err(|_| Error::new("CONFLICT", "Workflow State lock poisoned"))
+            .map_err(|_| Error::new("INVALID_STATE", "Workflow State lock poisoned"))?
+            .clone()
+            .ok_or_else(|| Error::new("NOT_FOUND", "Workflow run has ended"))
     }
 
     /// Submit feedback to this run's waiting step.
@@ -79,63 +82,76 @@ impl Run {
         cancellation: crate::Cancellation,
         input: Input,
     ) -> Result<(), Error> {
-        self.workflow
-            .reply(cancellation, self.session_id, self.chat_id, input)
-            .await
+        let message = crate::runtime::reply::message(input, self.session_id, self.chat_id)?;
+        if self
+            .state
+            .lock()
+            .map_err(|_| Error::new("INVALID_STATE", "Workflow State lock poisoned"))?
+            .is_none()
+        {
+            return Err(Error::new("NOT_FOUND", "Workflow run has ended"));
+        }
+        let response = Messages::new([message.clone()]);
+        let input = crate::components::payload::from_message(&message);
+        match self.replies.submit(message.clone(), &cancellation) {
+            Ok(()) => Ok(()),
+            Err(error) if error.code == crate::ErrorCode::NotFound => {
+                let mut contexts = self
+                    .contexts
+                    .lock()
+                    .map_err(|_| Error::new("INVALID_STATE", "Workflow execution lock poisoned"))?;
+                let Some(slot) = contexts.get_mut(&(self.session_id, self.chat_id)) else {
+                    return Err(error);
+                };
+                let Some(engine) = slot.as_mut() else {
+                    return Err(error);
+                };
+                engine.reply_saved(response, input, message, &cancellation)
+            }
+            Err(error) => Err(error),
+        }
     }
 }
 
 /// Create a reusable Workflow from an immutable compiled definition.
 pub fn with_compile(workflow: Compile) -> Workflow {
     Workflow {
-        runtime: Arc::new(Runtime::with_compile(workflow)),
+        runtime: Runtime::with_compile(workflow),
     }
 }
 
 impl Workflow {
-    fn map_runtime(self, update: impl FnOnce(Runtime) -> Runtime) -> Self {
-        let runtime = match Arc::try_unwrap(self.runtime) {
-            Ok(runtime) => runtime,
-            Err(_) => panic!("Workflow configuration cannot be changed after run"),
-        };
-        Self {
-            runtime: Arc::new(update(runtime)),
-        }
-    }
-
     pub fn with_checkpoint<C: crate::checkpoint::Checkpoint + 'static>(
         self,
         checkpoint: C,
     ) -> Self {
-        self.map_runtime(|runtime| runtime.with_checkpoint(checkpoint))
+        Self {
+            runtime: self.runtime.with_checkpoint(checkpoint),
+        }
     }
 
     pub fn with_id_fn<F>(self, id_fn: F) -> Self
     where
         F: Fn() -> i64 + Send + Sync + 'static,
     {
-        self.map_runtime(|runtime| runtime.with_id_fn(id_fn))
+        Self {
+            runtime: self.runtime.with_id_fn(id_fn),
+        }
     }
 
     /// Set the clock sampled once when a new Workflow run is initialized.
     /// The value is saved in the initial Message and reused on recovery.
-    pub fn system_time<F>(self, system_time: F) -> Self
+    pub fn system_time<F>(mut self, system_time: F) -> Self
     where
         F: Fn() -> String + Send + Sync + 'static,
     {
-        self.map_runtime(|mut runtime| {
-            runtime.system_time = Arc::new(system_time);
-            runtime
-        })
+        self.runtime.system_time = Arc::new(system_time);
+        self
     }
 
     pub fn with_max_concurrency(self, max_concurrency: usize) -> Result<Self, Error> {
-        let runtime = match Arc::try_unwrap(self.runtime) {
-            Ok(runtime) => runtime,
-            Err(_) => return Err(Error::new("CONFLICT", "Workflow is already running")),
-        };
         Ok(Self {
-            runtime: Arc::new(runtime.with_max_concurrency(max_concurrency)?),
+            runtime: self.runtime.with_max_concurrency(max_concurrency)?,
         })
     }
 
@@ -153,7 +169,8 @@ impl Workflow {
             .await?;
         Ok(Run {
             stream: events,
-            workflow: Arc::clone(&self.runtime),
+            contexts: Arc::clone(&self.runtime.contexts),
+            replies: self.runtime.replies.clone(),
             session_id,
             chat_id,
             state,
@@ -217,7 +234,7 @@ type CheckpointLoad = Arc<
 /// not a public registry or a second State model.
 struct Runtime {
     workflow: Compile,
-    contexts: Arc<Mutex<BTreeMap<Key, Slot>>>,
+    contexts: Arc<Mutex<BTreeMap<Key, Option<Engine>>>>,
     replies: crate::runtime::reply::Hub,
     next_exec_id: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
     max_concurrency: usize,
@@ -229,11 +246,6 @@ struct Runtime {
 
 type Key = (i64, i64);
 
-struct Slot {
-    engine: Option<Engine>,
-    active: bool,
-}
-
 #[derive(Clone)]
 pub(crate) struct RecoveryReply {
     pub response: Messages,
@@ -241,12 +253,13 @@ pub(crate) struct RecoveryReply {
     pub path: Vec<graph::ReplyExecution>,
 }
 
-/// Moves one chat execution into its original stream and returns it on drop.
-/// No mutex guard crosses await, no cloned live State or public handle exists.
+/// Reserves one Chat while loading or driving its engine. Drop returns
+/// unfinished work to its own slot and removes settled runs.
 struct ExecutionOwner {
     engine: Option<Engine>,
     key: Key,
-    home: Arc<Mutex<BTreeMap<Key, Slot>>>,
+    home: Arc<Mutex<BTreeMap<Key, Option<Engine>>>>,
+    reply_owner: Option<crate::runtime::reply::Owner>,
 }
 impl std::ops::Deref for ExecutionOwner {
     type Target = Engine;
@@ -261,31 +274,37 @@ impl std::ops::DerefMut for ExecutionOwner {
 }
 impl Drop for ExecutionOwner {
     fn drop(&mut self) {
-        if let Some(engine) = self.engine.as_mut()
-            && !matches!(
-                engine.state.status,
-                Status::Succeeded | Status::Failed | Status::Cancelled
-            )
-            && engine.state.mark_waiting()
-        {
-            // Dropping a live stream is an explicit loss of the stream handle, not
-            // a second cancellation state. Keep the resumable execution and
-            // expose it as the existing paused/waiting state so the next
-            // checkpoint or reply can continue from the same State without
-            // re-running completed work.
-            engine.state.status = Status::Paused;
-        }
-        if let Some(engine) = self.engine.as_ref() {
-            engine.observe_state();
+        drop(self.reply_owner.take());
+        let mut engine = self.engine.take();
+        if let Some(current) = &mut engine {
+            if current.terminal() {
+                // The handle observes live work only, even if this terminal
+                // state must be retained for a failed Checkpoint submission.
+                if let Some(state) = &current.state_observer
+                    && let Ok(mut state) = state.lock()
+                {
+                    *state = None;
+                }
+                if current.pending_result.is_none() {
+                    engine = None;
+                }
+            } else {
+                if current.state.mark_waiting() {
+                    current.state.status = Status::Paused;
+                }
+                current.observe_state();
+            }
         }
         let mut contexts = self.home.lock().expect("Workflow execution lock poisoned");
-        contexts.insert(
-            self.key,
-            Slot {
-                engine: self.engine.take(),
-                active: false,
-            },
-        );
+        match engine {
+            Some(mut engine) => {
+                engine.state_observer = None;
+                contexts.insert(self.key, Some(engine));
+            }
+            None => {
+                contexts.remove(&self.key);
+            }
+        }
     }
 }
 
@@ -331,13 +350,7 @@ impl Runtime {
             ));
         }
         self.max_concurrency = max_concurrency;
-        if let Ok(mut contexts) = self.contexts.lock() {
-            for slot in contexts.values_mut() {
-                if let Some(engine) = slot.engine.as_mut() {
-                    engine.max_concurrency = max_concurrency;
-                }
-            }
-        }
+
         Ok(self)
     }
     #[allow(dead_code)]
@@ -349,13 +362,7 @@ impl Runtime {
         let mut memory = Memory::default();
         memory.set(config);
         self.memory = memory.clone();
-        if let Ok(mut contexts) = self.contexts.lock() {
-            for slot in contexts.values_mut() {
-                if let Some(engine) = slot.engine.as_mut() {
-                    engine.memory = Some(memory.clone());
-                }
-            }
-        }
+
         Ok(self)
     }
     fn with_checkpoint<C: crate::checkpoint::Checkpoint + 'static>(
@@ -378,14 +385,8 @@ impl Runtime {
             })
         });
         self.checkpoint_load = Some(load);
-        self.checkpoint_save = Some(save.clone());
-        if let Ok(mut contexts) = self.contexts.lock() {
-            for slot in contexts.values_mut() {
-                if let Some(engine) = slot.engine.as_mut() {
-                    engine.checkpoint = Some(save.clone());
-                }
-            }
-        }
+        self.checkpoint_save = Some(save);
+
         self
     }
     fn configure(&self, engine: &mut Engine) {
@@ -394,47 +395,59 @@ impl Runtime {
         engine.checkpoint = self.checkpoint_save.clone();
     }
 
-    async fn ensure_engine(
+    async fn engine(
         &self,
         session_id: i64,
         chat_id: i64,
         cancellation: &crate::Cancellation,
-    ) -> Result<(), Error> {
-        if chat_id <= 0 {
-            return Err(Error::new("INVALID_ARGUMENTS", "chat_id must be positive"));
+    ) -> Result<ExecutionOwner, Error> {
+        if session_id <= 0 || chat_id <= 0 {
+            return Err(Error::new(
+                "INVALID_ARGUMENTS",
+                "session_id and chat_id must be positive",
+            ));
         }
         let key = (session_id, chat_id);
-        {
-            let contexts = self
+        // Reserve before loading. Other Chats can use the Workflow during I/O,
+        // and the same Chat cannot load a second copy of an active execution.
+        let engine = {
+            let mut contexts = self
                 .contexts
                 .lock()
-                .map_err(|_| Error::new("CONFLICT", "Workflow execution lock poisoned"))?;
-            if contexts.contains_key(&key) {
-                return Ok(());
-            }
-        }
-
-        let mut engine = match &self.checkpoint_load {
-            Some(load) => match load(session_id, chat_id, cancellation.clone()).await {
-                Ok(snapshot) => Engine::load(session_id, chat_id, self.workflow.clone(), snapshot)?,
-                Err(error) if error.code == crate::ErrorCode::NotFound => {
-                    Engine::new(session_id, chat_id, self.workflow.clone())?
+                .map_err(|_| Error::new("INVALID_STATE", "Workflow execution lock poisoned"))?;
+            match contexts.entry(key) {
+                Entry::Occupied(mut slot) => Some(slot.get_mut().take().ok_or_else(|| {
+                    Error::new("CONFLICT", "Workflow already has an active run stream")
+                })?),
+                Entry::Vacant(slot) => {
+                    slot.insert(None);
+                    None
                 }
-                Err(error) => return Err(error),
-            },
-            None => Engine::new(session_id, chat_id, self.workflow.clone())?,
+            }
         };
-        self.configure(&mut engine);
-
-        let mut contexts = self
-            .contexts
-            .lock()
-            .map_err(|_| Error::new("CONFLICT", "Workflow execution lock poisoned"))?;
-        contexts.entry(key).or_insert(Slot {
-            engine: Some(engine),
-            active: false,
-        });
-        Ok(())
+        let mut owner = ExecutionOwner {
+            engine,
+            key,
+            home: Arc::clone(&self.contexts),
+            reply_owner: None,
+        };
+        if owner.engine.is_none() {
+            let mut engine = match &self.checkpoint_load {
+                Some(load) => match load(session_id, chat_id, cancellation.clone()).await {
+                    Ok(snapshot) => {
+                        Engine::load(session_id, chat_id, self.workflow.clone(), snapshot)?
+                    }
+                    Err(error) if error.code == crate::ErrorCode::NotFound => {
+                        Engine::new(session_id, chat_id, self.workflow.clone())?
+                    }
+                    Err(error) => return Err(error),
+                },
+                None => Engine::new(session_id, chat_id, self.workflow.clone())?,
+            };
+            self.configure(&mut engine);
+            owner.engine = Some(engine);
+        }
+        Ok(owner)
     }
 
     fn input_with_identity(
@@ -484,43 +497,6 @@ impl Runtime {
         let messages = Messages::new([message]);
         Self::input_with_identity(messages, session_id, chat_id)
     }
-    /// Submit to the actual feedback Step. Outputs stay on the original run stream.
-    /// This value scopes the reply submission; it does not cancel other Workflow or Agent runs.
-    async fn reply(
-        &self,
-        cancellation: crate::Cancellation,
-        session_id: i64,
-        chat_id: i64,
-        input: Input,
-    ) -> Result<(), Error> {
-        let message = crate::runtime::reply::message(input, session_id, chat_id)?;
-        self.ensure_engine(session_id, chat_id, &cancellation)
-            .await?;
-        let response = Messages::new([message.clone()]);
-        let input = crate::components::payload::from_message(&message);
-        match self.replies.submit(message.clone(), &cancellation) {
-            Ok(()) => Ok(()),
-            Err(error) if error.code == crate::ErrorCode::NotFound => {
-                let Ok(mut contexts) = self.contexts.try_lock() else {
-                    return Err(error);
-                };
-                let Some(slot) = contexts.get_mut(&(session_id, chat_id)) else {
-                    return Err(error);
-                };
-                if slot.active {
-                    return Err(Error::new(
-                        "CONFLICT",
-                        "Workflow already has an active run stream",
-                    ));
-                }
-                let Some(engine) = slot.engine.as_mut() else {
-                    return Err(error);
-                };
-                engine.reply_saved(response, input, message, &cancellation)
-            }
-            Err(error) => Err(error),
-        }
-    }
     async fn run_with_state(
         &self,
         cancellation: crate::Cancellation,
@@ -537,7 +513,7 @@ impl Runtime {
                         + 'static,
                 >,
             >,
-            Arc<Mutex<State>>,
+            Arc<Mutex<Option<State>>>,
         ),
         Error,
     > {
@@ -548,49 +524,23 @@ impl Runtime {
             )
         })?;
         let mut initial_messages = Self::input_messages(input, session_id, chat_id)?;
-        self.ensure_engine(session_id, chat_id, &cancellation)
-            .await?;
-        let mut engine = {
-            let mut home = self
-                .contexts
-                .try_lock()
-                .map_err(|_| Error::new("CONFLICT", "Workflow already has an active run stream"))?;
-            let slot = home
-                .get_mut(&(session_id, chat_id))
-                .ok_or_else(|| Error::new("NOT_FOUND", "Workflow chat state not found"))?;
-            if slot.active {
-                return Err(Error::new(
-                    "CONFLICT",
-                    "Workflow already has an active run stream",
-                ));
+        let mut engine = self.engine(session_id, chat_id, &cancellation).await?;
+        if let Some(saved) = &engine.state.initial {
+            if initial_messages.is_empty() {
+                initial_messages = saved.clone();
+            } else if let Some(time) = execution::current_message(saved)?
+                .and_then(|message| message.values.get(SYSTEM_TIME))
+            {
+                // Compare business input using the saved runtime-owned time.
+                initial_messages.0[0]
+                    .values
+                    .insert(SYSTEM_TIME.into(), time.clone());
             }
-            let engine = slot.engine.as_mut().ok_or_else(|| {
-                Error::new("CONFLICT", "Workflow already has an active run stream")
-            })?;
-            if let Some(saved) = &engine.state.initial {
-                if initial_messages.is_empty() {
-                    initial_messages = saved.clone();
-                } else if let Some(time) = execution::current_message(saved)?
-                    .and_then(|message| message.values.get(SYSTEM_TIME))
-                {
-                    // Compare the supplied business input with the original
-                    // message using the same runtime-owned field.
-                    initial_messages.0[0]
-                        .values
-                        .insert(SYSTEM_TIME.into(), time.clone());
-                }
-            } else if initial_messages.is_empty() {
-                initial_messages =
-                    Messages::new([crate::Message::new(crate::components::message::Role::User)]);
-            }
-            engine.validate_run_input(&initial_messages)?;
-            slot.active = true;
-            ExecutionOwner {
-                engine: slot.engine.take(),
-                key: (session_id, chat_id),
-                home: Arc::clone(&self.contexts),
-            }
-        };
+        } else if initial_messages.is_empty() {
+            initial_messages =
+                Messages::new([crate::Message::new(crate::components::message::Role::User)]);
+        }
+        engine.validate_run_input(&initial_messages)?;
         let mut metadata = execution::current_message(&initial_messages)?
             .map(crate::components::payload::from_message)
             .unwrap_or_default()
@@ -610,20 +560,24 @@ impl Runtime {
             engine.state.initial = Some(initial_messages.clone());
             engine.state.stream = stream;
         }
-        let state = Arc::new(Mutex::new(engine.state.clone()));
+        let stream = engine.state.stream;
+        let state = Arc::new(Mutex::new(
+            (!engine.terminal()).then(|| engine.state.clone()),
+        ));
         engine.state_observer = Some(state.clone());
-        let owner = interaction.owner();
+        engine.reply_owner = Some(interaction.owner());
         let limit = engine.max_concurrency;
         let output = events::stream(events::Output::default(), chat_id, async move {
-            let _owner = owner;
-            admission::run(
+            let result = admission::run(
                 limit,
                 events::with_interaction(
                     interaction,
                     engine.execute(initial_messages, next_exec_id, cancellation),
                 ),
             )
-            .await
+            .await;
+            drop(engine);
+            result
         });
         if stream {
             Ok((Box::pin(output), state))

@@ -217,7 +217,6 @@ pub(crate) async fn run(
                     && published_scene
                         .as_ref()
                         .is_none_or(|old| !Arc::ptr_eq(old, &scene))
-                    && crate::runtime::wait::has_input(&scene)
                 {
                     Poll::Ready(Some(Update::Scene(scene)))
                 } else {

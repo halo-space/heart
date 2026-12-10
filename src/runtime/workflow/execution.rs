@@ -29,9 +29,11 @@ pub(super) struct Engine {
     pub(super) workflow: Compile,
     pub(super) state: State,
     /// Shared read-only publication for the owning Workflow Run.
-    pub(super) state_observer: Option<Arc<Mutex<State>>>,
+    pub(super) state_observer: Option<Arc<Mutex<Option<State>>>>,
     pub(super) max_concurrency: usize,
     pub(super) checkpoint: Option<CheckpointSave>,
+    // A failed final save retains the original execution result for retry.
+    pub(super) pending_result: Option<Result<Messages, Error>>,
     pub(super) memory: Option<Memory>,
     pub(super) memory_execute: Option<Execute>,
     pub(super) memory_closed: bool,
@@ -179,7 +181,7 @@ impl Engine {
         if let Some(observer) = &self.state_observer
             && let Ok(mut state) = observer.lock()
         {
-            *state = self.state.clone();
+            *state = Some(self.state.clone());
         }
     }
 
@@ -229,6 +231,7 @@ impl Engine {
             state_observer: None,
             max_concurrency: 100,
             checkpoint: None,
+            pending_result: None,
             memory: None,
             memory_execute: None,
             memory_closed: false,
@@ -265,6 +268,7 @@ impl Engine {
             state_observer: None,
             max_concurrency: 100,
             checkpoint: None,
+            pending_result: None,
             memory: None,
             memory_execute: None,
             memory_closed: false,
@@ -460,6 +464,26 @@ impl Engine {
         .await
     }
 
+    pub(super) fn terminal(&self) -> bool {
+        matches!(
+            self.state.status,
+            graph::Status::Succeeded | graph::Status::Failed | graph::Status::Cancelled
+        )
+    }
+
+    async fn save(&self) -> Result<(), Error> {
+        if let Some(checkpoint) = &self.checkpoint {
+            checkpoint(
+                self.state.session_id,
+                self.state.chat_id,
+                self.snapshot()?,
+                crate::Cancellation::new(),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn execute_inner(
         &mut self,
         initial_messages: Messages,
@@ -467,15 +491,17 @@ impl Engine {
         cancellation: crate::Cancellation,
     ) -> Result<Messages, Error> {
         self.validate_run_input(&initial_messages)?;
-        // A terminal snapshot is already closed. Re-running it is a read of
-        // the committed result and must not create another Chat record
-        // or invoke any node again.
-        if matches!(
-            self.state.status,
-            graph::Status::Succeeded | graph::Status::Failed | graph::Status::Cancelled
-        ) {
-            let result =
-                Box::pin(self.run_inner(initial_messages, next_exec_id, cancellation)).await;
+        // Terminal execution can only retry its pending save or replay the
+        // committed result. Neither path executes a node again.
+        if self.terminal() {
+            let result = if let Some(result) = self.pending_result.clone() {
+                self.save().await?;
+                self.pending_result = None;
+                self.close_memory(&result).await?;
+                result
+            } else {
+                Box::pin(self.run_inner(initial_messages, next_exec_id, cancellation)).await
+            };
             if result.is_ok() {
                 for event in terminal_observations(&self.state) {
                     events::emit(event).await;
@@ -525,17 +551,11 @@ impl Engine {
             }
             self.state.recompute_usage();
         }
-        self.observe_state();
-        if let Some(checkpoint) = self.checkpoint.clone() {
-            let state = self.snapshot()?;
-            checkpoint(
-                self.state.session_id,
-                self.state.chat_id,
-                state,
-                crate::Cancellation::new(),
-            )
-            .await?;
+        if self.terminal() && self.checkpoint.is_some() {
+            self.pending_result = Some(result.clone());
         }
+        self.save().await?;
+        self.pending_result = None;
         self.close_memory(&result).await?;
         result
     }
