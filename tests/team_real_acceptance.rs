@@ -1,7 +1,7 @@
 //! Real Team acceptance. Every model call uses the configured VLLM service.
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicI64, AtomicUsize, Ordering},
 };
 
@@ -60,6 +60,61 @@ impl Middleware for Probe {
     async fn after_execute(&self, _: &mut Value, _: &Cancellation) -> Result<(), Error> {
         self.active.fetch_sub(1, Ordering::SeqCst);
         Ok(())
+    }
+}
+
+#[derive(Clone, Default)]
+struct Hooks(Arc<Mutex<Vec<&'static str>>>);
+
+impl Hooks {
+    fn calls(&self) -> Vec<&'static str> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Middleware for Hooks {
+    async fn before_execute(&self, _: &mut Value, _: &Cancellation) -> Result<(), Error> {
+        self.0.lock().unwrap().push("before_execute");
+        Ok(())
+    }
+
+    async fn before_model(&self, _: &mut Value, _: &Cancellation) -> Result<(), Error> {
+        self.0.lock().unwrap().push("before_model");
+        Ok(())
+    }
+
+    async fn after_model(&self, _: &mut Value, _: &Cancellation) -> Result<(), Error> {
+        self.0.lock().unwrap().push("after_model");
+        Ok(())
+    }
+
+    async fn after_execute(&self, _: &mut Value, _: &Cancellation) -> Result<(), Error> {
+        self.0.lock().unwrap().push("after_execute");
+        Ok(())
+    }
+}
+
+struct Clock(Arc<AtomicUsize>);
+
+impl Tool for Clock {
+    fn definition(&self) -> &ToolDefinition {
+        static DEFINITION: std::sync::LazyLock<ToolDefinition> =
+            std::sync::LazyLock::new(|| ToolDefinition {
+                name: "current_time".into(),
+                description: "Read the current Unix timestamp".into(),
+                parameters: serde_json::from_value(json!({
+                    "type": "object", "properties": {}, "additionalProperties": false
+                }))
+                .expect("valid clock schema"),
+            });
+        &DEFINITION
+    }
+
+    async fn call(&self, _: &Call, _: &Cancellation) -> Result<Message, Error> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Message::function(json!({
+            "unix_seconds": jiff::Timestamp::now().as_second()
+        })))
     }
 }
 
@@ -381,6 +436,158 @@ async fn real_team_planner_task_assigns_member_and_reuses_agent_graph() {
     assert!(tail.iter().any(|event| matches!(event.as_ref().unwrap(),
         Event::Complete { message, .. } if message.metadata.contains_key("node_id")
     )));
+}
+
+#[tokio::test]
+#[ignore = "requires a real model with tool calling"]
+async fn real_team_assignment_uses_each_agents_middleware_and_budget() {
+    let provider = provider().expect("construct real provider");
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+    let leader_hooks = Hooks::default();
+    let member_hooks = Hooks::default();
+    let reviewer = agent::react()
+        .model(chat(&provider).unwrap())
+        .system_prompt("你是 reviewer。直接用一句话回答任务，不调用工具。")
+        .middleware(member_hooks.clone())
+        .with_max_iters(1)
+        .build()
+        .unwrap();
+    let team = agent::team()
+        .leader(
+            agent::react()
+                .model(chat(&provider).unwrap())
+                .system_prompt(
+                    r#"第一次响应必须直接调用一次 team_assign。参数为 {"name":"reviewer","input":{"payload":[{"type":"text","data":{"value":"判断二加二等于几，只回复结论。"}}]}}。收到工具结果后直接总结。不要调用 plan 或其他工具。"#,
+                )
+                .middleware(leader_hooks.clone())
+                .with_max_iters(2)
+                .checkpoint(checkpoint.clone()),
+        )
+        .member(SubAgent::new("reviewer", reviewer).unwrap())
+        .with_id_fn(next_id)
+        .build()
+        .unwrap();
+
+    let (session_id, chat_id) = (9_200_002, 9_200_031);
+    let query = reply(
+        &input(),
+        "请交给 reviewer 判断二加二等于几，收到结果后简短总结。",
+    );
+    let events = team
+        .run(Cancellation::new(), session_id, chat_id, query, false)
+        .await
+        .unwrap();
+    let events = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        events.collect::<Vec<_>>(),
+    )
+    .await
+    .expect("Team assignment completes");
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+    let saved = checkpoint
+        .load(session_id, chat_id, &Cancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(saved["status"], "succeeded");
+    assert_eq!(saved["iteration"], 2);
+    let member = &saved_member(&saved, "reviewer")["execution"]["attempts"][0]["agent"];
+    assert_eq!(member["status"], "succeeded");
+    assert_eq!(member["iteration"], 1);
+    assert_eq!(
+        leader_hooks.calls(),
+        [
+            "before_execute",
+            "before_model",
+            "after_model",
+            "before_model",
+            "after_model",
+            "after_execute"
+        ]
+    );
+    assert_eq!(
+        member_hooks.calls(),
+        [
+            "before_execute",
+            "before_model",
+            "after_model",
+            "after_execute"
+        ]
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a real model with tool calling and structured planning"]
+async fn real_team_plan_shares_leaders_budget() {
+    let provider = provider().expect("construct real provider");
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+    let leader_hooks = Hooks::default();
+    let team = agent::team()
+        .leader(
+            agent::react()
+                .model(chat(&provider).unwrap())
+                .system_prompt(
+                    "这是一个规划任务。第一次响应必须调用 plan，生成只有一个节点 task 的计划，edges 为空数组。计划任务直接回答问题，不要调用任何其他工具。计划完成后再做最终总结。",
+                )
+                .middleware(leader_hooks.clone())
+                .with_max_iters(3)
+                .checkpoint(checkpoint.clone()),
+        )
+        .with_id_fn(next_id)
+        .build()
+        .unwrap();
+
+    let (session_id, chat_id) = (9_200_002, 9_200_032);
+    let query = reply(
+        &input(),
+        "用一个计划节点计算二加二。只生成一个节点，执行完再总结。",
+    );
+    let events = team
+        .run(Cancellation::new(), session_id, chat_id, query, false)
+        .await
+        .unwrap();
+    let events = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        events.collect::<Vec<_>>(),
+    )
+    .await
+    .expect("planned Team reaches its budget limit");
+    assert!(
+        matches!(events.last(), Some(Err(error)) if error.code == halo::agent::ErrorCode::MaxIters),
+        "{events:?}"
+    );
+    let saved = checkpoint
+        .load(session_id, chat_id, &Cancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(saved["status"], "failed");
+    assert_eq!(saved["iteration"], 3);
+    let nodes = saved["nodes"].as_object().expect("saved Plan nodes");
+    assert_eq!(nodes.len(), 1);
+    let node = nodes.values().next().unwrap();
+    assert_eq!(node["status"], "succeeded");
+    let steps = node["execution"]["attempts"][0]["steps"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        steps
+            .iter()
+            .filter(|step| step["kind"] == "model" && step["status"] == "succeeded")
+            .count(),
+        1
+    );
+    assert_eq!(
+        leader_hooks.calls(),
+        [
+            "before_execute",
+            "before_model",
+            "after_model",
+            "before_model",
+            "after_model",
+            "before_model",
+            "after_model",
+            "after_execute"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -850,10 +1057,19 @@ async fn real_team_serializes_same_member_tasks_and_runs_other_members_concurren
 #[tokio::test]
 #[ignore = "requires HEART_VLLM_BASE_URL, HEART_VLLM_API_KEY and HEART_VLLM_MODEL"]
 async fn real_team_handoff_transfers_control_to_member() {
-    let provider = provider().expect("construct real VLLM provider");
-    let reviewer = agent::chat()
+    let provider = provider().expect("construct real provider");
+    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+    let leader_hooks = Hooks::default();
+    let member_hooks = Hooks::default();
+    let clock_calls = Arc::new(AtomicUsize::new(0));
+    let reviewer = agent::react()
         .model(handoff_chat(&provider).expect("reviewer model"))
-        .system_prompt("你是 reviewer。收到任务后只回复 HANDOFF_OK，不要调用工具。")
+        .system_prompt(
+            "收到任务后必须先调用 current_time 读取实际 Unix 时间。拿到工具结果后直接报告时间戳，不要再次调用工具。",
+        )
+        .tools(Clock(clock_calls.clone()))
+        .middleware(member_hooks.clone())
+        .with_max_iters(2)
         .build()
         .expect("build reviewer");
     let team = agent::team()
@@ -861,8 +1077,11 @@ async fn real_team_handoff_transfers_control_to_member() {
             agent::react()
                 .model(handoff_chat(&provider).expect("leader model"))
                 .system_prompt(
-                    "你是 Team Leader。现在必须直接调用一次名为 agent_handoff 的工具，把完整 agent::Input 交给 reviewer。禁止调用 plan、team_assign 或其他工具；调用成功后不要再输出文本。",
-                ),
+                    "你是 Team Leader。现在必须直接调用一次 agent_handoff，把读取 Unix 时间的任务和完整 agent::Input 交给 reviewer。禁止调用 plan、team_assign 或其他工具。",
+                )
+                .middleware(leader_hooks.clone())
+                .with_max_iters(1)
+                .checkpoint(checkpoint.clone()),
         )
         .member(
             SubAgent::new("reviewer", reviewer)
@@ -874,13 +1093,24 @@ async fn real_team_handoff_transfers_control_to_member() {
         .build()
         .expect("build Team with Handoff");
 
+    let (session_id, chat_id) = (9_200_002, 9_200_033);
     let events = team
-        .run(Cancellation::new(), 9_200_002, 9_200_001, input(), true)
+        .run(
+            Cancellation::new(),
+            session_id,
+            chat_id,
+            reply(
+                &input(),
+                "请直接把查询当前 Unix 时间的任务转交给 reviewer。",
+            ),
+            true,
+        )
         .await
         .expect("start Team Handoff");
-    let events = tokio::time::timeout(std::time::Duration::from_secs(120), async {
-        events.collect::<Vec<_>>().await
-    })
+    let events = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        events.collect::<Vec<_>>(),
+    )
     .await
     .expect("Team Handoff must finish");
     assert!(
@@ -888,15 +1118,37 @@ async fn real_team_handoff_transfers_control_to_member() {
         "Handoff failed: {events:?}"
     );
     assert!(
-        events.iter().any(|event| matches!(
-            event.as_ref().unwrap(),
-            Event::Complete {
-                message,
-                finish_reason: Some(reason),
-                ..
-            } if reason == "handoff" && message.role == Role::Assistant
-        )),
+        matches!(
+            events.last(),
+            Some(Ok(Event::Complete {message, finish_reason: Some(reason), ..}))
+                if reason == "handoff" && message.role == Role::Assistant
+        ),
         "expected terminal handoff event, got {events:?}"
+    );
+    let saved = checkpoint
+        .load(session_id, chat_id, &Cancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(saved["status"], "succeeded");
+    assert_eq!(saved["iteration"], 1);
+    let member = &saved_member(&saved, "reviewer")["execution"]["attempts"][0]["agent"];
+    assert_eq!(member["status"], "succeeded");
+    assert_eq!(member["iteration"], 2);
+    assert_eq!(clock_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        leader_hooks.calls(),
+        ["before_execute", "before_model", "after_model"]
+    );
+    assert_eq!(
+        member_hooks.calls(),
+        [
+            "before_execute",
+            "before_model",
+            "after_model",
+            "before_model",
+            "after_model",
+            "after_execute"
+        ]
     );
 }
 
