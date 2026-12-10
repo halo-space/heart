@@ -23,19 +23,6 @@ type ErasedStream =
 type Run = crate::components::agent::Run<ErasedStream, Value, crate::agent::reply::Handle>;
 type RunFuture = Pin<Box<dyn Future<Output = Result<Run, Error>> + Send + 'static>>;
 
-struct SerializedStream {
-    inner: ErasedStream,
-    _guard: tokio::sync::OwnedMutexGuard<()>,
-}
-
-impl futures_core::Stream for SerializedStream {
-    type Item = Result<Event, Error>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.inner.as_mut().poll_next(cx)
-    }
-}
-
 trait ErasedAgent: Send + Sync {
     fn run(
         &self,
@@ -52,7 +39,6 @@ mod adapter {
 
     pub(super) struct Agent<A> {
         pub(super) agent: Arc<A>,
-        pub(super) serial: Arc<tokio::sync::Mutex<()>>,
     }
 }
 
@@ -69,19 +55,11 @@ where
         stream: bool,
     ) -> RunFuture {
         let agent = Arc::clone(&self.agent);
-        let serial = Arc::clone(&self.serial);
         Box::pin(async move {
-            let guard = serial.lock_owned().await;
-            crate::cancellation::check(&cancellation)?;
             let run = agent
                 .run(cancellation, session_id, chat_id, input, stream)
                 .await?;
-            Ok(run.map(move |stream| {
-                Box::pin(SerializedStream {
-                    inner: stream,
-                    _guard: guard,
-                }) as ErasedStream
-            }))
+            Ok(run.map(|stream| -> ErasedStream { stream }))
         })
     }
 }
@@ -96,6 +74,7 @@ pub struct SubAgent {
     name: String,
     description: String,
     runner: Arc<dyn ErasedAgent>,
+    serial: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl SubAgent {
@@ -115,8 +94,8 @@ impl SubAgent {
             description: String::new(),
             runner: Arc::new(adapter::Agent {
                 agent: Arc::new(agent),
-                serial: Arc::new(tokio::sync::Mutex::new(())),
             }),
+            serial: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 

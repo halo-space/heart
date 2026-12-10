@@ -53,37 +53,50 @@ pub(crate) async fn next<M: Chat + 'static>(
             ));
         }
 
-        // Root ordinary-feedback handles release Tool admission while waiting.
-        // Planned tasks retain their existing task-level suspension policy;
-        // admitting their queued calls here would bypass another ready task.
-        while state.active_tools.len().saturating_sub(
-            state
-                .steps
-                .iter()
-                .filter(|step| {
-                    !state.is_plan_task
-                        && step.status == crate::runtime::agent::node::status::step::Status::Waiting
-                        && step.waits.values().any(|wait| {
-                            wait.kind == "input"
+        // Root feedback waits can release capacity in the normal Tool
+        // dispatch window. Planned tasks use their task-level suspension.
+        loop {
+            let active = state.active_tools.len().saturating_sub(
+                state
+                    .steps
+                    .iter()
+                    .filter(|step| {
+                        !state.is_plan_task
+                            && step.status
+                                == crate::runtime::agent::node::status::step::Status::Waiting
+                            && step.waits.values().any(|wait| {
+                                wait.kind == "input"
                                 && wait.status
                                     == crate::runtime::agent::node::status::wait::Status::Waiting
-                        })
-                        && step.call_id.as_ref().is_some_and(|id| {
-                            !state
-                                .pending_calls
-                                .iter()
-                                .any(|(_, call)| &call.call_id == id)
-                        })
-                })
-                .count()
-                + if state.is_plan_task {
-                    0
-                } else {
-                    state.root.feedback_waiters()
-                },
-        ) < state.max_concurrency
-        {
-            let Some((index, call)) = state.pending_calls.pop_front() else {
+                            })
+                            && step.call_id.as_ref().is_some_and(|id| {
+                                !state
+                                    .pending_calls
+                                    .iter()
+                                    .any(|(_, call)| &call.call_id == id)
+                            })
+                    })
+                    .count()
+                    + if state.is_plan_task {
+                        0
+                    } else {
+                        state.root.feedback_waiters()
+                    },
+            );
+            let next = if active < state.max_concurrency {
+                state.pending_calls.pop_front()
+            } else if state.team_mode {
+                // The shared semaphore bounds executing members. Queue
+                // assignments even when a sibling is awaiting its member.
+                state
+                    .pending_calls
+                    .iter()
+                    .position(|(_, call)| call.name == "team_assign")
+                    .and_then(|position| state.pending_calls.remove(position))
+            } else {
+                None
+            };
+            let Some((index, call)) = next else {
                 break;
             };
             if call.name == "plan" && !state.is_plan_task {
@@ -190,34 +203,30 @@ pub(crate) async fn next<M: Chat + 'static>(
                 if let (Some(parent), Some(child)) = (&state.interaction, &interaction) {
                     parent.attach(&source, child);
                 }
-                let observer = observer.with_interaction(interaction.clone());
+                let observer = observer
+                    .with_interaction(interaction)
+                    .suppress_terminal(call.name == "agent_handoff");
                 let subagents = state.subagents.clone();
                 let handoff_targets = state.handoff_targets.clone();
                 let parent = state.metadata.clone();
                 let cancellation = state.cancellation.clone();
                 state.active_tools.push(Box::pin(async move {
-                    let entering = match &interaction {
-                        Some(run) => run.continue_execution(&cancellation).await,
-                        None => admission.acquire(&cancellation).await,
+                    let result = match select_subagent(&subagents, &handoff_targets, &call, &parent)
+                    {
+                        Ok((subagent, input)) => {
+                            crate::runtime::agent::subagent::run(
+                                subagent,
+                                input,
+                                &call,
+                                restore,
+                                cancellation,
+                                Some(observer),
+                                Some(&admission),
+                            )
+                            .await
+                        }
+                        Err(error) => Err(error),
                     };
-                    if let Err(error) = entering {
-                        return ToolProgress::SubAgent(
-                            index,
-                            call,
-                            Box::new(Err(SubAgentFailure::new(error))),
-                            None,
-                        );
-                    }
-                    let result = execute_subagent(
-                        subagents,
-                        handoff_targets,
-                        call.clone(),
-                        parent,
-                        restore,
-                        cancellation,
-                        Some(observer),
-                    )
-                    .await;
                     admission.release();
                     ToolProgress::SubAgent(index, call, Box::new(result), None)
                 }));

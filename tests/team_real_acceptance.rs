@@ -1000,58 +1000,158 @@ async fn real_team_restores_mixed_members() {
 #[tokio::test]
 #[ignore = "requires HEART_VLLM_BASE_URL, HEART_VLLM_API_KEY and HEART_VLLM_MODEL"]
 async fn real_team_serializes_same_member_tasks_and_runs_other_members_concurrently() {
-    let provider = provider().expect("construct real VLLM provider");
-    let researcher_probe = Probe {
+    let provider = provider().expect("construct real provider");
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let b_started = Arc::new(tokio::sync::Notify::new());
+    let active = Probe {
         active: Arc::new(AtomicUsize::new(0)),
         peak: Arc::new(AtomicUsize::new(0)),
         calls: Arc::new(AtomicUsize::new(0)),
     };
-    let researcher = agent::chat()
-        .model(chat(&provider).expect("researcher model"))
-        .system_prompt("你是 researcher。收到任意任务后只回复 RESEARCH_OK。")
-        .middleware(researcher_probe.clone())
-        .build()
-        .expect("build researcher");
-    let coder = agent::chat()
-        .model(chat(&provider).expect("coder model"))
-        .system_prompt("你是 coder。收到任意任务后只回复 CODER_OK。")
-        .build()
-        .expect("build coder");
+    let member = |name| {
+        agent::chat()
+            .model(chat(&provider).unwrap())
+            .system_prompt("直接用一句话确认已收到任务，不调用工具。")
+            .middleware(active.clone())
+            .middleware(Gate {
+                name,
+                order: order.clone(),
+                b_started: b_started.clone(),
+            })
+            .with_max_iters(1)
+            .build()
+            .unwrap()
+    };
     let team = agent::team()
         .leader(
             agent::react()
-                .model(chat(&provider).expect("leader model"))
+                .model(chat(&provider).unwrap())
                 .system_prompt(
-                    "你是 Team Leader。禁止调用 plan。必须在同一次模型响应中调用 team_assign 三次：前两次 member 必须是 researcher，第三次 member 必须是 coder。每个 input 必须是完整 agent::Input，payload 只有一个 text。等待三次都完成后再汇总，不能漏掉任何一次。",
-                ),
+                    r#"第一次响应必须在同一个响应中连续发出恰好三次 team_assign 工具调用，顺序和参数如下：
+1. {"name":"a","input":{"payload":[{"type":"text","data":{"value":"A1"}}]}}
+2. {"name":"a","input":{"payload":[{"type":"text","data":{"value":"A2"}}]}}
+3. {"name":"b","input":{"payload":[{"type":"text","data":{"value":"B1"}}]}}
+三次都是独立的 tool call，收到三次结果后直接简短汇总。禁止调用 plan 或其他工具。"#,
+                )
+                .with_max_iters(2),
         )
-        .member(SubAgent::new("researcher", researcher).unwrap())
-        .member(SubAgent::new("coder", coder).unwrap())
-        .with_max_concurrency(3)
+        .member(SubAgent::new("a", member("a")).unwrap())
+        .member(SubAgent::new("b", member("b")).unwrap())
+        .with_max_concurrency(2)
         .with_id_fn(next_id)
         .build()
-        .expect("build Team");
+        .unwrap();
 
-    let mut run_input = input();
-    run_input.payload[0].data =
-        json!({"value":"请 researcher 做两次独立研究，再让 coder 做一次编码。"});
-    let mut events = team
-        .run(Cancellation::new(), 9_200_002, 9_200_001, run_input, true)
+    let events = team
+        .run(
+            Cancellation::new(),
+            9_200_002,
+            9_200_034,
+            reply(&input(), "请在同一个批次按 A1、A2、B1 的顺序分配三个任务。"),
+            true,
+        )
         .await
-        .expect("start Team");
-    let mut member_execs = 0usize;
-    while let Some(event) = events.next().await {
-        let event = event.expect("Team event must succeed");
-        let message = match event {
-            Event::Delta { message } | Event::Complete { message, .. } => message,
+        .unwrap();
+    let events = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        events.collect::<Vec<_>>(),
+    )
+    .await
+    .expect("three Team assignments must finish");
+    let assignments = events.iter().find_map(|event| {
+        let Ok(Event::Complete { message, .. }) = event else {
+            return None;
         };
-        if message.metadata.contains_key("node_id") {
-            member_execs += 1;
-        }
+        let calls: Vec<_> = message
+            .parts
+            .iter()
+            .filter(|part| part.r#type == "tool_call" && part.data["name"] == "team_assign")
+            .filter_map(|call| {
+                let arguments = call.data.get("arguments")?;
+                Some((
+                    arguments["name"].as_str()?,
+                    arguments["input"]["payload"][0]["data"]["value"].as_str()?,
+                ))
+            })
+            .collect();
+        (!calls.is_empty()).then_some(calls)
+    });
+    assert_eq!(
+        assignments.as_deref(),
+        Some([("a", "A1"), ("a", "A2"), ("b", "B1")].as_slice()),
+        "{events:?}"
+    );
+    {
+        let order = order.lock().unwrap();
+        let a1 = order
+            .iter()
+            .position(|event| *event == "A1")
+            .expect("A1 started");
+        let b1 = order
+            .iter()
+            .position(|event| *event == "B1")
+            .expect("B1 started");
+        let a1_done = order
+            .iter()
+            .position(|event| *event == "A finished")
+            .expect("A1 finished");
+        let a2 = order
+            .iter()
+            .position(|event| *event == "A2")
+            .expect("A2 started");
+        let b1_done = order
+            .iter()
+            .position(|event| *event == "B finished")
+            .expect("B1 finished");
+        assert!(a1 < b1_done && b1 < a1_done && a1_done < a2, "{order:?}");
+        assert!(!order.contains(&"A1 could not start B1"), "{order:?}");
     }
-    assert!(member_execs >= 3, "Team must expose all member executions");
-    assert_eq!(researcher_probe.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(researcher_probe.peak.load(Ordering::SeqCst), 1);
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+    assert_eq!(active.calls.load(Ordering::SeqCst), 3);
+    assert_eq!(active.peak.load(Ordering::SeqCst), 2);
+}
+
+struct Gate {
+    name: &'static str,
+    order: Arc<Mutex<Vec<&'static str>>>,
+    b_started: Arc<tokio::sync::Notify>,
+}
+
+impl Middleware for Gate {
+    async fn before_execute(&self, input: &mut Value, _: &Cancellation) -> Result<(), Error> {
+        let task = match input["payload"][0]["data"]["value"].as_str() {
+            Some("A1") => "A1",
+            Some("A2") => "A2",
+            Some("B1") => "B1",
+            _ => return Err(Error::new("INVALID_ARGUMENTS", "unexpected task")),
+        };
+        self.order.lock().unwrap().push(task);
+        if task == "B1" {
+            self.b_started.notify_one();
+        }
+        if task == "A1"
+            && tokio::time::timeout(std::time::Duration::from_secs(8), self.b_started.notified())
+                .await
+                .is_err()
+        {
+            self.order.lock().unwrap().push("A1 could not start B1");
+            return Err(Error::new(
+                "TIMEOUT",
+                "B1 did not start while A1 was active",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn after_execute(&self, _: &mut Value, _: &Cancellation) -> Result<(), Error> {
+        let event = if self.name == "a" {
+            "A finished"
+        } else {
+            "B finished"
+        };
+        self.order.lock().unwrap().push(event);
+        Ok(())
+    }
 }
 
 #[tokio::test]

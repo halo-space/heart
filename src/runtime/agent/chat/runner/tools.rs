@@ -269,8 +269,16 @@ pub async fn execute_subagent(
                 "agent_spawn target is not registered",
             ))
         })?;
-    crate::runtime::agent::subagent::run(subagent, input, &call, restore, cancellation, observer)
-        .await
+    crate::runtime::agent::subagent::run(
+        subagent,
+        input,
+        &call,
+        restore,
+        cancellation,
+        observer,
+        None,
+    )
+    .await
 }
 
 fn subagent_error_message(call: &Call, error: &Error) -> Message {

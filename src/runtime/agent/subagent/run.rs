@@ -154,6 +154,7 @@ pub(crate) async fn run(
     previous: Option<Value>,
     cancellation: Cancellation,
     observer: Option<Observer>,
+    admission: Option<&crate::runtime::reply::Slot>,
 ) -> Result<Progress, Box<Failure>> {
     let interaction = observer
         .as_ref()
@@ -175,6 +176,19 @@ pub(crate) async fn run(
         .ok_or_else(|| {
             Failure::new(Error::new("INVALID_ARGUMENTS", "subagent requires chat_id"))
         })?;
+    // The member's queue is independent of the shared capacity. A queued
+    // invocation only requests a slot once its previous invocation has ended.
+    let _member =
+        crate::cancellation::cancellable(async { Ok(subagent.serial.lock().await) }, &cancellation)
+            .await
+            .map_err(Failure::new)?;
+    if let Some(admission) = admission {
+        match &interaction {
+            Some(run) => run.continue_execution(&cancellation).await,
+            None => admission.acquire(&cancellation).await,
+        }
+        .map_err(Failure::new)?;
+    }
     // The owning run filters outward delivery after observing the child.
     let mut stream = subagent
         .run(cancellation, session_id, chat_id, input, true)

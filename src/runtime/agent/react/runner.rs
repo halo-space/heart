@@ -175,15 +175,12 @@ pub(crate) fn decode_subagent_input(
     Ok((name, input))
 }
 
-pub(crate) async fn execute_subagent(
-    subagents: Arc<Vec<SubAgent>>,
-    handoff_targets: Arc<Vec<String>>,
-    call: Call,
-    parent: Map<String, Value>,
-    restore: Option<Value>,
-    cancellation: Cancellation,
-    observer: Option<crate::runtime::agent::subagent::Observer>,
-) -> Result<SubAgentProgress, Box<SubAgentFailure>> {
+pub(super) fn select_subagent<'a>(
+    subagents: &'a [SubAgent],
+    handoff_targets: &[String],
+    call: &Call,
+    parent: &Map<String, Value>,
+) -> Result<(&'a SubAgent, Input), Box<SubAgentFailure>> {
     let handoff = call.name == "agent_handoff";
     let team_mode = call.name == "team_assign";
     let operation = if handoff {
@@ -194,7 +191,7 @@ pub(crate) async fn execute_subagent(
         "agent_spawn"
     };
     let (name, input) =
-        decode_subagent_input(&call, &parent, operation).map_err(SubAgentFailure::new)?;
+        decode_subagent_input(call, parent, operation).map_err(SubAgentFailure::new)?;
     if handoff && !handoff_targets.iter().any(|target| target == &name) {
         return Err(SubAgentFailure::new(Error::new(
             "NOT_FOUND",
@@ -210,15 +207,7 @@ pub(crate) async fn execute_subagent(
                 format!("{operation} target is not registered"),
             ))
         })?;
-    crate::runtime::agent::subagent::run(
-        subagent,
-        input,
-        &call,
-        restore,
-        cancellation,
-        observer.map(|observer| observer.suppress_terminal(handoff)),
-    )
-    .await
+    Ok((subagent, input))
 }
 
 pub(crate) fn subagent_error_message(call: &Call, error: &Error) -> Message {
