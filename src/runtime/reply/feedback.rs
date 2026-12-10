@@ -336,7 +336,7 @@ pub(super) fn submit(
         .lock()
         .expect("question order lock poisoned")
         .front()
-        != Some(&id)
+        != Some(&super::Key::Agent(id))
     {
         return Err(Error::new(
             "CONFLICT",
@@ -419,8 +419,8 @@ pub(super) fn apply(
                 let mut questions = owner.0.questions.lock().expect("question lock poisoned");
                 questions.get_mut(&id).expect("registered feedback").active = true;
                 let mut order = owner.0.order.lock().expect("question order lock poisoned");
-                if !order.contains(&id) {
-                    order.push_back(id);
+                if !order.contains(&super::Key::Agent(id)) {
+                    order.push_back(super::Key::Agent(id));
                 }
                 Ok(present.then_some(Event::Complete {
                     message: question,
@@ -449,7 +449,7 @@ pub(super) fn apply(
                     .lock()
                     .expect("question order lock poisoned")
                     .front()
-                    != Some(&id)
+                    != Some(&super::Key::Agent(id))
                 {
                     return Err(Error::new(
                         "CONFLICT",
@@ -499,15 +499,15 @@ impl Handle {
             return;
         }
         let mut order = self.0.order.lock().expect("question order lock poisoned");
-        if order.front().is_some_and(|id| {
-            steps.iter().any(|step| {
+        if let Some(super::Key::Agent(id)) = order.front()
+            && steps.iter().any(|step| {
                 step.waits.get(id).is_some_and(|record| {
                     record.kind == "input"
                         && record.status
                             == crate::runtime::agent::node::status::wait::Status::Resolved
                 })
             })
-        }) {
+        {
             order.pop_front();
         }
     }

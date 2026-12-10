@@ -91,8 +91,9 @@ struct ModelGate {
 
 impl halo::agent::middleware::Middleware for ModelGate {
     async fn before_model(&self, _: &mut serde_json::Value, _: &Cancellation) -> Result<(), Error> {
-        self.entered.store(true, Ordering::Release);
-        self.release.notified().await;
+        if !self.entered.swap(true, Ordering::AcqRel) {
+            self.release.notified().await;
+        }
         Ok(())
     }
 }
@@ -415,6 +416,32 @@ async fn workflow_forwards_a_real_partial_complete_after_cancellation() {
     println!("LIVE_WORKFLOW_CANCELLED_PARTIAL={:?}", partial.0);
 }
 
+struct Review(Arc<AtomicUsize>);
+
+impl halo::agent::node::Node<Error> for Review {
+    async fn call(
+        &self,
+        message: Message,
+        _: Cancellation,
+    ) -> Result<halo::agent::node::Signal<Message>, Error> {
+        use halo::agent::node::{Signal, Wait};
+        self.0.fetch_add(1, Ordering::SeqCst);
+        if message
+            .parts
+            .first()
+            .is_some_and(|part| part.data["value"] == "本地审核通过")
+        {
+            Ok(Signal::Complete(Message::function(
+                json!({"reviewed":true}),
+            )))
+        } else {
+            Ok(Signal::Wait(Wait {
+                wait_id: "review".into(),
+            }))
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires real HEART_VLLM_BASE_URL, HEART_VLLM_API_KEY and HEART_VLLM_MODEL"]
 async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step() {
@@ -436,8 +463,10 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
     let calls = Arc::new(AtomicUsize::new(0));
     let question_ids = Arc::new(std::sync::atomic::AtomicI64::new(8_273_500));
     let clock_calls = Arc::new(AtomicUsize::new(0));
+    let gate = ModelGate::default();
     let worker = agent::react()
         .model(model)
+        .middleware(gate.clone())
         .system_prompt(
             "第一步必须直接发起一次 current_time 工具调用，arguments 必须为空对象，不要先输出解释文字。该工具需要用户批准，批准前不能执行；批准后只使用工具返回的真实 Unix 时间戳回答。",
         )
@@ -463,7 +492,33 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         .expect("add Agent node");
     builder.add_edge(START, "agent").expect("connect START");
     builder.add_edge("agent", END).expect("connect END");
-    let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
+    let review_calls = Arc::new(AtomicUsize::new(0));
+    let completed_calls = Arc::new(AtomicUsize::new(0));
+    let completed = completed_calls.clone();
+    let mut review = Builder::new("live-workflow-review");
+    review
+        .add_node("prepare", move |message: Message, _: Cancellation| {
+            let completed = completed.clone();
+            async move {
+                completed.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, Error>(message)
+            }
+        })
+        .unwrap();
+    review
+        .add_node("review", Review(review_calls.clone()))
+        .unwrap();
+    review.add_edge(START, "prepare").unwrap();
+    review.add_edge("prepare", "review").unwrap();
+    review.add_edge("review", END).unwrap();
+    builder
+        .add_graph_node("review_graph", &review.compile().unwrap())
+        .unwrap();
+    builder.add_edge(START, "review_graph").unwrap();
+    builder.add_edge("review_graph", END).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let checkpoint =
+        Arc::new(halo::agent::core::checkpoint::file::File::new(directory.path()).unwrap());
     let session_id = 8_273_002;
     let chat_id = 8_273_001;
     let workflow = builder.compile().expect("compile Workflow");
@@ -491,6 +546,29 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         )
         .await
         .expect("start Workflow");
+    // Let the ordinary Node establish the first FIFO entry while the Agent
+    // is gated before its real model call.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let mut next = Box::pin(events.next());
+            match futures_util::poll!(next.as_mut()) {
+                std::task::Poll::Ready(Some(event)) => {
+                    event.expect("Workflow event");
+                }
+                std::task::Poll::Ready(None) => panic!("Workflow closed before waiting"),
+                std::task::Poll::Pending => {}
+            }
+            drop(next);
+            let state = serde_json::to_value(events.state().unwrap()).unwrap();
+            if state["waits"][0]["wait_id"] == "review" {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("ordinary Node enters the shared FIFO");
+    gate.release.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             let event = events.next().await.expect("Workflow remains active")?;
@@ -512,6 +590,14 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
     assert_eq!(question_ids.load(Ordering::SeqCst), 8_273_501);
     assert!(clock_calls.load(Ordering::SeqCst) > 0);
     assert_eq!(workflow_clock_calls.load(Ordering::SeqCst), 1);
+    let before = checkpoint
+        .load(session_id, chat_id, &Cancellation::new())
+        .await
+        .unwrap();
+    assert_eq!(before["waits"].as_array().unwrap().len(), 2);
+    assert_eq!(before["waits"][0]["wait_id"], "review");
+    assert!(before["waits"][1]["step"].is_string());
+    assert_eq!(review_calls.load(Ordering::SeqCst), 1);
 
     // Rebuild the Workflow handle before submitting the response. This is the
     // same sequence used after a process restart: run restores the waiting
@@ -526,26 +612,48 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         .run(Cancellation::new(), session_id, chat_id, initial, true)
         .await
         .expect("restore Workflow waiting state");
+    events
+        .reply(Cancellation::new(), text_input("本地审核通过"))
+        .await
+        .expect("restore the saved FIFO and route the first reply to the Node");
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
-        loop {
+        let mut reviewed = false;
+        let mut asked = false;
+        while !reviewed || !asked {
             let event = events
                 .next()
                 .await
                 .expect("restored Workflow remains active")?;
-            if matches!(
-                event,
-                Event::Complete {
-                    finish_reason: None,
-                    ..
-                }
-            ) {
-                return Ok::<_, Error>(());
+            if let Event::Complete {
+                message,
+                finish_reason: None,
+                ..
+            } = event
+            {
+                reviewed |= message.values.get("reviewed") == Some(&json!(true));
+                asked |= message
+                    .metadata
+                    .get("node_id")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("agent");
             }
         }
+        Ok::<_, Error>(())
     })
     .await
-    .expect("restored Workflow should reattach its waiting question")
-    .expect("restored Workflow question event");
+    .expect("the restored Node and Agent both become ready")
+    .expect("restored Workflow event");
+    assert_eq!(
+        events.state().unwrap().status,
+        halo::agent::workflow::Status::Paused
+    );
+    assert_eq!(review_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(completed_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "the Node's reply cannot approve the Agent"
+    );
 
     let invalid = Input {
         payload: vec![Payload {
@@ -611,6 +719,17 @@ async fn real_workflow_agent_waits_for_approval_then_resumes_the_live_tool_step(
         .await
         .expect("Workflow Checkpoint was persisted");
     assert_eq!(saved["status"], "succeeded");
+    let parent = saved["nodes"]["review_graph"]["executions"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap();
+    let child = &parent["attempts"][0]["graph"]["nodes"]["review"]["executions"];
+    let review = child.as_object().unwrap().values().next().unwrap();
+    assert_eq!(review["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(review["waits"]["review"]["status"], "resolved");
+    assert_eq!(completed_calls.load(Ordering::SeqCst), 1);
     assert_eq!(saved["initial"][0]["values"]["system_time"], workflow_time);
     println!("LIVE_WORKFLOW_APPROVAL_TIMESTAMP={timestamp}");
 }

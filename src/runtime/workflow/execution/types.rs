@@ -15,14 +15,14 @@ use crate::runtime::workflow::graph;
 use crate::runtime::workflow::node::Attempt;
 
 #[derive(Debug)]
-pub(crate) struct Invocation {
+pub(super) struct Invocation {
     pub attempts: Vec<Attempt>,
     pub outcome: Outcome,
     pub graph: Option<Box<graph::State>>,
 }
 
 #[derive(Debug)]
-pub(crate) enum Outcome {
+pub(super) enum Outcome {
     Complete(Value),
     Wait(String),
     Waiting,
@@ -30,8 +30,11 @@ pub(crate) enum Outcome {
     Cancelled,
 }
 
-pub(crate) enum Target {
-    Node(Arc<dyn graph::ErasedNode + 'static>),
+pub(super) enum Target {
+    Node(
+        Arc<dyn graph::ErasedNode + 'static>,
+        Option<super::wait::Signal>,
+    ),
     Agent(Arc<dyn graph::ErasedAgent + 'static>, Option<Value>),
     Graph {
         workflow: Arc<Compile>,

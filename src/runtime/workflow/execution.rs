@@ -15,15 +15,12 @@ mod run;
 mod subgraph;
 mod types;
 
-use facts::{
-    agent_scene_for_reply_path, attempt_feedback, attempt_waiting, commit_feedback,
-    prepend_agent_observations,
-};
+use facts::{attempt_feedback, attempt_waiting, commit_feedback, prepend_agent_observations};
 pub(crate) use facts::{attempt_question, current_message, current_message_index};
-pub(crate) use retry::invoke_with_retry;
+use retry::invoke_with_retry;
 use retry::{cancelled_observations, committed_tool_facts, terminal_observations};
 use subgraph::outgoing;
-pub(crate) use types::{Invocation, Outcome, Target};
+use types::{Invocation, Outcome, Target};
 
 pub(super) struct Engine {
     pub(super) workflow: Compile,
@@ -34,18 +31,14 @@ pub(super) struct Engine {
     pub(super) checkpoint: Option<CheckpointSave>,
     // A failed final save retains the original execution result for retry.
     pub(super) pending_result: Option<Result<Messages, Error>>,
+    // Keep the waiting scene on a failed reply save and report the original error.
+    reply_save_failed: bool,
     pub(super) memory: Option<Memory>,
     pub(super) memory_execute: Option<Execute>,
     pub(super) memory_closed: bool,
     // Derived from the parent's earlier Attempt.graph, not separate truth.
     // It supplies inherited scenes when a failed nested Graph Node is retried.
     pub(super) retry_source: Option<Box<graph::State>>,
-    // Derived from the saved Agent Step and carried only until the existing
-    // execution consumes it. This is transient routing, not saved Runtime state.
-    pub(super) recovery_reply: Option<RecoveryReply>,
-    // Saved replies are accepted only by a Runtime explicitly reconstructed
-    // from Checkpoint, never by an abandoned live Runtime.
-    pub(super) accepts_saved_replies: bool,
 }
 
 #[allow(dead_code)]
@@ -57,11 +50,11 @@ impl Engine {
         exec_id: i64,
         mut attempt: node::Attempt,
         event: Option<crate::event::Event>,
-        entered: bool,
+        change: events::Change,
         cancellation: &crate::Cancellation,
         base: Option<&node::Attempt>,
     ) -> Result<(), Error> {
-        if entered {
+        if matches!(change, events::Change::Enter) {
             let execution = self.state.node_mut(node_id)?.execution_mut(exec_id)?;
             if !matches!(
                 execution.status,
@@ -83,6 +76,28 @@ impl Engine {
             current.status = node::status::attempt::Status::Running;
             // In-memory handoff only: neither a new Event nor a Checkpoint.
             return Box::pin(self.publish(None, false)).await;
+        }
+        match change {
+            events::Change::Pause(wait_id) => {
+                self.state.wait_execution(node_id, exec_id, wait_id)?;
+                self.state.status = graph::Status::Paused;
+                wait::update(&mut self.state, node_id, exec_id)?;
+                return Box::pin(self.publish_saved(cancellation, None)).await;
+            }
+            events::Change::Answer(wait_id, message) => {
+                let wait = self.state.pause(node_id)?.ok_or_else(|| {
+                    Error::new("INVALID_STATE", "Workflow signal is no longer waiting")
+                })?;
+                if wait.wait_id != wait_id || wait.exec_id != exec_id {
+                    return Err(Error::new("INVALID_STATE", "Workflow signal owner changed"));
+                }
+                let waiting = self.state.clone();
+                self.state.resolve(node_id, Messages::new([*message]))?;
+                wait::update(&mut self.state, node_id, exec_id)?;
+                self.update_status();
+                return Box::pin(self.publish_saved(cancellation, Some(waiting))).await;
+            }
+            _ => {}
         }
         let delta = matches!(&event, Some(crate::event::Event::Delta { .. }));
         let question = matches!(
@@ -106,6 +121,8 @@ impl Engine {
                 .iter()
                 .any(|(id, count)| *count > before.get(id).copied().unwrap_or(0))
         };
+        let waiting =
+            (feedback || matches!(change, events::Change::SaveReply)).then(|| self.state.clone());
         if let Some(base) = base.filter(|_| attempt.agent.is_some()) {
             prepend_agent_observations(&mut attempt, base);
         }
@@ -132,17 +149,7 @@ impl Engine {
                 execution.attempts[idx] = attempt;
             }
             self.state.recompute_usage();
-            self.state.status = if self
-                .state
-                .nodes
-                .values()
-                .flat_map(|node| node.executions.values())
-                .any(|execution| execution.attempts.last().is_some_and(attempt_waiting))
-            {
-                graph::Status::Paused
-            } else {
-                graph::Status::Running
-            };
+            self.update_status();
         }
         let session_id = self.state.session_id;
         let chat_id = self.state.chat_id;
@@ -157,16 +164,11 @@ impl Engine {
                 .expect("committed Workflow progress");
             commit_feedback(attempt, &run)?;
         }
+        if matches!(change, events::Change::Save | events::Change::SaveReply) {
+            return Box::pin(self.publish_saved(cancellation, waiting)).await;
+        }
         if question || feedback {
-            if let Some(checkpoint) = &self.checkpoint {
-                checkpoint(
-                    self.state.session_id,
-                    self.state.chat_id,
-                    self.snapshot()?,
-                    crate::Cancellation::new(),
-                )
-                .await?;
-            }
+            self.save_progress(waiting).await?;
             if cancellation.is_cancelled() {
                 return Err(Error::new(
                     "CANCELLED",
@@ -175,6 +177,68 @@ impl Engine {
             }
         }
         Box::pin(self.publish(event, delta)).await
+    }
+
+    fn update_status(&mut self) {
+        let waiting = !self.state.pauses().is_empty()
+            || self
+                .state
+                .nodes
+                .values()
+                .flat_map(|node| node.executions.values())
+                .any(|execution| execution.attempts.last().is_some_and(attempt_waiting));
+        self.state.status = if waiting {
+            graph::Status::Paused
+        } else {
+            graph::Status::Running
+        };
+    }
+
+    async fn save_progress(&mut self, waiting: Option<State>) -> Result<(), Error> {
+        if let Some(run) = events::interaction() {
+            wait::order(&mut self.state, &run.order())?;
+        }
+        let result = self.save().await;
+        if result.is_err()
+            && let Some(waiting) = waiting
+        {
+            self.state = waiting;
+            self.reply_save_failed = true;
+        }
+        result
+    }
+
+    async fn publish_saved(
+        &mut self,
+        cancellation: &crate::Cancellation,
+        waiting: Option<State>,
+    ) -> Result<(), Error> {
+        let change = if waiting.is_some() {
+            events::Change::SaveReply
+        } else {
+            events::Change::Save
+        };
+        self.save_progress(waiting).await?;
+        crate::cancellation::check(cancellation)?;
+        self.observe_state();
+        if events::has_parent() {
+            events::commit(self.graph_attempt(), change).await?;
+        }
+        Ok(())
+    }
+
+    fn graph_attempt(&self) -> node::Attempt {
+        node::Attempt {
+            idx: events::attempt_index(),
+            status: if self.state.status == graph::Status::Paused {
+                node::status::attempt::Status::Waiting
+            } else {
+                node::status::attempt::Status::Running
+            },
+            usage: self.state.usage.clone(),
+            graph: Some(Box::new(self.state.clone())),
+            ..Default::default()
+        }
     }
 
     pub(super) fn observe_state(&self) {
@@ -194,17 +258,7 @@ impl Engine {
                     ..Default::default()
                 }
             } else {
-                node::Attempt {
-                    idx: events::attempt_index(),
-                    status: if self.state.status == graph::Status::Paused {
-                        node::status::attempt::Status::Waiting
-                    } else {
-                        node::status::attempt::Status::Running
-                    },
-                    usage: self.state.usage.clone(),
-                    graph: Some(Box::new(self.state.clone())),
-                    ..Default::default()
-                }
+                self.graph_attempt()
             };
             events::progress(attempt, event).await
         } else {
@@ -232,12 +286,11 @@ impl Engine {
             max_concurrency: 100,
             checkpoint: None,
             pending_result: None,
+            reply_save_failed: false,
             memory: None,
             memory_execute: None,
             memory_closed: false,
             retry_source: None,
-            recovery_reply: None,
-            accepts_saved_replies: false,
         })
     }
 
@@ -269,12 +322,11 @@ impl Engine {
             max_concurrency: 100,
             checkpoint: None,
             pending_result: None,
+            reply_save_failed: false,
             memory: None,
             memory_execute: None,
             memory_closed: false,
             retry_source: None,
-            recovery_reply: None,
-            accepts_saved_replies: true,
         };
         runtime.validate_tool_scenes()?;
         if runtime.state.mark_waiting() {
@@ -327,94 +379,6 @@ impl Engine {
 
     pub fn ready_nodes(&self) -> Vec<String> {
         self.state.ready_nodes(self.definition())
-    }
-
-    pub(super) fn reply_saved(
-        &mut self,
-        response: Messages,
-        input: Input,
-        message: crate::Message,
-        cancellation: &crate::Cancellation,
-    ) -> Result<(), Error> {
-        if !self.accepts_saved_replies {
-            return Err(Error::new(
-                "NOT_FOUND",
-                "no restored Workflow Checkpoint is receiving this reply",
-            ));
-        }
-        if cancellation.is_cancelled() {
-            return Err(Error::new("CANCELLED", "reply submission cancelled"));
-        }
-        if input.metadata.get("chat_id").and_then(Value::as_i64) != Some(self.state.chat_id) {
-            return Err(Error::new(
-                "CONFLICT",
-                "reply belongs to a different Workflow run",
-            ));
-        }
-        if let Some(initial) = &self.state.initial {
-            let saved = current_message(initial)?
-                .map(crate::components::payload::from_message)
-                .unwrap_or_default()
-                .metadata;
-            for key in ["user_id", "agent_id", "session_id"] {
-                if saved.contains_key(key) && input.metadata.get(key) != saved.get(key) {
-                    return Err(Error::new(
-                        "CONFLICT",
-                        "reply belongs to a different Workflow identity",
-                    ));
-                }
-            }
-        }
-        if let Some(previous) = &self.recovery_reply {
-            return if previous.response == response {
-                Ok(())
-            } else {
-                Err(Error::new(
-                    "CONFLICT",
-                    "this question already received a different reply",
-                ))
-            };
-        }
-        let mut paths = self.state.waiting_paths()?;
-        if paths.len() != 1 {
-            return Err(Error::new(
-                if paths.is_empty() {
-                    "NOT_FOUND"
-                } else {
-                    "CONFLICT"
-                },
-                if paths.is_empty() {
-                    "reply does not identify a saved waiting question"
-                } else {
-                    "saved question identity is ambiguous"
-                },
-            ));
-        }
-        let path = paths.pop().expect("one validated reply path");
-        let scene = agent_scene_for_reply_path(&self.state, &path)?;
-        let Some(_) = crate::runtime::reply::load(scene, &message)? else {
-            return Err(Error::new(
-                "NOT_FOUND",
-                "reply does not identify a saved waiting question",
-            ));
-        };
-
-        // Fully recorded Workflow waits already have their response slot in
-        // the current State. Earlier waiting snapshots are routed transiently
-        // to the existing active Attempt below.
-        if self
-            .state
-            .pause(&path[0].node_id)?
-            .is_some_and(|wait| wait.exec_id == path[0].exec_id)
-        {
-            return self.state.resolve(&path[0].node_id, response);
-        }
-        self.recovery_reply = Some(RecoveryReply {
-            response,
-            input,
-            path,
-        });
-        Ok(())
     }
 
     /// Produces the exact graph-state JSON accepted by Checkpoint.
@@ -518,6 +482,9 @@ impl Engine {
         }
         self.begin_memory(&initial_messages, &cancellation).await?;
         let result = Box::pin(self.run_inner(initial_messages, next_exec_id, cancellation)).await;
+        if std::mem::take(&mut self.reply_save_failed) {
+            return result;
+        }
         if let Err(error) = &result
             && error.code != crate::ErrorCode::Waiting
         {
@@ -563,7 +530,12 @@ impl Engine {
     /// Executes the compiled graph until it reaches END, waiting, failure or
     /// cancellation. The caller's ID source supplies one id for each new
     /// logical activation; retries keep the original id.
-    pub(super) async fn observe_commit(&self, node_id: &str, exec_id: i64) -> Result<(), Error> {
+    pub(super) async fn observe_commit(
+        &mut self,
+        node_id: &str,
+        exec_id: i64,
+    ) -> Result<(), Error> {
+        wait::update(&mut self.state, node_id, exec_id)?;
         let definition = &self.definition().nodes[node_id];
         if definition.agent || definition.workflow.is_some() {
             // Agent calls already forward their real stream, and Graph Node
@@ -575,12 +547,7 @@ impl Engine {
         }
         let execution = &self.state.nodes[node_id].executions[&exec_id];
         let messages = if execution.status == node::status::execution::Status::Succeeded {
-            execution
-                .messages
-                .as_slice()
-                .iter()
-                .map(events::project_message)
-                .collect::<Vec<_>>()
+            execution.messages.as_slice().to_vec()
         } else {
             let mut seen = BTreeSet::new();
             execution
@@ -594,7 +561,7 @@ impl Engine {
                         .and_then(Value::as_str)
                         .is_some_and(|call_id| seen.insert(call_id.to_owned()))
                 })
-                .map(events::project_message)
+                .cloned()
                 .collect::<Vec<_>>()
         };
         for message in messages {
@@ -616,7 +583,7 @@ impl Engine {
         Ok(())
     }
 
-    pub(super) fn target_for(&self, node_id: &str, exec_id: i64) -> Result<Target, Error> {
+    fn target_for(&self, node_id: &str, exec_id: i64) -> Result<Target, Error> {
         if let Some(workflow) = self.workflow.graph_node(node_id) {
             let execution = self.state.nodes[node_id].executions.get(&exec_id);
             let state = execution
@@ -646,9 +613,12 @@ impl Engine {
                 .and_then(|attempt| attempt.agent.clone());
             return Ok(Target::Agent(agent, restore));
         }
-        Ok(Target::Node(self.workflow.executor(node_id).ok_or_else(
-            || Error::new("UNSUPPORTED", "workflow node has no executor"),
-        )?))
+        Ok(Target::Node(
+            self.workflow
+                .executor(node_id)
+                .ok_or_else(|| Error::new("UNSUPPORTED", "workflow node has no executor"))?,
+            wait::signal(&self.state, node_id, exec_id),
+        ))
     }
 
     pub(super) fn inherited_graph(&self, node_id: &str) -> Option<Box<graph::State>> {

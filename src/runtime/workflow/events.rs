@@ -11,18 +11,7 @@ use futures_core::Stream;
 use futures_util::task::AtomicWaker;
 
 use crate::runtime::trace::fastrace::Root;
-use crate::{Error, Message, Messages, event::Event};
-
-pub(crate) fn project_message(message: &Message) -> Message {
-    // Do not deep-copy potentially large business arrays only to discard them.
-    Message {
-        role: message.role.clone(),
-        parts: message.parts.clone(),
-        values: message.values.clone(),
-        metadata: message.metadata.clone(),
-        usage: message.usage.clone(),
-    }
-}
+use crate::{Error, Messages, event::Event};
 
 #[derive(Clone, Default)]
 pub(super) struct Output(Arc<Mutex<VecDeque<Result<Event, Error>>>>);
@@ -41,10 +30,18 @@ pub(super) struct Progress {
     pub exec_id: i64,
     pub attempt: super::node::Attempt,
     pub event: Option<Event>,
-    /// Admission changes only status, never replaces saved Attempt facts.
-    pub entered: bool,
+    pub change: Change,
     pub ack: tokio::sync::oneshot::Sender<Result<(), Error>>,
 }
+pub(super) enum Change {
+    Enter,
+    Observe,
+    Save,
+    SaveReply,
+    Pause(String),
+    Answer(String, Box<crate::Message>),
+}
+
 impl Relay {
     pub(super) fn poll(&self, cx: &mut std::task::Context<'_>) -> Poll<Progress> {
         self.0.waker.register(cx.waker());
@@ -106,6 +103,9 @@ pub(super) async fn with_attempt<F: Future>(idx: u32, future: F) -> F::Output {
 pub(super) fn attempt_index() -> u32 {
     ATTEMPT.try_with(|idx| *idx).unwrap_or(0)
 }
+pub(super) fn exec_id() -> Option<i64> {
+    SOURCE.try_with(|(_, _, exec_id)| *exec_id).ok()
+}
 pub(super) fn has_parent() -> bool {
     RELAY.try_with(|_| ()).is_ok() && SOURCE.try_with(|_| ()).is_ok()
 }
@@ -113,7 +113,7 @@ pub(super) async fn progress(
     attempt: super::node::Attempt,
     event: Option<Event>,
 ) -> Result<(), Error> {
-    Box::pin(handoff(attempt, event, false)).await
+    Box::pin(handoff(attempt, event, Change::Observe)).await
 }
 
 pub(super) async fn entered(idx: u32) -> Result<(), Error> {
@@ -123,15 +123,19 @@ pub(super) async fn entered(idx: u32) -> Result<(), Error> {
             ..Default::default()
         },
         None,
-        true,
+        Change::Enter,
     ))
     .await
+}
+
+pub(super) async fn commit(attempt: super::node::Attempt, change: Change) -> Result<(), Error> {
+    Box::pin(handoff(attempt, None, change)).await
 }
 
 async fn handoff(
     attempt: super::node::Attempt,
     mut event: Option<Event>,
-    entered: bool,
+    change: Change,
 ) -> Result<(), Error> {
     let (Ok(relay), Ok((_, node_id, exec_id))) =
         (RELAY.try_with(Clone::clone), SOURCE.try_with(Clone::clone))
@@ -158,7 +162,7 @@ async fn handoff(
             exec_id,
             attempt,
             event,
-            entered,
+            change,
             ack,
         });
     relay.0.waker.wake();

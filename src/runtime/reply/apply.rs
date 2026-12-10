@@ -83,24 +83,7 @@ impl Hub {
                 "this Agent already has a live run for chat_id",
             ));
         }
-        let run = Handle(Arc::new(RunState {
-            metadata,
-            questions: Default::default(),
-            order: Default::default(),
-            parent: None,
-            accepts_feedback: AtomicBool::new(true),
-            slot: None,
-            enclosing: Vec::new(),
-            children: Default::default(),
-            suspended: AtomicBool::new(false),
-            changes: Default::default(),
-            waker: AtomicWaker::new(),
-            closed: AtomicBool::new(false),
-            calls: Default::default(),
-            tasks: Default::default(),
-            loading: AtomicBool::new(false),
-            feedback: Default::default(),
-        }));
+        let run = Handle::new(metadata);
         if let Some(key) = key {
             runs.insert(key, Arc::downgrade(&run.0));
         }
@@ -133,6 +116,46 @@ impl Hub {
             .and_then(Weak::upgrade)
             .filter(|run| !run.closed.load(Ordering::Acquire))
             .ok_or_else(|| Error::new("NOT_FOUND", "no live Agent run for this reply"))?;
+        Handle(run).submit(message, cancellation)
+    }
+}
+
+impl Handle {
+    pub(crate) fn new(metadata: Map<String, Value>) -> Self {
+        Self(Arc::new(RunState {
+            metadata,
+            questions: Default::default(),
+            order: Default::default(),
+            signals: Default::default(),
+            parent: None,
+            accepts_feedback: AtomicBool::new(true),
+            slot: None,
+            enclosing: Vec::new(),
+            children: Default::default(),
+            suspended: AtomicBool::new(false),
+            changes: Default::default(),
+            waker: AtomicWaker::new(),
+            closed: AtomicBool::new(false),
+            calls: Default::default(),
+            tasks: Default::default(),
+            loading: AtomicBool::new(false),
+            feedback: Default::default(),
+        }))
+    }
+
+    pub(crate) fn submit(
+        &self,
+        message: Message,
+        cancellation: &Cancellation,
+    ) -> Result<(), Error> {
+        if cancellation.is_cancelled() {
+            return Err(Error::new("CANCELLED", "reply submission cancelled"));
+        }
+        let run = &self.0;
+        let mut questions = run.questions.lock().expect("live question lock poisoned");
+        if run.closed.load(Ordering::Acquire) {
+            return Err(Error::new("NOT_FOUND", "Agent run has ended"));
+        }
         for key in ["user_id", "agent_id", "session_id", "chat_id"] {
             if run
                 .metadata
@@ -145,18 +168,42 @@ impl Hub {
                 ));
             }
         }
-        let mut questions = run.questions.lock().expect("live question lock poisoned");
-        if run.closed.load(Ordering::Acquire) {
-            return Err(Error::new("NOT_FOUND", "Agent run has ended"));
-        }
         // Without a locator, consume the first unresolved question. The
         // runtime-maintained order is the business FIFO for all channels.
-        let id = *run
-            .order
-            .lock()
-            .expect("question order lock poisoned")
-            .front()
-            .ok_or_else(|| Error::new("NOT_FOUND", "reply is not in the waiting order"))?;
+        let order = run.order.lock().expect("question order lock poisoned");
+        let id = match order.front() {
+            Some(Key::Agent(id)) => *id,
+            Some(Key::Node(exec_id, wait_id)) => {
+                let mut signals = run.signals.lock().expect("signal lock poisoned");
+                let signal = signals
+                    .get_mut(&(*exec_id, wait_id.clone()))
+                    .ok_or_else(|| Error::new("NOT_FOUND", "Workflow wait has ended"))?;
+                let payload = feedback_signature(&message);
+                if let Some(previous) = &signal.submitted {
+                    return if previous == &payload {
+                        Ok(())
+                    } else {
+                        Err(Error::new(
+                            "CONFLICT",
+                            "this wait already received a different reply",
+                        ))
+                    };
+                }
+                let sender = signal
+                    .sender
+                    .take()
+                    .ok_or_else(|| Error::new("NOT_FOUND", "Workflow wait has ended"))?;
+                signal.submitted = Some(payload);
+                drop(signals);
+                drop(order);
+                drop(questions);
+                return sender
+                    .send(message)
+                    .map_err(|_| Error::new("NOT_FOUND", "Workflow wait has ended"));
+            }
+            None => return Err(Error::new("NOT_FOUND", "reply is not in the waiting order")),
+        };
+        drop(order);
         let question = questions.get(&id).filter(|q| q.active).ok_or_else(|| {
             Error::new("NOT_FOUND", "reply does not identify a presented question")
         })?;
@@ -164,7 +211,7 @@ impl Hub {
         // it does not classify arbitrary user inputs as permission decisions.
         let payload = feedback_signature(&message);
         if question.feedback.is_some() {
-            return feedback::submit(&run, questions, id, message, payload);
+            return feedback::submit(run, questions, id, message, payload);
         }
         if let Some(previous) = &question.submitted {
             return if previous == &payload {
@@ -180,7 +227,7 @@ impl Hub {
         let Some(head) = order.front() else {
             return Err(Error::new("NOT_FOUND", "reply is not in the waiting order"));
         };
-        if *head != id {
+        if *head != Key::Agent(id) {
             return Err(Error::new(
                 "CONFLICT",
                 "reply must target the first waiting question",
@@ -313,8 +360,8 @@ pub(crate) fn apply(
                     let question = questions.get_mut(&id).expect("registered question");
                     question.active = true;
                     let mut order = owner.0.order.lock().expect("question order lock poisoned");
-                    if !order.contains(&id) {
-                        order.push_back(id);
+                    if !order.contains(&Key::Agent(id)) {
+                        order.push_back(Key::Agent(id));
                     }
                 }
                 Ok(Some(Event::Complete {
@@ -355,7 +402,7 @@ pub(crate) fn apply(
                     .lock()
                     .expect("question order lock poisoned")
                     .front()
-                    != Some(&id)
+                    != Some(&Key::Agent(id))
                 {
                     return Err(Error::new(
                         "CONFLICT",

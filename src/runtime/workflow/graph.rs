@@ -16,7 +16,6 @@ mod state;
 pub(crate) use adapters::{ErasedAgent, ErasedNode};
 pub use builder::Builder;
 pub use definition::*;
-pub(crate) use state::ReplyExecution;
 pub use state::{State, Status, Wait};
 
 /// Workflow APIs use the same public `code/message/details` error contract as

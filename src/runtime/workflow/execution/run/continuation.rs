@@ -7,35 +7,6 @@ impl Engine {
         cancellation: &crate::Cancellation,
     ) -> Result<bool, Error> {
         let session_id = self.state.session_id;
-        let mut recovery_reply = self.recovery_reply.take();
-        if let Some(reply) = &recovery_reply {
-            let current = reply
-                .path
-                .first()
-                .ok_or_else(|| Error::new("INVALID_STATE", "saved reply path is empty"))?;
-            let execution = self
-                .state
-                .nodes
-                .get(&current.node_id)
-                .and_then(|node| node.executions.get(&current.exec_id))
-                .filter(|execution| {
-                    execution.idx == self.state.step
-                        && execution.waits.is_empty()
-                        && matches!(
-                            execution.status,
-                            node::status::execution::Status::Running
-                                | node::status::execution::Status::Waiting
-                        )
-                })
-                .filter(|execution| {
-                    execution
-                        .attempts
-                        .last()
-                        .is_some_and(|attempt| attempt.idx == current.idx)
-                })
-                .ok_or_else(|| Error::new("INVALID_STATE", "saved reply target is not active"))?;
-            let _ = execution;
-        }
         let targets = self
             .state
             .nodes
@@ -45,7 +16,8 @@ impl Engine {
                     .values()
                     .filter(|execution| {
                         execution.idx == self.state.step
-                            && execution.waits.is_empty()
+                            && (execution.waits.is_empty()
+                                || wait::signal(&self.state, node_id, execution.exec_id).is_some())
                             && matches!(
                                 execution.status,
                                 node::status::execution::Status::Pending
@@ -73,43 +45,11 @@ impl Engine {
                 .ok_or_else(|| Error::new("INVALID_STATE", "waiting execution has no attempt"))?;
             let retry = self.definition().nodes[&node_id].retry.clone();
             let target = self.target_for(&node_id, exec_id)?;
-            let mut input = if matches!(&target, Target::Graph { .. }) {
+            let input = if matches!(&target, Target::Graph { .. }) {
                 self.graph_input_for(&node_id, &execution.from)?
             } else {
                 self.input_for(&node_id, &execution.from)?
             };
-            let mut nested_reply = None;
-            if recovery_reply.as_ref().is_some_and(|reply| {
-                reply
-                    .path
-                    .first()
-                    .is_some_and(|target| target.node_id == node_id && target.exec_id == exec_id)
-            }) {
-                let mut reply = recovery_reply.take().expect("matched recovery reply");
-                let target = reply.path.remove(0);
-                if target.node_id != node_id || target.exec_id != exec_id {
-                    return Err(Error::new("INVALID_STATE", "saved reply target changed"));
-                }
-                match self.target_for(&node_id, exec_id)? {
-                    Target::Agent(_, _) if reply.path.is_empty() => {
-                        let mut agent_input: Input = serde_json::from_value(input)
-                            .map_err(|error| Error::new("INVALID_STATE", error.to_string()))?;
-                        agent_input.payload = reply.input.payload;
-                        agent_input.metadata.extend(reply.input.metadata);
-                        input = serde_json::to_value(agent_input)
-                            .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?;
-                    }
-                    Target::Graph { .. } if !reply.path.is_empty() => {
-                        nested_reply = Some(reply);
-                    }
-                    _ => {
-                        return Err(Error::new(
-                            "INVALID_STATE",
-                            "saved reply path does not match its Workflow Node",
-                        ));
-                    }
-                }
-            }
             let base = execution
                 .attempts
                 .last()
@@ -124,13 +64,6 @@ impl Engine {
                 retry,
                 previous_idx,
                 committed_tool_facts(&execution),
-                nested_reply,
-            ));
-        }
-        if recovery_reply.is_some() {
-            return Err(Error::new(
-                "INVALID_STATE",
-                "saved reply has no active continuation",
             ));
         }
         // Rebuild all current handles concurrently under the same admission
@@ -144,73 +77,69 @@ impl Engine {
         let mut active = Vec::new();
         let mut results = specs
             .into_iter()
-            .map(
-                |(node_id, exec_id, target, input, retry, idx, messages, reply)| {
-                    let cancellation = cancellation.clone();
-                    let next_exec_id = Arc::clone(next_exec_id);
-                    let relay = relay.clone();
-                    let slot = (!matches!(&target, Target::Graph { .. })).then(|| {
-                        crate::runtime::reply::Slot::waiting(slots.clone(), changed.clone())
-                    });
-                    let run = interaction.as_ref().map(|run| match &slot {
-                        Some(slot) => run.branch(slot.clone()),
-                        None => run.child(),
-                    });
-                    active.push((node_id.clone(), exec_id, run.clone(), slot.clone()));
-                    async move {
-                        let owner = run.as_ref().map(|run| run.owner());
-                        let entering = match &run {
-                            Some(run) => run.continue_execution(&cancellation).await,
-                            None => match &slot {
-                                Some(slot) => slot.acquire(&cancellation).await,
-                                None => Ok(()),
-                            },
-                        };
-                        let invocation = match entering {
-                            Ok(()) => {
-                                events::with_optional_interaction(
-                                    run,
-                                    events::with_relay(
-                                        relay,
-                                        events::with_source(
+            .map(|(node_id, exec_id, target, input, retry, idx, messages)| {
+                let cancellation = cancellation.clone();
+                let next_exec_id = Arc::clone(next_exec_id);
+                let relay = relay.clone();
+                let slot = (!matches!(&target, Target::Graph { .. }))
+                    .then(|| crate::runtime::reply::Slot::waiting(slots.clone(), changed.clone()));
+                let run = interaction.as_ref().map(|run| match &slot {
+                    Some(slot) => run.branch(slot.clone()),
+                    None => run.child(),
+                });
+                active.push((node_id.clone(), exec_id, run.clone(), slot.clone()));
+                async move {
+                    let owner = run.as_ref().map(|run| run.owner());
+                    let entering = match &run {
+                        Some(run) => run.continue_execution(&cancellation).await,
+                        None => match &slot {
+                            Some(slot) => slot.acquire(&cancellation).await,
+                            None => Ok(()),
+                        },
+                    };
+                    let invocation = match entering {
+                        Ok(()) => {
+                            events::with_optional_interaction(
+                                run,
+                                events::with_relay(
+                                    relay,
+                                    events::with_source(
+                                        chat_id,
+                                        &node_id,
+                                        exec_id,
+                                        invoke_with_retry(
+                                            target,
+                                            input,
+                                            cancellation,
+                                            retry,
+                                            next_exec_id,
+                                            session_id,
                                             chat_id,
-                                            &node_id,
-                                            exec_id,
-                                            invoke_with_retry(
-                                                target,
-                                                input,
-                                                cancellation,
-                                                retry,
-                                                next_exec_id,
-                                                session_id,
-                                                chat_id,
-                                                idx,
-                                                messages,
-                                                reply,
-                                            ),
+                                            idx,
+                                            messages,
                                         ),
                                     ),
-                                )
-                                .await
-                            }
-                            Err(error) => Invocation {
-                                attempts: Vec::new(),
-                                outcome: if error.code == crate::ErrorCode::Cancelled {
-                                    Outcome::Cancelled
-                                } else {
-                                    Outcome::Failed(error)
-                                },
-                                graph: None,
-                            },
-                        };
-                        drop(owner);
-                        if let Some(slot) = slot {
-                            slot.release();
+                                ),
+                            )
+                            .await
                         }
-                        (node_id, exec_id, invocation)
+                        Err(error) => Invocation {
+                            attempts: Vec::new(),
+                            outcome: if error.code == crate::ErrorCode::Cancelled {
+                                Outcome::Cancelled
+                            } else {
+                                Outcome::Failed(error)
+                            },
+                            graph: None,
+                        },
+                    };
+                    drop(owner);
+                    if let Some(slot) = slot {
+                        slot.release();
                     }
-                },
-            )
+                    (node_id, exec_id, invocation)
+                }
+            })
             .collect::<futures_util::stream::FuturesUnordered<_>>();
         enum Next<T> {
             Facts(Box<events::Progress>),
@@ -260,7 +189,7 @@ impl Engine {
                         exec_id,
                         attempt,
                         event,
-                        entered,
+                        change,
                         ack,
                     } = *progress;
                     let result = Box::pin(self.accept_progress(
@@ -268,7 +197,7 @@ impl Engine {
                         exec_id,
                         attempt,
                         event,
-                        entered,
+                        change,
                         cancellation,
                         bases.get(&(node_id.clone(), exec_id)),
                     ))
@@ -394,7 +323,7 @@ impl Engine {
                         exec_id,
                         attempt,
                         event,
-                        entered,
+                        change,
                         ack,
                     } = *facts;
                     let result = Box::pin(self.accept_progress(
@@ -402,7 +331,7 @@ impl Engine {
                         exec_id,
                         attempt,
                         event,
-                        entered,
+                        change,
                         cancellation,
                         Some(base),
                     ))

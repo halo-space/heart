@@ -63,7 +63,7 @@ while let Some(event) = futures_util::StreamExt::next(&mut events).await {
 
 Real provider examples: [`provider_deepseek.rs`](../examples/provider_deepseek.rs) and [`provider_vllm.rs`](../examples/provider_vllm.rs).
 
-`run(...).await` creates the run handle. Polling its event stream starts checkpoint loading, middleware, and model requests. The stream reports preparation and recovery errors. SubAgents and Workflow Agent nodes call the same `run`, and Heart attaches the parent Attempt before the first poll.
+`run(...).await` creates the run handle. For an Agent, polling the event stream starts checkpoint loading, middleware, and model requests. The stream reports Agent preparation and recovery errors. A Workflow loads its configured checkpoint during `run(...).await` and executes nodes as the stream is polled. SubAgents and Workflow Agent nodes call the same Agent `run`, and Heart attaches the parent Attempt before the first poll.
 
 ---
 
@@ -76,8 +76,14 @@ Agent and Workflow both expose reusable execution configuration. One configurati
 and Checkpoint facts belong to that run and are never shared between chats. Workflow Runtime may keep
 these isolated scenes in an internal process-local slot table keyed by `(session_id, chat_id)`. It is not a
 public registry and never falls back to another chat's State. After a process restart, Checkpoint is the source
-of recovery truth. `Compile` is immutable and can be reused safely. `reply` addresses an existing run with its
-explicit `session_id` and `chat_id`. Agent and Workflow expose runtime facts through the shared Event and Checkpoint contracts. Workflow Nodes receive the complete `Message` directly and do not receive a separate local View.
+of recovery truth. `Compile` is immutable and can be reused safely. An Agent takes explicit run IDs in
+`agent.reply`. A Workflow takes replies through the Run handle that already holds those IDs.
+Use `run.state()` for current state, the Event Stream for execution output, and `Checkpoint::load` for persisted state.
+A regular Workflow Node receives the complete `Message` and reads the fields it needs.
+
+Application-defined Agents implement the same five-argument `run`. Use
+`Run::new(cancellation, session_id, chat_id, input, stream, execute)` to supply the business stream.
+The callback receives the cancellation signal, current `Input`, and completed messages from recovery. Runtime owns the shared Agent State exposed by `run.state()`.
 
 ```text
 Event Stream -> external observation
@@ -114,11 +120,10 @@ If the Provider returns `WAITING` before a complete `Complete` event, the curren
 
 ### Waiting and reply
 
-When a run asks for external feedback, pass the original `session_id` and `chat_id` explicitly to `reply`.
-Both Agent and Workflow use the shared `Input` response value. Response metadata is application context;
-the explicit `session_id` and `chat_id` arguments are authoritative. The framework does not require an
-application-generated or returned reply locator. Runtime selects
-the first item in the waiting queue for that `session_id` and `chat_id` and delivers the response to its saved waiting Step.
+When an Agent asks for feedback, call `agent.reply(cancellation, session_id, chat_id, input)`. For a Workflow,
+call `run.reply(cancellation, input)` on the current Run handle. Both methods take the shared `Input` type.
+Response metadata carries application context. The run IDs come from the Agent reply arguments or the Workflow
+Run handle. Runtime selects the first item in that chat's waiting queue and delivers the response to its owner.
 Each `reply` call must contain one non-empty `Input`. The runtime projects it into one `user` Message.
 Its `parts`, `values`, business `metadata`, and media parts are retained in the waiting fact and recovery path.
 User replies must not fabricate model `usage`; that field is ignored. When one wait needs multiple
@@ -317,6 +322,15 @@ while let Some(event) = futures_util::StreamExt::next(&mut events).await {
 ```
 
 `Workflow.run` returns an owned run handle that implements the Event Stream and exposes `run.state()` as a read-only copy of the current in-memory Workflow State. The stream does not borrow the reusable configuration, so it can be moved directly into an independent Tokio task. The stream and State are separate observation paths. Each chat owns its own State. `run.state()` is available while the Workflow runs or waits. Once it settles, inspect saved State through the configured `Checkpoint::load`. The Run releases State at closeout, even when the application still holds its handle.
+
+When a regular Node returns `Signal::Wait`, inspect its wait through `run.state()` and submit feedback with
+`run.reply(cancellation, input)`. The Workflow shares one FIFO across regular Nodes and embedded Agents.
+The Node receives a complete `Message` and continues its original Attempt. Checkpoint recovery preserves the order and any saved reply.
+If Checkpoint fails to save a reply, the Event Stream returns the storage error and preserves the waiting state and FIFO order.
+Once storage is available, call `workflow.run` with the same session and chat IDs and submit through the new Run handle.
+A closed handle returns `NOT_FOUND`.
+
+Each emitted `Complete.message.values` carries that call's or node's structured data. Use `run.state()` to inspect the overall execution.
 
 Workflow and Agent use the same public `Input` type. Workflow performs one internal initial projection: text and media payloads are appended to the `parts` of the current `Message` inside the initial `Messages`, while a `json` payload whose `data` is an object is merged into that `Message.values`. Ordinary Nodes read those fields through `attrs.input`, and Node results continue to live in each output message's `values`. No Workflow-specific input type is added, and `metadata` is not copied into Node business fields.
 

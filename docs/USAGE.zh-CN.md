@@ -131,9 +131,17 @@ Agent 和 Workflow 都提供可复用的执行配置。一个配置可以服务�
 事实都属于对应的 Run，不会在多个 Chat 之间共享。Workflow Runtime 只在进程内暂存这些独立现场，
 按 `(session_id, chat_id)` 隔离，进程重启后以 Checkpoint 为准。这个内部槽位不是公开 Registry，
 也不会让一个 Chat 读取另一个 Chat 的 State。`Compile` 是不可变定义，可以安全复用。
-`reply` 使用显式的 `session_id` 和 `chat_id` 定位已有 Run。Agent 和 Workflow 都通过统一 Event/Checkpoint 观察运行现场。Workflow Node 直接接收完整 `Message`，不会接收额外的局部 View。
+Agent 在 `agent.reply` 中显式接收 `session_id` 和 `chat_id`。Workflow 通过绑定这两个身份的 `run.reply` 接收反馈。
+两者都通过 `run.state()` 读取当前现场，通过事件流接收执行输出，通过 `Checkpoint::load` 读取已保存的现场。
+普通 Workflow Node 直接接收完整 `Message`，按需读取其中的数据。
 
-`run(...).await` 创建运行句柄。开始消费事件后，Agent 才加载 Checkpoint、运行中间件并发起模型请求。准备和恢复阶段的错误由事件流交付。SubAgent 和 Workflow 的 Agent 节点调用同一个 `run`，由框架在首次轮询前接入父 Attempt 的状态。
+自定义 Agent 也实现同一个五参数 `run`。通过
+`Run::new(cancellation, session_id, chat_id, input, stream, execute)` 提供业务事件流。
+`execute` 接收取消信号、当前 `Input` 和恢复时已完成的消息。Runtime 管理并通过 `run.state()` 提供统一的 Agent State。
+
+`run(...).await` 创建运行句柄。Agent 在事件流开始轮询时加载 Checkpoint、执行中间件并发起模型请求，准备和恢复阶段的错误由事件流交付。
+Workflow 在 `run(...).await` 期间加载已配置的 Checkpoint，事件流开始轮询后推进节点执行。
+SubAgent 和 Workflow 的 Agent 节点调用同一个 `run`，由框架在首次轮询前接入父 Attempt 的状态。
 
 ### 2.2 State、Event 和持久化的关系
 
@@ -157,10 +165,17 @@ agent.reply(Cancellation::new(), session_id, chat_id, response_input.clone()).aw
 run.reply(Cancellation::new(), response_input).await?;
 ```
 
-`session_id` 和 `chat_id` 是回复定位所需的运行身份，应用显式传入。`response_input` 使用统一的
+普通 Workflow Node 返回 `Signal::Wait` 后，可通过 `run.state()` 查看等待现场。用同一个
+`run.reply(...)` 提交反馈，Runtime 按当前 Chat 的 FIFO 把一条完整 `Message` 交给该 Node 续接原 Attempt。
+配置 Checkpoint 时，重新创建 Run 会恢复已保存的顺序和已提交的反馈。
+如果等待回复的 Checkpoint 写入失败，原事件流返回存储错误，等待现场和 FIFO 顺序保留。存储恢复后，
+用相同的 `session_id` 和 `chat_id` 再次调用 `workflow.run`，再通过新句柄提交回复。已关闭的句柄返回 `NOT_FOUND`。
+
+`session_id` 和 `chat_id` 是回复定位所需的运行身份。Agent 的回复调用显式传这两个值，Workflow 沿用当前 Run 的身份。
+`response_input` 使用统一的
 `Input`，框架把 JSON Payload 写入 `Message.values`，把 text/image/audio/file Payload 按顺序写入
 `Message.parts`，并保留业务 `metadata`。
-Runtime 会把这两个参数校验为当前运行身份，并把它们写入继续执行所需的内部输入。
+Runtime 校验运行身份，并把它写入继续执行所需的内部输入。
 每次 `reply` 必须提交一个非空 `Input`，它会被转换为一条 `User` Message。`values`、业务 `metadata`
 和媒体 `parts` 会随等待事实保存并参与恢复。用户回复不应伪造模型 `usage`，该字段会被忽略。
 一个等待需要多份反馈时，应用按需要调用多次 `reply`，每次提交一条消息；一次调用提交多条消息会返回
@@ -336,7 +351,7 @@ pub enum Event {
 
 事件是所有可流式组件、Agent 和 Workflow 的共同观察契约。Provider 的供应商字段在 Core Adapter 中转换为统一 `think`、`text`、`tool_call` 等 Part；上层不需要知道 DeepSeek、VLLM 或其他供应商的原始字段。
 
-一个 Agent run 可能产生多个 `Complete`。每个 `Complete` 表示一次模型调用或工具阶段的完整交付，只有事件流结束、或者收到最终收口事件时，整个 run 才结束。收到第一个 `Complete` 后不能直接关闭事件流，否则会丢失后续模型调用、工具结果或等待反馈。
+一个 Agent run 可能产生多个 `Complete`。每个 `Complete` 交付对应的调用或节点结果，应用可从 `Complete.message.values` 直接读取其中的结构化数据。持续消费原事件流以接收后续模型调用、工具结果和等待反馈。运行现场通过 `run.state()` 查询。
 
 ### 4.4 Chat Request
 
@@ -461,7 +476,7 @@ builder.add_failure_edges(["search"], ["fallback"], "node_failed")?;
 builder.add_failure_edges(["a", "b"], ["recover"], "join_failed")?;
 ```
 
-普通 Node 的重试次数、退避和取消由 Runtime/中间件决定；Node 本身只返回成功结果或统一 Error。
+普通 Node 的重试次数、退避和取消由 Runtime 管理。Node 可以返回成功结果、等待信号或统一 Error。
 
 ### 6.4 Workflow Runtime
 

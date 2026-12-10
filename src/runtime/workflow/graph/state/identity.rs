@@ -102,50 +102,6 @@ impl State {
         changed
     }
 
-    /// Locate saved feedback only through active Workflow executions and
-    /// their actual embedded Agent/Graph scenes.
-    pub(crate) fn waiting_paths(&self) -> Result<Vec<Vec<ReplyExecution>>, Error> {
-        let mut paths = Vec::new();
-        for (node_id, node) in &self.nodes {
-            for execution in node.executions.values().filter(|execution| {
-                execution.idx == self.step
-                    && matches!(
-                        execution.status,
-                        crate::runtime::workflow::node::status::execution::Status::Running
-                            | crate::runtime::workflow::node::status::execution::Status::Waiting
-                    )
-            }) {
-                let Some(attempt) = execution.attempts.last() else {
-                    continue;
-                };
-                if !matches!(
-                    attempt.status,
-                    crate::runtime::workflow::node::status::attempt::Status::Running
-                        | crate::runtime::workflow::node::status::attempt::Status::Waiting
-                ) {
-                    continue;
-                }
-                let current = ReplyExecution {
-                    node_id: node_id.clone(),
-                    exec_id: execution.exec_id,
-                    idx: attempt.idx,
-                };
-                if let Some(scene) = &attempt.agent
-                    && crate::runtime::wait::question(scene)?
-                {
-                    paths.push(vec![current.clone()]);
-                }
-                if let Some(child) = &attempt.graph {
-                    for mut path in child.waiting_paths()? {
-                        path.insert(0, current.clone());
-                        paths.push(path);
-                    }
-                }
-            }
-        }
-        Ok(paths)
-    }
-
     /// Rebuilds the graph-level usage from committed node Attempt details.
     /// This is deliberately idempotent and safe to call after restore.
     #[doc(hidden)]

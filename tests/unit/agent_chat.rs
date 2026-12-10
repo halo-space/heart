@@ -69,7 +69,6 @@ struct CountingSubAgent {
 }
 
 impl halo::agent::Agent for CountingSubAgent {
-    type State = halo::agent::State;
     type Reply = halo::agent::reply::Handle;
     async fn reply(
         &self,
@@ -87,11 +86,11 @@ impl halo::agent::Agent for CountingSubAgent {
 
     async fn run(
         &self,
-        _cancellation: Cancellation,
-        _session_id: i64,
-        _chat_id: i64,
-        _input: Input,
-        _stream: bool,
+        cancellation: Cancellation,
+        session_id: i64,
+        chat_id: i64,
+        input: Input,
+        stream: bool,
     ) -> Result<halo::agent::Run<Self::Stream>, Error> {
         let calls = self.calls.clone();
         let mut message = Message::new(Role::Assistant);
@@ -100,7 +99,7 @@ impl halo::agent::Agent for CountingSubAgent {
             data: halo::agent::model::parts::object(json!({"value": "done child"})),
             mime_type: None,
         });
-        Ok(halo::agent::Run::new(Default::default(), move |_, _, _| {
+        Ok(halo::agent::Run::new(cancellation, session_id, chat_id, input, stream, move |_, _, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             futures_util::stream::iter(vec![Ok(Event::Complete {
                 message,

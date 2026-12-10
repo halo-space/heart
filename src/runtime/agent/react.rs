@@ -384,7 +384,6 @@ impl<M> crate::agent::Agent for Agent<M>
 where
     M: Chat + 'static,
 {
-    type State = crate::agent::State;
     type Reply = crate::agent::reply::Handle;
     type Stream = Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>;
 
@@ -411,18 +410,16 @@ where
             return Err(Error::new("CANCELLED", "agent run cancelled"));
         }
         let input = super::identity::input(input, session_id, chat_id);
-        let state = serde_json::to_value(super::State {
+        let state = super::State {
             chat_id: Some(chat_id),
             r#type: "react".into(),
             stream,
             ..Default::default()
-        })
-        .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?;
-        let live_state = Arc::new(std::sync::Mutex::new(Some(Arc::new(state))));
+        };
         let agent = self.clone();
-        Ok(super::Run::new(
-            live_state.clone(),
-            move |embedded, previous, reply| {
+        Ok(super::Run::initialize(
+            state,
+            move |embedded, previous, reply, live_state| {
                 use futures_util::TryStreamExt as _;
 
                 Box::pin(

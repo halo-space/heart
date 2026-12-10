@@ -87,7 +87,6 @@ struct ReadyAgent {
     calls: Arc<AtomicUsize>,
 }
 impl Agent for ReadyAgent {
-    type State = halo::agent::State;
     type Reply = halo::agent::reply::Handle;
     async fn reply(
         &self,
@@ -104,19 +103,114 @@ impl Agent for ReadyAgent {
     type Stream = stream::Iter<std::vec::IntoIter<Result<Event, Error>>>;
     async fn run(
         &self,
-        _: Cancellation,
-        _: i64,
-        _: i64,
-        _: Input,
-        _stream: bool,
+        cancellation: Cancellation,
+        session_id: i64,
+        chat_id: i64,
+        input: Input,
+        stream: bool,
     ) -> Result<halo::agent::Run<Self::Stream>, Error> {
         let calls = self.calls.clone();
         let events = self.events.clone();
-        Ok(halo::agent::Run::new(Default::default(), move |_, _, _| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            stream::iter(events)
-        }))
+        Ok(halo::agent::Run::new(
+            cancellation,
+            session_id,
+            chat_id,
+            input,
+            stream,
+            move |_, _, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                stream::iter(events)
+            },
+        ))
     }
+}
+
+#[tokio::test]
+async fn custom_agent_run_manages_state_and_delivers_structured_results() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let agent = ReadyAgent {
+        events: vec![
+            Ok(Event::Delta {
+                message: text(Role::Assistant, "incremental"),
+            }),
+            Ok(complete("business result", 21, 4)),
+        ],
+        calls: calls.clone(),
+    };
+    let mut run = agent
+        .run(Cancellation::new(), 1001, 1002, Input::default(), false)
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let state = run.state().unwrap();
+    assert_eq!(state.chat_id, Some(1002));
+    assert_eq!(state.metadata["session_id"], 1001);
+    assert_eq!(json!(state.status), "running");
+    assert!(!state.stream);
+
+    let event = run.next().await.unwrap().unwrap();
+    assert!(matches!(event, Event::Complete { .. }));
+    assert_eq!(message(&event).values["answer"], 21);
+    let state = run.state().unwrap();
+    assert_eq!(state.messages.as_slice().len(), 1);
+    assert_eq!(state.messages.as_slice()[0].values["answer"], 21);
+    assert_eq!(state.usage.unwrap().total, Some(4));
+    assert!(state.final_message.is_none());
+    assert!(run.next().await.is_none());
+    let state = run.state().unwrap();
+    assert_eq!(json!(state.status), "succeeded");
+    assert_eq!(state.final_message.unwrap().values["answer"], 21);
+}
+
+#[tokio::test]
+async fn cancellation_wakes_a_pending_custom_agent_run() {
+    let cancellation = Cancellation::new();
+    let mut run: halo::agent::Run<_> = halo::agent::Run::new(
+        cancellation.clone(),
+        1001,
+        1002,
+        Input::default(),
+        true,
+        |_, _, _| stream::pending(),
+    );
+    let (event, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(run.next(), async {
+            tokio::task::yield_now().await;
+            cancellation.cancel();
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        event.unwrap().unwrap_err().code,
+        halo::agent::ErrorCode::Cancelled
+    );
+    assert!(run.next().await.is_none());
+    assert_eq!(json!(run.state().unwrap().status), "cancelled");
+}
+
+#[tokio::test]
+async fn cancelled_custom_agent_complete_retains_its_result_at_closeout() {
+    let agent = ReadyAgent {
+        events: vec![Ok(Event::Complete {
+            message: Message::function(json!({"partial": 21})),
+            usage: None,
+            finish_reason: Some("cancelled".into()),
+        })],
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    let cancellation = Cancellation::new();
+    let mut run = agent
+        .run(cancellation.clone(), 1001, 1002, Input::default(), true)
+        .await
+        .unwrap();
+    let event = run.next().await.unwrap().unwrap();
+    assert_eq!(message(&event).values["partial"], 21);
+    cancellation.cancel();
+    assert!(run.next().await.is_none());
+    let state = run.state().unwrap();
+    assert_eq!(json!(state.status), "cancelled");
+    assert_eq!(state.final_message.unwrap().values["partial"], 21);
 }
 
 fn graph_with_agent<A: Agent<Reply = halo::agent::reply::Handle> + 'static>(
@@ -406,7 +500,6 @@ impl Stream for Gated {
 
 struct GatedAgent(Mutex<Option<oneshot::Receiver<()>>>);
 impl Agent for GatedAgent {
-    type State = halo::agent::State;
     type Reply = halo::agent::reply::Handle;
     async fn reply(
         &self,
@@ -423,22 +516,27 @@ impl Agent for GatedAgent {
     type Stream = Gated;
     async fn run(
         &self,
-        _: Cancellation,
-        _: i64,
-        _: i64,
-        _: Input,
-        _stream: bool,
+        cancellation: Cancellation,
+        session_id: i64,
+        chat_id: i64,
+        input: Input,
+        stream: bool,
     ) -> Result<halo::agent::Run<Self::Stream>, Error> {
         let gate = self.0.lock().unwrap().take().unwrap();
-        Ok(halo::agent::Run::new(Default::default(), move |_, _, _| {
-            Gated {
+        Ok(halo::agent::Run::new(
+            cancellation,
+            session_id,
+            chat_id,
+            input,
+            stream,
+            move |_, _, _| Gated {
                 first: Some(Event::Delta {
                     message: text(Role::Assistant, "live delta"),
                 }),
                 gate,
                 done: false,
-            }
-        }))
+            },
+        ))
     }
 }
 
@@ -607,60 +705,306 @@ fn final_error_is_direct_and_checkpoint_is_saved_before_it_is_delivered() {
     });
 }
 
-struct Review;
+struct Review {
+    calls: Arc<AtomicUsize>,
+    checkpoint: Arc<halo::agent::core::checkpoint::file::File>,
+    hold_reply: Arc<std::sync::atomic::AtomicBool>,
+}
+
 impl Node<Error> for Review {
-    async fn call(&self, _: Message, _: Cancellation) -> Result<Signal<Message>, Error> {
-        Ok(Signal::Wait(Wait {
-            wait_id: "review".into(),
-        }))
+    async fn call(
+        &self,
+        mut message: Message,
+        cancellation: Cancellation,
+    ) -> Result<Signal<Message>, Error> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if !message.values.contains_key("decision") {
+            return Ok(Signal::Wait(Wait {
+                wait_id: "review".into(),
+            }));
+        }
+        let saved = self.checkpoint.load(1006, 1006, &cancellation).await?;
+        let record = &saved["nodes"]["review"]["executions"]["15000"]["waits"]["review"];
+        assert_eq!(record["status"], "resolved");
+        assert_eq!(record["response"][0]["values"]["decision"], "accept");
+        assert_eq!(message.parts[0].data["value"], "reviewed");
+        assert_eq!(message.metadata["reviewer"], "local user");
+        if self.hold_reply.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        message.role = Role::Function;
+        Ok(Signal::Complete(message))
     }
 }
 
-#[test]
-fn waiting_stream_ends_after_saving_the_same_waiting_scene() {
-    block_on(async {
+#[tokio::test]
+async fn ordinary_node_keeps_its_attempt_on_live_and_restored_reply() {
+    for (restart, reload, stop_after_reply) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let checkpoint =
+            Arc::new(halo::agent::core::checkpoint::file::File::new(directory.path()).unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hold = Arc::new(std::sync::atomic::AtomicBool::new(stop_after_reply));
         let mut builder = Builder::new("observed-wait");
-        builder.add_node("review", Review).unwrap();
+        builder
+            .add_node(
+                "review",
+                Review {
+                    calls: calls.clone(),
+                    checkpoint: checkpoint.clone(),
+                    hold_reply: hold.clone(),
+                },
+            )
+            .unwrap();
         builder.add_edge(START, "review").unwrap();
         builder.add_edge("review", END).unwrap();
-        let checkpoint = Arc::new(halo::agent::core::checkpoint::Memory::new());
-        let runtime = halo::agent::workflow::with_compile(builder.compile().unwrap())
-            .with_checkpoint(checkpoint.clone())
-            .with_id_fn(ids(15000));
-        let state = {
-            let mut events = runtime
-                .run(Cancellation::new(), 1006, 1006, Input::default(), true)
+        let compiled = builder.compile().unwrap();
+        let workflow = || with_compile(compiled.clone()).with_checkpoint(checkpoint.clone());
+        let runtime = workflow().with_id_fn(ids(15000));
+        let mut run = runtime
+            .run(Cancellation::new(), 1006, 1006, Input::default(), true)
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let mut next = Box::pin(run.next());
+                assert!(poll!(next.as_mut()).is_pending());
+                drop(next);
+                if run.state().unwrap().status == graph::Status::Paused {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let snapshot = checkpoint
+            .load(1006, 1006, &Cancellation::new())
+            .await
+            .unwrap();
+        assert_eq!(snapshot["status"], "paused");
+        assert_eq!(snapshot["waits"][0]["wait_id"], "review");
+        assert_eq!(
+            snapshot["nodes"]["review"]["executions"]["15000"]["waits"]["review"]["status"],
+            "waiting"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        if restart {
+            drop(run);
+            if reload {
+                drop(runtime);
+                let runtime = workflow().with_id_fn(|| panic!("resuming a Node must keep its ID"));
+                run = runtime
+                    .run(Cancellation::new(), 1006, 1006, Input::default(), true)
+                    .await
+                    .unwrap();
+            } else {
+                run = runtime
+                    .run(Cancellation::new(), 1006, 1006, Input::default(), true)
+                    .await
+                    .unwrap();
+            }
+        }
+        let input = Input {
+            payload: vec![
+                Payload::text("reviewed"),
+                Payload {
+                    r#type: "json".into(),
+                    data: json!({"value":{"decision":"accept"}}),
+                    mime_type: None,
+                },
+            ],
+            metadata: json!({"reviewer":"local user"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        run.reply(Cancellation::new(), input.clone()).await.unwrap();
+        run.reply(Cancellation::new(), input).await.unwrap();
+        if stop_after_reply {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while calls.load(Ordering::SeqCst) < 2 {
+                    let mut next = Box::pin(run.next());
+                    assert!(poll!(next.as_mut()).is_pending());
+                    drop(next);
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let snapshot = checkpoint
+                .load(1006, 1006, &Cancellation::new())
                 .await
                 .unwrap();
             assert_eq!(
-                events.next().await.unwrap().unwrap_err().code.as_str(),
-                "WAITING"
+                snapshot["nodes"]["review"]["executions"]["15000"]["waits"]["review"]["status"],
+                "resolved"
             );
+            drop(run);
+            hold.store(false, Ordering::SeqCst);
+            let runtime = workflow().with_id_fn(|| panic!("an answered wait keeps its ID"));
+            run = runtime
+                .run(Cancellation::new(), 1006, 1006, Input::default(), true)
+                .await
+                .unwrap();
+        }
+        let output =
+            tokio::time::timeout(std::time::Duration::from_secs(5), run.collect::<Vec<_>>())
+                .await
+                .unwrap();
+        assert_eq!(output.len(), 1);
+        assert_eq!(
+            message(output[0].as_ref().unwrap()).values["decision"],
+            "accept"
+        );
+        let state = saved(checkpoint.as_ref(), 1006).await;
+        let execution = &state.nodes["review"].executions[&15000];
+        assert_eq!(state.status, graph::Status::Succeeded);
+        assert!(state.waits.is_empty());
+        assert_eq!(execution.attempts.len(), 1);
+        assert_eq!(execution.status, node::status::execution::Status::Succeeded);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            if stop_after_reply { 3 } else { 2 }
+        );
+    }
+}
+
+struct Feedback {
+    name: &'static str,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Node<Error> for Feedback {
+    async fn call(&self, message: Message, _: Cancellation) -> Result<Signal<Message>, Error> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(match message.parts.first() {
+            Some(part) => Signal::Complete(Message::function(
+                json!({"node": self.name, "answer": part.data["value"]}),
+            )),
+            None => Signal::Wait(Wait {
+                wait_id: self.name.into(),
+            }),
+        })
+    }
+}
+
+#[tokio::test]
+async fn failed_reply_checkpoint_preserves_fifo_and_closes_the_old_handle() {
+    for nested in [false, true] {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let directory = tempfile::tempdir().unwrap();
+            let root = directory.path().join("checkpoints");
+            let backup = directory.path().join("saved");
+            let checkpoint =
+                Arc::new(halo::agent::core::checkpoint::file::File::new(&root).unwrap());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut builder = Builder::new("reply-fifo");
+            for name in ["review", "approve"] {
+                builder
+                    .add_node(
+                        name,
+                        Feedback {
+                            name,
+                            calls: calls.clone(),
+                        },
+                    )
+                    .unwrap();
+                builder.add_edge(START, name).unwrap();
+                builder.add_edge(name, END).unwrap();
+            }
+            let compiled = builder.compile().unwrap();
+            let compiled = if nested {
+                let mut parent = Builder::new("reply-fifo-parent");
+                parent.add_graph_node("child", &compiled).unwrap();
+                parent.add_edge(START, "child").unwrap();
+                parent.add_edge("child", END).unwrap();
+                parent.compile().unwrap()
+            } else {
+                compiled
+            };
+            let workflow = with_compile(compiled)
+                .with_id_fn(ids(15000))
+                .with_checkpoint(checkpoint.clone());
+            let start = || workflow.run(Cancellation::new(), 1006, 1006, Input::default(), true);
+            let reply = |text: &str| Input {
+                payload: vec![Payload::text(text)],
+                ..Default::default()
+            };
+            let mut old = start().await.unwrap();
+            let waiting = loop {
+                assert!(poll!(old.next()).is_pending());
+                let state = old.state().unwrap();
+                if state.waits.len() == 2 {
+                    break serde_json::to_value(state).unwrap();
+                }
+                tokio::task::yield_now().await;
+            };
             let saved = checkpoint
                 .load(1006, 1006, &Cancellation::new())
                 .await
                 .unwrap();
-            assert_eq!(saved["status"], "paused");
-            assert_eq!(saved["waits"], json!([]));
-            assert_eq!(
-                saved["nodes"]["review"]["executions"]["15000"]["waits"]["review"]["status"],
-                "waiting"
-            );
-            assert!(events.next().await.is_none());
-            events.state().unwrap()
-        };
-        assert_eq!(state.nodes["review"].executions[&15000].attempts.len(), 1);
-        assert_eq!(
-            state.nodes["review"].executions[&15000].status,
-            node::status::execution::Status::Waiting
-        );
-    });
-}
+            assert_eq!(waiting, saved);
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Receipt {
-    answer: i64,
+            // Force a real File error after both wait records have been written.
+            tokio::fs::rename(&root, &backup).await.unwrap();
+            tokio::fs::write(&root, b"blocks checkpoint writes")
+                .await
+                .unwrap();
+            old.reply(Cancellation::new(), reply("lost save"))
+                .await
+                .unwrap();
+            let error = old.next().await.unwrap().unwrap_err();
+            assert_eq!(error.code.as_str(), "IO_ERROR");
+            assert!(old.next().await.is_none());
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+            tokio::fs::remove_file(&root).await.unwrap();
+            tokio::fs::rename(&backup, &root).await.unwrap();
+            assert_eq!(
+                checkpoint
+                    .load(1006, 1006, &Cancellation::new())
+                    .await
+                    .unwrap(),
+                saved
+            );
+            let mut current = start().await.unwrap();
+            assert_eq!(
+                serde_json::to_value(current.state().unwrap()).unwrap(),
+                saved
+            );
+            let error = old
+                .reply(Cancellation::new(), reply("stale"))
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, halo::agent::ErrorCode::NotFound);
+
+            for (index, answer) in ["first", "second"].into_iter().enumerate() {
+                current
+                    .reply(Cancellation::new(), reply(answer))
+                    .await
+                    .unwrap();
+                let event = current.next().await.unwrap().unwrap();
+                let result = message(&event);
+                assert_eq!(result.values["node"], saved["waits"][index]["wait_id"]);
+                assert_eq!(result.values["answer"], answer);
+            }
+            assert!(current.next().await.is_none());
+            assert_eq!(calls.load(Ordering::SeqCst), 4);
+            let state = checkpoint
+                .load(1006, 1006, &Cancellation::new())
+                .await
+                .unwrap();
+            assert_eq!(state["status"], "succeeded");
+        })
+        .await
+        .unwrap();
+    }
 }
 
 struct ReceiptAgent {
@@ -668,60 +1012,71 @@ struct ReceiptAgent {
 }
 
 impl Agent for ReceiptAgent {
-    type State = Receipt;
     type Reply = halo::agent::reply::Handle;
     type Stream = Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send>>;
 
     async fn run(
         &self,
         cancellation: Cancellation,
-        _: i64,
-        _: i64,
-        _: Input,
-        _: bool,
-    ) -> Result<halo::agent::Run<Self::Stream, Self::State>, Error> {
+        session_id: i64,
+        chat_id: i64,
+        input: Input,
+        stream: bool,
+    ) -> Result<halo::agent::Run<Self::Stream>, Error> {
         let path = self.receipt.clone();
-        let state = Arc::new(Mutex::new(None));
         Ok(halo::agent::Run::new(
-            state.clone(),
-            move |embedded, previous, reply| {
-                Box::pin(stream::once(async move {
-                    assert!(embedded && reply.is_some());
-                    if cancellation.is_cancelled() {
-                        return Err(Error::new("CANCELLED", "receipt Agent cancelled"));
-                    }
-                    if let Some(previous) = previous {
-                        let receipt: Receipt = serde_json::from_value(previous)
-                            .map_err(|error| Error::new("INVALID_STATE", error.to_string()))?;
-                        let mut message = text(Role::Assistant, "receipt saved");
-                        message
-                            .values
-                            .insert("answer".into(), json!(receipt.answer));
-                        *state.lock().unwrap() = Some(Arc::new(json!(receipt)));
-                        return Ok(Event::Complete {
-                            message,
-                            usage: None,
-                            finish_reason: Some("stop".into()),
-                        });
-                    }
+            cancellation,
+            session_id,
+            chat_id,
+            input,
+            stream,
+            move |_, _, completed| {
+                Box::pin(
+                    stream::once(async move {
+                        if let Some(receipt) = completed.as_slice().first() {
+                            let answer = receipt.values["receipt"].as_i64().unwrap();
+                            let mut message = text(Role::Assistant, "receipt saved");
+                            message.values.insert("answer".into(), json!(answer));
+                            return Ok(vec![Ok(Event::Complete {
+                                message,
+                                usage: None,
+                                finish_reason: Some("stop".into()),
+                            })]);
+                        }
 
-                    // Exclusive creation makes any repeated execution visible.
-                    use tokio::io::AsyncWriteExt as _;
-                    let mut file = tokio::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(path)
-                        .await
-                        .map_err(|error| Error::new("BACKEND", error.to_string()))?;
-                    file.write_all(b"21")
-                        .await
-                        .map_err(|error| Error::new("BACKEND", error.to_string()))?;
-                    file.flush()
-                        .await
-                        .map_err(|error| Error::new("BACKEND", error.to_string()))?;
-                    *state.lock().unwrap() = Some(Arc::new(json!(Receipt { answer: 21 })));
-                    Err(Error::new("WAITING", "receipt recorded"))
-                })) as Self::Stream
+                        // Exclusive creation makes any repeated execution visible.
+                        use tokio::io::AsyncWriteExt as _;
+                        let mut file = tokio::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(path)
+                            .await
+                            .map_err(|error| Error::new("BACKEND", error.to_string()))?;
+                        file.write_all(b"21")
+                            .await
+                            .map_err(|error| Error::new("BACKEND", error.to_string()))?;
+                        file.flush()
+                            .await
+                            .map_err(|error| Error::new("BACKEND", error.to_string()))?;
+                        let receipt = Message::function(json!({
+                            "receipt": 21,
+                            "waits": "business value",
+                            "usage": "business value",
+                            "status": "recorded",
+                        }));
+                        Ok(vec![
+                            Ok(Event::Complete {
+                                message: receipt,
+                                usage: None,
+                                finish_reason: None,
+                            }),
+                            Err(Error::new("WAITING", "receipt recorded")),
+                        ])
+                    })
+                    .flat_map(|result| {
+                        stream::iter(result.unwrap_or_else(|error: Error| vec![Err(error)]))
+                    }),
+                ) as Self::Stream
             },
         ))
     }
@@ -762,6 +1117,9 @@ async fn workflow_restores_custom_agent_from_its_parent_attempt() {
         .await
         .unwrap();
     assert!(!receipt.exists(), "Agent work begins when polled");
+    let event = run.next().await.unwrap().unwrap();
+    assert_eq!(message(&event).values["waits"], "business value");
+    assert_eq!(message(&event).values["usage"], "business value");
     assert_eq!(
         run.next().await.unwrap().unwrap_err().code,
         halo::agent::ErrorCode::Waiting
@@ -772,7 +1130,12 @@ async fn workflow_restores_custom_agent_from_its_parent_attempt() {
         .executions
         .first_key_value()
         .unwrap();
-    assert_eq!(execution.attempts[0].agent, Some(json!({"answer": 21})));
+    let child = execution.attempts[0].agent.as_ref().unwrap();
+    assert_eq!(child["status"], "waiting");
+    assert_eq!(child["messages"][0]["values"]["receipt"], 21);
+    assert_eq!(child["waits"], json!([]));
+    assert!(child["final_message"].is_null());
+    assert!(child["usage"].is_null());
     assert!(execution.waits.is_empty());
     assert_eq!(downstream.load(Ordering::SeqCst), 0);
     assert_eq!(std::fs::read(&receipt).unwrap(), b"21");
@@ -801,10 +1164,10 @@ async fn workflow_restores_custom_agent_from_its_parent_attempt() {
     let executions = &leaf(&state).nodes["agent"].executions;
     assert_eq!(executions.len(), 1);
     assert_eq!(executions[exec_id].attempts.len(), 1);
-    assert_eq!(
-        executions[exec_id].attempts[0].agent,
-        Some(json!({"answer": 21}))
-    );
+    let child = executions[exec_id].attempts[0].agent.as_ref().unwrap();
+    assert_eq!(child["status"], "succeeded");
+    assert_eq!(child["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(child["final_message"]["values"]["answer"], 21);
     assert_eq!(downstream.load(Ordering::SeqCst), 1);
 }
 
@@ -1087,28 +1450,16 @@ fn terminal_run_observes_cached_results_without_calls_or_new_ids() {
 struct LocalEvents {
     events: std::vec::IntoIter<Result<Event, Error>>,
     marker: Arc<()>,
-    state: Arc<Mutex<Option<Arc<serde_json::Value>>>>,
 }
 impl Stream for LocalEvents {
     type Item = Result<Event, Error>;
     fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         assert_eq!(Arc::strong_count(&self.marker), 1);
-        let event = self.events.next();
-        if let Some(Ok(Event::Complete { message, usage, .. })) = &event {
-            *self.state.lock().unwrap() = Some(Arc::new(json!({
-                "type": "custom",
-                "status": "succeeded",
-                "stream": true,
-                "usage": usage,
-                "final_message": message
-            })));
-        }
-        Poll::Ready(event)
+        Poll::Ready(self.events.next())
     }
 }
 struct LocalAgent;
 impl Agent for LocalAgent {
-    type State = halo::agent::State;
     type Reply = halo::agent::reply::Handle;
     async fn reply(
         &self,
@@ -1125,20 +1476,23 @@ impl Agent for LocalAgent {
     type Stream = LocalEvents;
     async fn run(
         &self,
-        _: Cancellation,
-        _: i64,
-        _: i64,
-        _: Input,
-        _stream: bool,
+        cancellation: Cancellation,
+        session_id: i64,
+        chat_id: i64,
+        input: Input,
+        stream: bool,
     ) -> Result<halo::agent::Run<Self::Stream>, Error> {
-        let state = Arc::new(Mutex::new(None));
-        Ok(halo::agent::Run::new(state.clone(), move |_, _, _| {
-            LocalEvents {
+        Ok(halo::agent::Run::new(
+            cancellation,
+            session_id,
+            chat_id,
+            input,
+            stream,
+            move |_, _, _| LocalEvents {
                 events: vec![Ok(complete("local", 21, 4))].into_iter(),
                 marker: Arc::new(()),
-                state,
-            }
-        }))
+            },
+        ))
     }
 }
 
@@ -1168,7 +1522,7 @@ fn native_send_agent_stream_runs_without_extra_executor() {
         let nested = wrapper.attempts[0].graph.as_ref().unwrap();
         let execution = nested.nodes["agent"].executions.values().next().unwrap();
         let child = execution.attempts[0].agent.as_ref().unwrap();
-        assert_eq!(child["type"], "custom");
+        assert_eq!(child["type"], "agent");
         assert_eq!(child["status"], "succeeded");
     });
 }

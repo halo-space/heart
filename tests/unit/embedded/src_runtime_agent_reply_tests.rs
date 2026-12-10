@@ -43,7 +43,7 @@ fn register(run: &Handle, id: i64) -> oneshot::Receiver<Message> {
             feedback: None,
         },
     );
-    run.0.order.lock().unwrap().push_back(id);
+    run.0.order.lock().unwrap().push_back(Key::Agent(id));
     receiver
 }
 
@@ -144,7 +144,7 @@ fn invalid_approval_does_not_consume_the_presented_question() {
         hub.submit(invalid, &Cancellation::new()).unwrap_err().code.as_str(), "INVALID_ARGUMENTS"
     );
     assert!(receiver.try_recv().is_err());
-    assert_eq!(run.0.order.lock().unwrap().front(), Some(&501));
+    assert_eq!(run.0.order.lock().unwrap().front(), Some(&Key::Agent(501)));
 }
 
 #[test]
@@ -362,7 +362,7 @@ async fn interleaved_nested_questions_share_fifo_without_crossing_owners() {
     }
     assert_eq!(
         *root.0.order.lock().unwrap(),
-        VecDeque::from([721, 722, 723])
+        VecDeque::from([721, 722, 723].map(Key::Agent))
     );
 
     // Replies do not carry a public locator. The first payload is always
@@ -471,9 +471,9 @@ fn presenting_an_approval_commits_its_actual_tool_step_and_fifo_locator() {
             .lock()
             .unwrap()
             .iter()
-            .copied()
+            .cloned()
             .collect::<Vec<_>>(),
-        [501]
+        [Key::Agent(501)]
     );
 }
 
@@ -527,9 +527,9 @@ fn answer_transition_rejects_non_fifo_approval_without_mutating_runtime_facts() 
             .lock()
             .unwrap()
             .iter()
-            .copied()
+            .cloned()
             .collect::<Vec<_>>(),
-        [501, 502]
+        [Key::Agent(501), Key::Agent(502)]
     );
 }
 

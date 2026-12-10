@@ -100,7 +100,6 @@ type SubgraphFuture = std::pin::Pin<
 pub(super) struct SubgraphScenes {
     pub(super) snapshot: Option<Box<graph::State>>,
     pub(super) history: Option<Box<graph::State>>,
-    pub(super) reply: Option<RecoveryReply>,
 }
 
 pub(super) fn run_subgraph(
@@ -113,11 +112,7 @@ pub(super) fn run_subgraph(
     scenes: SubgraphScenes,
 ) -> SubgraphFuture {
     Box::pin(async move {
-        let SubgraphScenes {
-            snapshot,
-            history,
-            reply,
-        } = scenes;
+        let SubgraphScenes { snapshot, history } = scenes;
         let messages: Messages =
             serde_json::from_value(input).map_err(|error| SubgraphFailure {
                 error: Error::new("INVALID_ARGUMENTS", error.to_string()),
@@ -156,7 +151,6 @@ pub(super) fn run_subgraph(
                 .map_err(|error| SubgraphFailure { error, state: None })?,
         };
         runtime.retry_source = history;
-        runtime.recovery_reply = reply;
         let run_input = runtime.state.initial.clone().unwrap_or(messages);
         let output = runtime
             .execute(run_input, next_exec_id, cancellation)

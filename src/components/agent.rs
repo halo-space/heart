@@ -3,10 +3,8 @@
 //! Runtime-owned execution graphs and node state live under `runtime::agent`.
 
 use std::{
-    marker::PhantomData,
     pin::Pin,
     sync::{Arc, Mutex},
-    task::{Context, Poll},
 };
 
 use futures_core::Stream;
@@ -60,134 +58,36 @@ impl Payload {
 
 pub(crate) type LiveState = Arc<Mutex<Option<Arc<Value>>>>;
 
-type Initialize<S, R> = Box<dyn FnOnce(bool, Option<Value>, Option<R>) -> S + Send>;
+pub(crate) type Initialize<S, R> =
+    Box<dyn FnOnce(bool, Option<Value>, Option<R>, LiveState) -> S + Send>;
 
-struct Load<R> {
-    previous: Option<Value>,
-    reply: Option<R>,
+pub(crate) struct Load<R> {
+    pub(crate) previous: Option<Value>,
+    pub(crate) reply: Option<R>,
 }
 
 /// A running Agent and its live, read-only State.
-pub struct Run<S, T, R> {
-    stream: Option<Pin<Box<S>>>,
-    initialize: Option<Initialize<S, R>>,
-    load: Option<Box<Load<R>>>,
-    state: LiveState,
-    state_type: PhantomData<fn() -> T>,
+pub struct Run<S, R> {
+    pub(crate) stream: Option<Pin<Box<S>>>,
+    pub(crate) initialize: Option<Initialize<S, R>>,
+    pub(crate) load: Option<Box<Load<R>>>,
+    pub(crate) state: LiveState,
+    pub(crate) cancellation: Option<Cancellation>,
+    pub(crate) cancellation_waiter: Option<crate::cancellation::Registration>,
+    pub(crate) result: Option<crate::event::Event>,
+    pub(crate) finished: bool,
 }
 
-impl<S, T, R> std::fmt::Debug for Run<S, T, R> {
+impl<S, R> std::fmt::Debug for Run<S, R> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("Run").finish_non_exhaustive()
     }
 }
 
-impl<S, T, R> Run<S, T, R> {
-    /// Construct a run whose stream is initialized on its first poll.
-    ///
-    /// The initializer receives whether the run is nested, the child state
-    /// saved by its owning Attempt, and the owner's reply handle. A root run
-    /// receives `(false, None, None)` and can load its configured Checkpoint.
-    pub fn new(
-        state: Arc<Mutex<Option<Arc<Value>>>>,
-        initialize: impl FnOnce(bool, Option<Value>, Option<R>) -> S + Send + 'static,
-    ) -> Self {
-        Self {
-            stream: None,
-            initialize: Some(Box::new(initialize)),
-            load: None,
-            state,
-            state_type: PhantomData,
-        }
-    }
-
-    pub(crate) fn load(&mut self, previous: Option<Value>, reply: Option<R>) -> Result<(), Error> {
-        if self.initialize.is_none() || self.load.is_some() {
-            return Err(Error::new(
-                "CONFLICT",
-                "Agent run must be loaded once before polling",
-            ));
-        }
-        self.load = Some(Box::new(Load { previous, reply }));
-        Ok(())
-    }
-
-    pub(crate) fn live_state(&self) -> LiveState {
-        Arc::clone(&self.state)
-    }
-
-    pub(crate) fn map<U, V>(
-        self,
-        map: impl FnOnce(Pin<Box<S>>) -> U + Send + 'static,
-    ) -> Run<U, V, R>
-    where
-        S: 'static,
-        R: 'static,
-    {
-        let (stream, initialize) = match (self.stream, self.initialize) {
-            (Some(stream), _) => (Some(Box::pin(map(stream))), None),
-            (_, Some(initialize)) => {
-                let initialize: Initialize<U, R> = Box::new(move |nested, previous, reply| {
-                    map(Box::pin(initialize(nested, previous, reply)))
-                });
-                (None, Some(initialize))
-            }
-            (None, None) => unreachable!("Run must have a stream or initializer"),
-        };
-        Run {
-            stream,
-            initialize,
-            load: self.load,
-            state: self.state,
-            state_type: PhantomData,
-        }
-    }
-
-    /// Read the latest in-memory State for this run.
-    pub fn state(&self) -> Result<T, Error>
-    where
-        T: serde::de::DeserializeOwned,
-    {
-        let snapshot = self
-            .state
-            .lock()
-            .map_err(|_| Error::new("CONFLICT", "Agent State lock poisoned"))?
-            .clone()
-            .ok_or_else(|| Error::new("CONFLICT", "Agent State is not available yet"))?;
-        serde_json::from_value((*snapshot).clone())
-            .map_err(|error| Error::new("INVALID_STATE", error.to_string()))
-    }
-}
-
-impl<S, T, R> Stream for Run<S, T, R>
-where
-    S: Stream<Item = Result<crate::event::Event, Error>>,
-{
-    type Item = Result<crate::event::Event, Error>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if let Some(initialize) = self.initialize.take() {
-            let stream = match self.load.take() {
-                Some(load) => initialize(true, load.previous, load.reply),
-                None => initialize(false, None, None),
-            };
-            self.stream = Some(Box::pin(stream));
-        }
-        self.stream
-            .as_mut()
-            .expect("Agent stream")
-            .as_mut()
-            .poll_next(cx)
-    }
-}
-
-type RunResult<S, T, R> = Result<Run<S, T, R>, Error>;
+type RunResult<S, R> = Result<Run<S, R>, Error>;
 
 /// Execution contract shared by native and application-defined Agents.
 pub trait Agent: Send + Sync {
-    /// Read-only state type returned by this Agent's `Run::state`.
-    type State: serde::de::DeserializeOwned;
-
     /// Reply delivery handle. Agents registered with Heart's SubAgent or
     /// Workflow use `halo::agent::reply::Handle`.
     type Reply: Send + Sync;
@@ -211,7 +111,7 @@ pub trait Agent: Send + Sync {
         chat_id: i64,
         input: Input,
         stream: bool,
-    ) -> impl Future<Output = RunResult<Self::Stream, Self::State, Self::Reply>> + Send;
+    ) -> impl Future<Output = RunResult<Self::Stream, Self::Reply>> + Send;
 
     /// Submit feedback to a live question. Business events stay on run's stream.
     /// The cancellation value scopes this reply submission, not other runs.

@@ -21,6 +21,7 @@ pub(crate) mod model_steps;
 pub mod node;
 pub mod permission;
 pub mod preparation;
+mod run;
 pub mod status;
 pub(crate) mod step;
 
@@ -79,5 +80,4 @@ pub struct State {
 }
 
 pub(crate) use crate::components::agent::LiveState;
-pub type Run<S, T = State, R = crate::runtime::reply::Handle> =
-    crate::components::agent::Run<S, T, R>;
+pub type Run<S, R = crate::runtime::reply::Handle> = crate::components::agent::Run<S, R>;

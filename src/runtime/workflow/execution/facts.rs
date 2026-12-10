@@ -3,7 +3,7 @@
 //! These helpers only inspect or combine already committed execution facts.
 //! They do not advance the graph and do not create a second state owner.
 
-use super::{Error, Messages, Value, graph, node};
+use super::{Error, Messages, graph, node};
 use std::collections::BTreeMap;
 
 /// Locate the current input message without guessing from message order.
@@ -75,7 +75,7 @@ pub(super) fn attempt_waiting(attempt: &node::Attempt) -> bool {
             .and_then(|scene| scene["waits"].as_array())
             .is_some_and(|waits| !waits.is_empty())
         || attempt.graph.as_ref().is_some_and(|state| {
-            !state.waits.is_empty()
+            state.status == graph::Status::Paused
                 || !state.pauses().is_empty()
                 || state
                     .nodes
@@ -140,39 +140,6 @@ pub(super) fn prepend_agent_observations(attempt: &mut node::Attempt, base: &nod
     }
     steps.append(&mut attempt.steps);
     attempt.steps = steps;
-}
-
-pub(super) fn agent_scene_for_reply_path<'a>(
-    state: &'a graph::State,
-    path: &[graph::ReplyExecution],
-) -> Result<&'a Value, Error> {
-    let Some((first, rest)) = path.split_first() else {
-        return Err(Error::new("INVALID_STATE", "saved reply path is empty"));
-    };
-    let execution = state
-        .nodes
-        .get(&first.node_id)
-        .and_then(|node| node.executions.get(&first.exec_id))
-        .filter(|execution| execution.idx == state.step)
-        .ok_or_else(|| Error::new("INVALID_STATE", "saved reply execution is stale"))?;
-    let attempt = execution
-        .attempts
-        .last()
-        .filter(|attempt| attempt.idx == first.idx)
-        .ok_or_else(|| Error::new("INVALID_STATE", "saved reply Attempt is stale"))?;
-    if rest.is_empty() {
-        return attempt
-            .agent
-            .as_ref()
-            .ok_or_else(|| Error::new("INVALID_STATE", "saved reply has no Agent scene"));
-    }
-    agent_scene_for_reply_path(
-        attempt
-            .graph
-            .as_deref()
-            .ok_or_else(|| Error::new("INVALID_STATE", "saved reply Graph scene is missing"))?,
-        rest,
-    )
 }
 
 pub(crate) fn attempt_question(attempt: &node::Attempt) -> Result<bool, Error> {

@@ -9,6 +9,7 @@ use crate::components::model::token::Usage;
 /// make complete-returning components such as Embed or Function emit a stream.
 /// Complete represents an invocation result, not its containing Node/Workflow
 /// status. Runtime states are not independently broadcast through this enum.
+/// Each `Complete.message` retains its structured `values` for consumers.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum Event {
     Delta {

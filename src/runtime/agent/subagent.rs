@@ -20,7 +20,7 @@ use std::task::{Context, Poll};
 
 type ErasedStream =
     Pin<Box<dyn futures_core::Stream<Item = Result<Event, Error>> + Send + 'static>>;
-type Run = crate::components::agent::Run<ErasedStream, Value, crate::agent::reply::Handle>;
+type Run = super::Run<ErasedStream>;
 type RunFuture = Pin<Box<dyn Future<Output = Result<Run, Error>> + Send + 'static>>;
 
 trait ErasedAgent: Send + Sync {

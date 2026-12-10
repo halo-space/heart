@@ -156,7 +156,6 @@ impl<M> crate::agent::Agent for Agent<M>
 where
     M: Chat + 'static,
 {
-    type State = crate::agent::State;
     type Reply = crate::agent::reply::Handle;
     type Stream = Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send + 'static>>;
 

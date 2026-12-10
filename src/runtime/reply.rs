@@ -79,7 +79,8 @@ struct RunState {
     questions: Arc<Mutex<BTreeMap<i64, Question>>>,
     /// Active question order is the business-assembled FIFO, shared by the
     /// root and all nested handles. IDs identify questions; they do not sort it.
-    order: Arc<Mutex<VecDeque<i64>>>,
+    order: Arc<Mutex<VecDeque<Key>>>,
+    signals: Arc<Mutex<BTreeMap<(i64, String), Signal>>>,
     /// The root owns submission identity; each task polls its own handoff.
     parent: Option<Handle>,
     slot: Option<Slot>,
@@ -96,6 +97,30 @@ struct RunState {
     loading: AtomicBool,
     feedback: Mutex<BTreeMap<String, feedback::Saved>>,
     accepts_feedback: AtomicBool,
+}
+
+/// Identifies the actual waiting owner in the shared run queue.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Key {
+    Agent(i64),
+    Node(i64, String),
+}
+
+struct Signal {
+    sender: Option<oneshot::Sender<Message>>,
+    receiver: Option<oneshot::Receiver<Message>>,
+    submitted: Option<Value>,
+}
+
+impl Signal {
+    fn new() -> Self {
+        let (sender, receiver) = oneshot::channel();
+        Self {
+            sender: Some(sender),
+            receiver: Some(receiver),
+            submitted: None,
+        }
+    }
 }
 
 /// Reply waiting state reconstructed from a saved Agent scene.
@@ -169,8 +194,52 @@ fn feedback_signature(message: &Message) -> Value {
 impl Handle {
     /// Seed only from a validated outer State's existing ordered locators.
     /// Handle ownership/authorization still comes from the actual Steps.
-    pub(crate) fn load_order(&self, ids: Vec<i64>) {
-        *self.0.order.lock().expect("question order lock poisoned") = ids.into_iter().collect();
+    pub(crate) fn load_order(&self, keys: Vec<Key>) {
+        let mut order = self.0.order.lock().expect("question order lock poisoned");
+        let mut signals = self.0.signals.lock().expect("signal lock poisoned");
+        for key in &keys {
+            if let Key::Node(exec_id, wait_id) = key {
+                signals.insert((*exec_id, wait_id.clone()), Signal::new());
+            }
+        }
+        *order = keys.into_iter().collect();
+    }
+
+    pub(crate) fn order(&self) -> Vec<Key> {
+        self.0
+            .order
+            .lock()
+            .expect("question order lock poisoned")
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn signal(
+        &self,
+        exec_id: i64,
+        wait_id: &str,
+    ) -> Result<oneshot::Receiver<Message>, Error> {
+        let mut order = self.0.order.lock().expect("question order lock poisoned");
+        let mut signals = self.0.signals.lock().expect("signal lock poisoned");
+        let key = Key::Node(exec_id, wait_id.into());
+        if !order.contains(&key) {
+            order.push_back(key);
+        }
+        signals
+            .entry((exec_id, wait_id.into()))
+            .or_insert_with(Signal::new)
+            .receiver
+            .take()
+            .ok_or_else(|| Error::new("INVALID_STATE", "Workflow wait already has a receiver"))
+    }
+
+    pub(crate) fn close_signal(&self, exec_id: i64, wait_id: &str) {
+        let mut order = self.0.order.lock().expect("question order lock poisoned");
+        let mut signals = self.0.signals.lock().expect("signal lock poisoned");
+        order
+            .retain(|key| !matches!(key, Key::Node(id, wait) if *id == exec_id && wait == wait_id));
+        signals.remove(&(exec_id, wait_id.into()));
     }
     /// Same run/question directory, separate actual execution handle. Not
     /// another public run, lifecycle, snapshot or output channel.
@@ -189,6 +258,7 @@ impl Handle {
             metadata: self.0.metadata.clone(),
             questions: self.0.questions.clone(),
             order: self.0.order.clone(),
+            signals: self.0.signals.clone(),
             parent: Some(self.clone()),
             accepts_feedback: AtomicBool::new(self.accepts_feedback()),
             slot,
@@ -301,9 +371,18 @@ impl Handle {
             std::mem::take(&mut *self.0.changes.lock().expect("live change lock poisoned"));
         // Dropping channel senders can wake waiting handles; never do it under a lock.
         drop(questions);
-        if !closed_ids.is_empty() {
+        if self.0.parent.is_none() {
+            self.0
+                .order
+                .lock()
+                .expect("question order lock poisoned")
+                .clear();
+            let signals =
+                std::mem::take(&mut *self.0.signals.lock().expect("signal lock poisoned"));
+            drop(signals);
+        } else if !closed_ids.is_empty() {
             let mut order = self.0.order.lock().expect("question order lock poisoned");
-            order.retain(|id| !closed_ids.contains(id));
+            order.retain(|key| !matches!(key, Key::Agent(id) if closed_ids.contains(id)));
         }
         drop(senders);
         drop(changes);

@@ -50,7 +50,7 @@ pub(super) fn terminal_observations(state: &graph::State) -> Vec<crate::event::E
             } else {
                 for message in execution.messages.as_slice() {
                     let mut event = crate::event::Event::Complete {
-                        message: events::project_message(message),
+                        message: message.clone(),
                         usage: message.usage.clone(),
                         finish_reason: None,
                     };
@@ -81,7 +81,7 @@ pub(super) fn cancelled_observations(state: &graph::State) -> Vec<crate::event::
                         && message.role == Role::Assistant
                     {
                         let mut event = crate::event::Event::Complete {
-                            message: events::project_message(message),
+                            message: message.clone(),
                             usage: call.usage.clone(),
                             finish_reason: call.finish_reason.clone(),
                         };
@@ -123,13 +123,13 @@ async fn wait_retry(
     crate::cancellation::check(cancellation)
 }
 
-// The final argument is the already committed Node context restored from
-// Checkpoint; keeping it alongside the retry inputs makes recovery explicit.
+mod signal;
+
+// Retry admission and recovery use the existing Node Attempt and call facts.
 #[allow(clippy::too_many_arguments)]
-#[doc(hidden)]
-pub(crate) fn invoke_with_retry(
-    target: Target,
-    input: Value,
+pub(super) fn invoke_with_retry(
+    mut target: Target,
+    mut input: Value,
     cancellation: crate::Cancellation,
     retry: graph::RetryPolicy,
     next_exec_id: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -137,11 +137,10 @@ pub(crate) fn invoke_with_retry(
     chat_id: i64,
     attempt_start: u32,
     committed: node::Attempt,
-    recovery_reply: Option<RecoveryReply>,
 ) -> Pin<Box<dyn Future<Output = Invocation> + Send + 'static>> {
     Box::pin(async move {
         let mut attempts: Vec<node::Attempt> = Vec::new();
-        if !matches!(&target, Target::Graph { .. })
+        if !matches!(&target, Target::Graph { .. } | Target::Node(_, Some(_)))
             && let Err(error) = events::entered(attempt_start).await
         {
             return Invocation {
@@ -168,7 +167,6 @@ pub(crate) fn invoke_with_retry(
             _ => None,
         };
         let retry_policy = retry.clone();
-        let mut recovery_reply = recovery_reply;
         // A resumed wait continues the same Attempt. Its existing idx consumes
         // the original execution's retry budget; recovery never resets it.
         for offset in 0..=retry.max_retries.saturating_sub(attempt_start) {
@@ -187,8 +185,8 @@ pub(crate) fn invoke_with_retry(
                     graph: None,
                 };
             }
-            let call_result = match &target {
-                Target::Node(executor) => {
+            let call_result = match &mut target {
+                Target::Node(executor, saved) => {
                     if let Some(future) = executor.call_with_recovery(
                         input.clone(),
                         cancellation.clone(),
@@ -232,7 +230,14 @@ pub(crate) fn invoke_with_retry(
                             }
                         }
                     } else {
-                        executor.call(input.clone(), cancellation.clone()).await
+                        signal::call(
+                            executor.as_ref(),
+                            &mut input,
+                            saved.take(),
+                            idx,
+                            &cancellation,
+                        )
+                        .await
                     }
                 }
                 Target::Agent(executor, restore) => {
@@ -271,24 +276,6 @@ pub(crate) fn invoke_with_retry(
                     agent_input
                         .metadata
                         .insert("chat_id".into(), Value::from(chat_id));
-                    if let Some(reply) = recovery_reply.take() {
-                        if !reply.path.is_empty() {
-                            let error = Error::new(
-                                "INVALID_STATE",
-                                "saved reply was not routed through its nested Graph",
-                            );
-                            attempt.status = node::status::attempt::Status::Failed;
-                            attempt.error = Some(error.clone());
-                            attempts.push(attempt);
-                            return Invocation {
-                                attempts,
-                                outcome: Outcome::Failed(error),
-                                graph: None,
-                            };
-                        }
-                        agent_input.payload = reply.input.payload;
-                        agent_input.metadata.extend(reply.input.metadata);
-                    }
                     let run = events::with_attempt(
                         idx,
                         executor.call(agent_input, cancellation.clone(), restore.clone()),
@@ -325,7 +312,6 @@ pub(crate) fn invoke_with_retry(
                     }
                 }
                 Target::Graph { workflow, .. } => {
-                    let nested_reply = recovery_reply.take();
                     match events::with_attempt(
                         idx,
                         run_subgraph(
@@ -338,7 +324,6 @@ pub(crate) fn invoke_with_retry(
                             SubgraphScenes {
                                 snapshot: graph_retry_state.clone(),
                                 history: graph_retry_history.clone(),
-                                reply: nested_reply,
                             },
                         ),
                     )

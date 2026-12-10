@@ -228,7 +228,7 @@ impl<A: crate::agent::Agent<Reply = crate::agent::reply::Handle> + 'static> Eras
                                 message.usage = call_usage.clone();
                             }
                             let notification = Event::Complete {
-                                message: crate::runtime::workflow::events::project_message(&message),
+                                message: message.clone(),
                                 usage: call_usage.clone(),
                                 finish_reason: finish_reason.clone(),
                             };
@@ -331,12 +331,6 @@ impl<A: crate::agent::Agent<Reply = crate::agent::reply::Handle> + 'static> Eras
                                 // its final scene and observations reach this
                                 // Workflow before the invocation ends.
                                 cancelled_run = true;
-                                if observed.lock().expect("Agent State lock poisoned").clone().is_none() {
-                                    // Opaque custom Agents expose no nested
-                                    // native owner to finish. Their cancelled
-                                    // Complete retains its terminal meaning.
-                                    break;
-                                }
                             }
                         }
                         Err(error) => {

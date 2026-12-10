@@ -294,13 +294,17 @@ impl Handle {
             .expect("saved feedback lock poisoned") = state.feedback;
         let mut order = self.0.order.lock().expect("question order lock poisoned");
         if self.0.parent.is_none() {
-            *order = state.reply_order.into_iter().collect();
+            *order = state
+                .reply_order
+                .into_iter()
+                .map(super::Key::Agent)
+                .collect();
         } else {
             // An enclosing Workflow can already have loaded the global
             // order. A local Agent must never replace it with its own subset.
             for id in state.reply_order {
-                if !order.contains(&id) {
-                    order.push_back(id);
+                if !order.contains(&super::Key::Agent(id)) {
+                    order.push_back(super::Key::Agent(id));
                 }
             }
         }

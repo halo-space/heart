@@ -69,14 +69,6 @@ pub struct State {
     pub nodes: BTreeMap<String, crate::runtime::workflow::node::State>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[doc(hidden)]
-pub struct ReplyExecution {
-    pub node_id: String,
-    pub exec_id: i64,
-    pub idx: u32,
-}
-
 mod identity;
 mod schedule;
 mod transition;

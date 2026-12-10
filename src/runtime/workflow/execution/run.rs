@@ -38,7 +38,9 @@ impl Engine {
                 self.state.status = graph::Status::Cancelled;
                 return Err(Error::new("CANCELLED", "workflow run cancelled"));
             }
-            if let Some((node_id, exec_id, _wait_id, response)) = self.state.resolved_wait() {
+            if let Some((node_id, exec_id, _wait_id, response)) = self.state.resolved_wait()
+                && wait::signal(&self.state, &node_id, exec_id).is_none()
+            {
                 let target = self.target_for(&node_id, exec_id)?;
                 let input = match &target {
                     Target::Agent(..) => {
@@ -58,7 +60,7 @@ impl Engine {
                         &node_id,
                         &self.state.nodes[&node_id].executions[&exec_id].from,
                     )?,
-                    Target::Node(_) => {
+                    Target::Node(..) => {
                         let message = current_message(&response)?.ok_or_else(|| {
                             Error::new(
                                 "INVALID_ARGUMENTS",
@@ -94,7 +96,6 @@ impl Engine {
                         self.state.chat_id,
                         start_idx,
                         committed_tool_facts(&self.state.nodes[&node_id].executions[&exec_id]),
-                        None,
                     ),
                 );
                 let invocation =
@@ -178,9 +179,12 @@ impl Engine {
                 } else if let Some(agent) = self.workflow.agent(&node_id) {
                     Target::Agent(agent, None)
                 } else {
-                    Target::Node(self.workflow.executor(&node_id).ok_or_else(|| {
-                        Error::new("UNSUPPORTED", "workflow node has no executor")
-                    })?)
+                    Target::Node(
+                        self.workflow.executor(&node_id).ok_or_else(|| {
+                            Error::new("UNSUPPORTED", "workflow node has no executor")
+                        })?,
+                        None,
+                    )
                 };
                 let input = if matches!(&target, Target::Graph { .. }) {
                     self.graph_input_for(&node_id, &from)?
@@ -279,7 +283,6 @@ impl Engine {
                                         chat_id,
                                         0,
                                         node::Attempt::default(),
-                                        None,
                                     ),
                                 ),
                             ),
@@ -346,7 +349,7 @@ impl Engine {
                             exec_id,
                             attempt,
                             event,
-                            entered,
+                            change,
                             ack,
                         } = *progress;
                         let result = Box::pin(self.accept_progress(
@@ -354,7 +357,7 @@ impl Engine {
                             exec_id,
                             attempt,
                             event,
-                            entered,
+                            change,
                             &cancellation,
                             None,
                         ))

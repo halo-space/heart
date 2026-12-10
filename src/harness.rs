@@ -193,7 +193,6 @@ pub struct Agent {
 }
 
 impl crate::agent::Agent for Agent {
-    type State = crate::agent::State;
     type Reply = crate::agent::reply::Handle;
     type Stream = Pin<Box<dyn Stream<Item = Result<crate::event::Event, Error>> + Send + 'static>>;
 

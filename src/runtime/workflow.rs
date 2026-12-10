@@ -49,8 +49,7 @@ pub struct Workflow {
 /// independent from other handles created from the same `Workflow` value.
 pub struct Run {
     stream: Pin<Box<dyn Stream<Item = Result<crate::event::Event, Error>> + Send + 'static>>,
-    contexts: Arc<Mutex<BTreeMap<Key, Option<Engine>>>>,
-    replies: crate::runtime::reply::Hub,
+    replies: crate::runtime::reply::Handle,
     session_id: i64,
     chat_id: i64,
     state: Arc<Mutex<Option<State>>>,
@@ -83,33 +82,7 @@ impl Run {
         input: Input,
     ) -> Result<(), Error> {
         let message = crate::runtime::reply::message(input, self.session_id, self.chat_id)?;
-        if self
-            .state
-            .lock()
-            .map_err(|_| Error::new("INVALID_STATE", "Workflow State lock poisoned"))?
-            .is_none()
-        {
-            return Err(Error::new("NOT_FOUND", "Workflow run has ended"));
-        }
-        let response = Messages::new([message.clone()]);
-        let input = crate::components::payload::from_message(&message);
-        match self.replies.submit(message.clone(), &cancellation) {
-            Ok(()) => Ok(()),
-            Err(error) if error.code == crate::ErrorCode::NotFound => {
-                let mut contexts = self
-                    .contexts
-                    .lock()
-                    .map_err(|_| Error::new("INVALID_STATE", "Workflow execution lock poisoned"))?;
-                let Some(slot) = contexts.get_mut(&(self.session_id, self.chat_id)) else {
-                    return Err(error);
-                };
-                let Some(engine) = slot.as_mut() else {
-                    return Err(error);
-                };
-                engine.reply_saved(response, input, message, &cancellation)
-            }
-            Err(error) => Err(error),
-        }
+        self.replies.submit(message, &cancellation)
     }
 }
 
@@ -163,18 +136,9 @@ impl Workflow {
         input: Input,
         stream: bool,
     ) -> Result<Run, Error> {
-        let (events, state) = self
-            .runtime
-            .run_with_state(cancellation, session_id, chat_id, input, stream)
-            .await?;
-        Ok(Run {
-            stream: events,
-            contexts: Arc::clone(&self.runtime.contexts),
-            replies: self.runtime.replies.clone(),
-            session_id,
-            chat_id,
-            state,
-        })
+        self.runtime
+            .run(cancellation, session_id, chat_id, input, stream)
+            .await
     }
 }
 
@@ -235,7 +199,6 @@ type CheckpointLoad = Arc<
 struct Runtime {
     workflow: Compile,
     contexts: Arc<Mutex<BTreeMap<Key, Option<Engine>>>>,
-    replies: crate::runtime::reply::Hub,
     next_exec_id: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
     max_concurrency: usize,
     memory: Memory,
@@ -245,13 +208,6 @@ struct Runtime {
 }
 
 type Key = (i64, i64);
-
-#[derive(Clone)]
-pub(crate) struct RecoveryReply {
-    pub response: Messages,
-    pub input: Input,
-    pub path: Vec<graph::ReplyExecution>,
-}
 
 /// Reserves one Chat while loading or driving its engine. Drop returns
 /// unfinished work to its own slot and removes settled runs.
@@ -318,7 +274,6 @@ impl Runtime {
         Self {
             workflow,
             contexts: Arc::new(Mutex::new(BTreeMap::new())),
-            replies: Default::default(),
             next_exec_id: None,
             max_concurrency: 100,
             memory: Memory::default(),
@@ -497,26 +452,14 @@ impl Runtime {
         let messages = Messages::new([message]);
         Self::input_with_identity(messages, session_id, chat_id)
     }
-    async fn run_with_state(
+    async fn run(
         &self,
         cancellation: crate::Cancellation,
         session_id: i64,
         chat_id: i64,
         input: Input,
         stream: bool,
-    ) -> Result<
-        (
-            Pin<
-                Box<
-                    dyn futures_core::Stream<Item = Result<crate::event::Event, Error>>
-                        + Send
-                        + 'static,
-                >,
-            >,
-            Arc<Mutex<Option<State>>>,
-        ),
-        Error,
-    > {
+    ) -> Result<Run, Error> {
         let next_exec_id = self.next_exec_id.clone().ok_or_else(|| {
             Error::new(
                 "INVALID_ARGUMENTS",
@@ -547,10 +490,8 @@ impl Runtime {
             .metadata;
         metadata.insert("session_id".into(), session_id.into());
         metadata.insert("chat_id".into(), chat_id.into());
-        let interaction = self.replies.start(metadata)?;
-        if engine.accepts_saved_replies {
-            interaction.load_order(wait::ids(&engine.state)?);
-        }
+        let interaction = crate::runtime::reply::Handle::new(metadata);
+        interaction.load_order(wait::keys(&engine.state)?);
         if engine.state.initial.is_none() {
             // The run owns this slot before calling the application clock.
             // Keep the sampled time even if the handle is dropped before polling.
@@ -567,6 +508,7 @@ impl Runtime {
         engine.state_observer = Some(state.clone());
         engine.reply_owner = Some(interaction.owner());
         let limit = engine.max_concurrency;
+        let replies = interaction.clone();
         let output = events::stream(events::Output::default(), chat_id, async move {
             let result = admission::run(
                 limit,
@@ -579,23 +521,24 @@ impl Runtime {
             drop(engine);
             result
         });
-        if stream {
-            Ok((Box::pin(output), state))
-        } else {
-            Ok((
+        Ok(Run {
+            stream: if stream {
+                Box::pin(output)
+            } else {
                 Box::pin(output.filter_map(|event| async move {
                     match event {
                         Ok(crate::event::Event::Delta { .. }) => None,
                         other => Some(other),
                     }
-                })),
-                state,
-            ))
-        }
+                }))
+            },
+            replies,
+            session_id,
+            chat_id,
+            state,
+        })
     }
 }
 
 pub(crate) mod execution;
 use execution::Engine;
-#[allow(unused_imports)]
-pub(crate) use execution::{Outcome, Target, invoke_with_retry};
