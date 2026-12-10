@@ -33,6 +33,68 @@ fn public_from_dsl_builds_from_loaded_value() {
     let _ = builder;
 }
 
+#[tokio::test]
+async fn duplicate_dsl_bindings_keep_the_original_condition_and_loop() {
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+    use futures_util::StreamExt;
+    use halo::agent::{Cancellation, Error, Input, node::Echo, workflow::with_compile};
+
+    let node = base()["nodes"]["reload_001"].clone();
+    let mut builder = from_dsl(json!({
+        "version": CURRENT_VERSION,
+        "definition_id": "duplicate-bindings",
+        "nodes": {"select": node, "left": node, "right": node},
+        "edges": [
+            {"from": "START", "to": "select"},
+            {"from": "left", "to": "END"},
+            {"from": "right", "to": "END"}
+        ],
+        "conditions": [{"from": "select", "to": ["left", "right"]}],
+        "loops": [{"from": "left", "to": "select"}]
+    }))
+    .unwrap();
+    for name in ["select", "left", "right"] {
+        builder.bind_node(name, Echo).unwrap();
+    }
+    builder
+        .bind_condition("select", |_| async { Ok::<_, Error>(vec!["left".into()]) })
+        .unwrap();
+    let condition = builder
+        .bind_condition("select", |_| async { Ok::<_, Error>(vec!["right".into()]) })
+        .err()
+        .expect("second condition binding must fail");
+    assert_eq!(condition.code.as_str(), "DUPLICATE_CONDITION");
+
+    let checks = AtomicUsize::new(0);
+    builder
+        .bind_loop("left", move |_| {
+            let check = checks.fetch_add(1, Ordering::SeqCst);
+            async move { check == 0 }
+        })
+        .unwrap();
+    let predicate = builder
+        .bind_loop("left", |_| async { false })
+        .err()
+        .expect("second loop binding must fail");
+    assert_eq!(predicate.code.as_str(), "DUPLICATE_LOOP");
+
+    let ids = AtomicI64::new(100);
+    let workflow = with_compile(builder.compile().unwrap())
+        .with_id_fn(move || ids.fetch_add(1, Ordering::SeqCst));
+    let mut run = workflow
+        .run(Cancellation::new(), 1, 1, Input::default(), true)
+        .await
+        .unwrap();
+    while let Some(event) = run.next().await {
+        event.unwrap();
+    }
+    let state = run.state().unwrap();
+    assert_eq!(state.nodes["select"].executions.len(), 2);
+    assert_eq!(state.nodes["left"].executions.len(), 2);
+    assert!(state.nodes["right"].executions.is_empty());
+}
+
 #[test]
 fn public_parser_accepts_page_code_function_source() {
     let mut value = base();

@@ -297,19 +297,7 @@ pub(crate) fn invoke_with_retry(
                     attempt.steps = run.steps;
                     attempt.messages = run.messages;
                     attempt.usage = run.usage;
-                    let agent_wait_id = run
-                        .scene
-                        .as_ref()
-                        .and_then(|scene| scene.get("wait_id"))
-                        .and_then(Value::as_str)
-                        .filter(|wait_id| !wait_id.trim().is_empty())
-                        .map(str::to_owned);
-                    attempt.agent = run.scene.map(|mut scene| {
-                        // An embedded Agent does not own a top-level checkpoint,
-                        // so the Workflow supplies the single run identity.
-                        scene["chat_id"] = Value::from(chat_id);
-                        scene
-                    });
+                    attempt.agent = run.scene.filter(|scene| !scene.is_null());
                     match run.result {
                         Ok(messages) => serde_json::to_value(messages)
                             .map(Signal::Complete)
@@ -319,10 +307,7 @@ pub(crate) fn invoke_with_retry(
                         // FIFO for any actual questions inside it.
                         Err(error)
                             if error.code == crate::ErrorCode::Waiting
-                                && attempt
-                                    .agent
-                                    .as_ref()
-                                    .is_some_and(|scene| scene["type"] == "agent") =>
+                                && attempt.agent.is_some() =>
                         {
                             attempt.status = node::status::attempt::Status::Waiting;
                             attempts.push(attempt);
@@ -332,15 +317,10 @@ pub(crate) fn invoke_with_retry(
                                 graph: None,
                             };
                         }
-                        Err(error) if error.code == crate::ErrorCode::Waiting => {
-                            let wait_id = agent_wait_id
-                                .as_deref()
-                                .or(error.details.as_deref())
-                                .filter(|wait_id| !wait_id.trim().is_empty())
-                                .unwrap_or("agent")
-                                .to_owned();
-                            Ok(Signal::Wait(crate::components::node::Wait { wait_id }))
-                        }
+                        Err(error) if error.code == crate::ErrorCode::Waiting => Err(Error::new(
+                            "INVALID_STATE",
+                            "waiting Agent did not publish a state to recover",
+                        )),
                         Err(error) => Err(error),
                     }
                 }

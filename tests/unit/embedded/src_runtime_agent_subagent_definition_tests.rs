@@ -17,7 +17,7 @@ impl Agent for EmptyAgent {
         _input: Input,
         _stream: bool,
     ) -> Result<halo::agent::Run<Self::Stream>, Error> {
-        Ok(halo::agent::Run::new(stream::empty(), Default::default()))
+        Ok(halo::agent::Run::new(Default::default(), |_, _, _| stream::empty()))
     }
 
     async fn reply(

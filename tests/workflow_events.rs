@@ -110,11 +110,12 @@ impl Agent for ReadyAgent {
         _: Input,
         _stream: bool,
     ) -> Result<halo::agent::Run<Self::Stream>, Error> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(halo::agent::Run::new(
-            stream::iter(self.events.clone()),
-            Default::default(),
-        ))
+        let calls = self.calls.clone();
+        let events = self.events.clone();
+        Ok(halo::agent::Run::new(Default::default(), move |_, _, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            stream::iter(events)
+        }))
     }
 }
 
@@ -420,16 +421,16 @@ impl Agent for GatedAgent {
         _: Input,
         _stream: bool,
     ) -> Result<halo::agent::Run<Self::Stream>, Error> {
-        Ok(halo::agent::Run::new(
+        let gate = self.0.lock().unwrap().take().unwrap();
+        Ok(halo::agent::Run::new(Default::default(), move |_, _, _| {
             Gated {
                 first: Some(Event::Delta {
                     message: text(Role::Assistant, "live delta"),
                 }),
-                gate: self.0.lock().unwrap().take().unwrap(),
+                gate,
                 done: false,
-            },
-            Default::default(),
-        ))
+            }
+        }))
     }
 }
 
@@ -640,6 +641,157 @@ fn waiting_stream_ends_after_saving_the_same_waiting_scene() {
             node::status::execution::Status::Waiting
         );
     });
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    answer: i64,
+}
+
+struct ReceiptAgent {
+    receipt: std::path::PathBuf,
+}
+
+impl Agent for ReceiptAgent {
+    type State = Receipt;
+    type Reply = halo::agent::reply::Handle;
+    type Stream = Pin<Box<dyn Stream<Item = Result<Event, Error>> + Send>>;
+
+    async fn run(
+        &self,
+        cancellation: Cancellation,
+        _: i64,
+        _: i64,
+        _: Input,
+        _: bool,
+    ) -> Result<halo::agent::Run<Self::Stream, Self::State>, Error> {
+        let path = self.receipt.clone();
+        let state = Arc::new(Mutex::new(None));
+        Ok(halo::agent::Run::new(
+            state.clone(),
+            move |embedded, previous, reply| {
+                Box::pin(stream::once(async move {
+                    assert!(embedded && reply.is_some());
+                    if cancellation.is_cancelled() {
+                        return Err(Error::new("CANCELLED", "receipt Agent cancelled"));
+                    }
+                    if let Some(previous) = previous {
+                        let receipt: Receipt = serde_json::from_value(previous)
+                            .map_err(|error| Error::new("INVALID_STATE", error.to_string()))?;
+                        let mut message = text(Role::Assistant, "receipt saved");
+                        message
+                            .values
+                            .insert("answer".into(), json!(receipt.answer));
+                        *state.lock().unwrap() = Some(Arc::new(json!(receipt)));
+                        return Ok(Event::Complete {
+                            message,
+                            usage: None,
+                            finish_reason: Some("stop".into()),
+                        });
+                    }
+
+                    // Exclusive creation makes any repeated execution visible.
+                    use tokio::io::AsyncWriteExt as _;
+                    let mut file = tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(path)
+                        .await
+                        .map_err(|error| Error::new("BACKEND", error.to_string()))?;
+                    file.write_all(b"21")
+                        .await
+                        .map_err(|error| Error::new("BACKEND", error.to_string()))?;
+                    file.flush()
+                        .await
+                        .map_err(|error| Error::new("BACKEND", error.to_string()))?;
+                    *state.lock().unwrap() = Some(Arc::new(json!(Receipt { answer: 21 })));
+                    Err(Error::new("WAITING", "receipt recorded"))
+                })) as Self::Stream
+            },
+        ))
+    }
+
+    async fn reply(&self, _: Cancellation, _: i64, _: i64, _: Input) -> Result<(), Error> {
+        Err(Error::new("NOT_FOUND", "receipt Agent has no question"))
+    }
+}
+
+#[tokio::test]
+async fn workflow_restores_custom_agent_from_its_parent_attempt() {
+    let directory = tempfile::tempdir().unwrap();
+    let receipt = directory.path().join("receipt");
+    let checkpoint_path = directory.path().join("checkpoints");
+    let checkpoint = || halo::agent::core::checkpoint::file::File::new(&checkpoint_path).unwrap();
+    let downstream = Arc::new(AtomicUsize::new(0));
+    let workflow = || {
+        with_compile(graph_with_agent(
+            ReceiptAgent {
+                receipt: receipt.clone(),
+            },
+            1,
+            downstream.clone(),
+        ))
+        .with_checkpoint(checkpoint())
+        .with_id_fn(ids(17_501))
+    };
+    let (session_id, chat_id) = (1007, 1008);
+    let first = workflow();
+    let mut run = first
+        .run(
+            Cancellation::new(),
+            session_id,
+            chat_id,
+            Input::default(),
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(!receipt.exists(), "Agent work begins when polled");
+    assert_eq!(
+        run.next().await.unwrap().unwrap_err().code,
+        halo::agent::ErrorCode::Waiting
+    );
+    assert!(run.next().await.is_none());
+    let paused = run.state().unwrap();
+    let (exec_id, execution) = leaf(&paused).nodes["agent"]
+        .executions
+        .first_key_value()
+        .unwrap();
+    assert_eq!(execution.attempts[0].agent, Some(json!({"answer": 21})));
+    assert!(execution.waits.is_empty());
+    assert_eq!(downstream.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::read(&receipt).unwrap(), b"21");
+    drop(run);
+    drop(first);
+
+    let restored = workflow();
+    let mut run = restored
+        .run(
+            Cancellation::new(),
+            session_id,
+            chat_id,
+            Input::default(),
+            true,
+        )
+        .await
+        .unwrap();
+    let events = run.by_ref().collect::<Vec<_>>().await;
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+    let saved = checkpoint()
+        .load(session_id, chat_id, &Cancellation::new())
+        .await
+        .unwrap();
+    let state: graph::State = serde_json::from_value(saved).unwrap();
+    assert_eq!(state.status, graph::Status::Succeeded);
+    let executions = &leaf(&state).nodes["agent"].executions;
+    assert_eq!(executions.len(), 1);
+    assert_eq!(executions[exec_id].attempts.len(), 1);
+    assert_eq!(
+        executions[exec_id].attempts[0].agent,
+        Some(json!({"answer": 21}))
+    );
+    assert_eq!(downstream.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
@@ -963,14 +1115,13 @@ impl Agent for LocalAgent {
         _stream: bool,
     ) -> Result<halo::agent::Run<Self::Stream>, Error> {
         let state = Arc::new(Mutex::new(None));
-        Ok(halo::agent::Run::new(
+        Ok(halo::agent::Run::new(state.clone(), move |_, _, _| {
             LocalEvents {
                 events: vec![Ok(complete("local", 21, 4))].into_iter(),
                 marker: Arc::new(()),
-                state: state.clone(),
-            },
-            state,
-        ))
+                state,
+            }
+        }))
     }
 }
 

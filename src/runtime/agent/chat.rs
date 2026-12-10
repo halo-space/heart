@@ -390,7 +390,7 @@ where
         .map_err(|error| Error::new("SERIALIZATION", error.to_string()))?;
         let live_state = Arc::new(std::sync::Mutex::new(Some(Arc::new(state))));
         let agent = self.clone();
-        Ok(super::Run::defer(
+        Ok(super::Run::new(
             live_state.clone(),
             move |embedded, previous, reply| {
                 use futures_util::TryStreamExt as _;

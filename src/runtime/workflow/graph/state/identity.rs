@@ -43,48 +43,23 @@ impl State {
         for node in self.nodes.values() {
             for execution in node.executions.values() {
                 for attempt in &execution.attempts {
-                    if let Some(child) = &attempt.graph {
-                        child.check_identity(session_id, chat_id)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Embedded Agent scenes share the Workflow's top-level run identity.
-    /// Normalize that existing identity before publishing or checkpointing
-    /// progress, including scenes nested in child Graph attempts.
-    pub(crate) fn bind_agent_identity(
-        &mut self,
-        session_id: i64,
-        chat_id: i64,
-    ) -> Result<(), Error> {
-        for node in self.nodes.values_mut() {
-            for execution in node.executions.values_mut() {
-                for attempt in &mut execution.attempts {
-                    if let Some(scene) = attempt.agent.as_mut()
-                        && let Some(scene) = scene.as_object_mut()
-                    {
-                        if scene
+                    if let Some(scene) = &attempt.agent
+                        && (scene
                             .get("session_id")
                             .and_then(Value::as_i64)
                             .is_some_and(|saved| saved != session_id)
                             || scene
                                 .get("chat_id")
                                 .and_then(Value::as_i64)
-                                .is_some_and(|saved| saved != chat_id)
-                        {
-                            return Err(Error::new(
-                                "CONFLICT",
-                                "embedded Agent Checkpoint has a different session/chat identity",
-                            ));
-                        }
-                        scene.insert("session_id".into(), session_id.into());
-                        scene.insert("chat_id".into(), chat_id.into());
+                                .is_some_and(|saved| saved != chat_id))
+                    {
+                        return Err(Error::new(
+                            "CONFLICT",
+                            "embedded Agent Checkpoint has a different session/chat identity",
+                        ));
                     }
-                    if let Some(child) = attempt.graph.as_deref_mut() {
-                        child.bind_agent_identity(session_id, chat_id)?;
+                    if let Some(child) = &attempt.graph {
+                        child.check_identity(session_id, chat_id)?;
                     }
                 }
             }

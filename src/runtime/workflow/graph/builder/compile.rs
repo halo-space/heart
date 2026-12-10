@@ -1,4 +1,18 @@
-use super::*;
+//! Complete-graph validation and immutable compilation.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::super::{
+    GraphError, START,
+    definition::{Compile, CompileInner, Definition, Endpoint},
+};
+use super::Builder;
 
 impl Builder {
     pub fn compile(self) -> Result<Compile, GraphError> {
@@ -35,44 +49,7 @@ impl Builder {
         })
     }
 
-    pub(super) fn node_mut(&mut self, node_id: &str) -> Result<&mut NodeDefinition, GraphError> {
-        self.nodes
-            .get_mut(node_id)
-            .ok_or_else(|| GraphError::new("UNKNOWN_NODE", format!("unknown node: {node_id}")))
-    }
-
-    pub(super) fn dsl_node(
-        &self,
-        node_id: &str,
-    ) -> Result<&crate::runtime::workflow::dsl::Node, GraphError> {
-        self.dsl_nodes.get(node_id).ok_or_else(|| {
-            GraphError::new(
-                "UNKNOWN_NODE",
-                format!("node is not declared by the DSL: {node_id}"),
-            )
-        })
-    }
-
-    pub(super) fn dsl_schema(&self, node_id: &str) -> Result<Schema, GraphError> {
-        let node = self.dsl_node(node_id)?;
-        Ok(Schema {
-            input: node.schema.input.clone(),
-            output: node.schema.output.clone(),
-        })
-    }
-
-    pub(super) fn require_dsl_type(&self, node_id: &str, expected: &str) -> Result<(), GraphError> {
-        let node = self.dsl_node(node_id)?;
-        if node.node_type != expected {
-            return Err(GraphError::new(
-                "INVALID_NODE_TYPE",
-                format!("node {node_id} is not a {expected} node"),
-            ));
-        }
-        Ok(())
-    }
-
-    pub(super) fn validate_bindings_present(&self) -> Result<(), GraphError> {
+    fn validate_bindings_present(&self) -> Result<(), GraphError> {
         for node_id in self.nodes.keys() {
             let bound = self.executors.contains_key(node_id)
                 || self.agents.contains_key(node_id)
@@ -103,37 +80,7 @@ impl Builder {
         Ok(())
     }
 
-    pub(super) fn require_node(&self, node_id: &str) -> Result<(), GraphError> {
-        if self.nodes.contains_key(node_id) {
-            Ok(())
-        } else {
-            Err(GraphError::new(
-                "UNKNOWN_NODE",
-                format!("unknown node: {node_id}"),
-            ))
-        }
-    }
-
-    pub(super) fn validate_edge(&self, edge: &Edge) -> Result<(), GraphError> {
-        if matches!(edge.from, Endpoint::End)
-            || matches!(edge.to, Endpoint::Start)
-            || matches!((&edge.from, &edge.to), (Endpoint::Start, Endpoint::End))
-        {
-            return Err(GraphError::new(
-                "INVALID_ENDPOINT",
-                "invalid START/END connection",
-            ));
-        }
-        if let Some(node_id) = edge.from.node() {
-            self.require_node(node_id)?;
-        }
-        if let Some(node_id) = edge.to.node() {
-            self.require_node(node_id)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn validate_graph(&self) -> Result<(), GraphError> {
+    fn validate_graph(&self) -> Result<(), GraphError> {
         let mut entries = Vec::new();
         let mut exits = BTreeSet::new();
         let mut adjacency: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -270,7 +217,7 @@ impl Builder {
         self.validate_bindings()
     }
 
-    pub(super) fn validate_bindings(&self) -> Result<(), GraphError> {
+    fn validate_bindings(&self) -> Result<(), GraphError> {
         for (target_id, target) in &self.nodes {
             let incoming: BTreeSet<&str> = self
                 .graph
@@ -339,7 +286,7 @@ impl Builder {
         Ok(())
     }
 
-    pub(super) fn version(&self) -> Result<String, GraphError> {
+    fn version(&self) -> Result<String, GraphError> {
         let value = serde_json::json!({
             "definition_id": self.definition_id,
             "dsl_nodes": &self.dsl_nodes,
@@ -350,5 +297,21 @@ impl Builder {
         let bytes = serde_json::to_vec(&canonical)
             .map_err(|error| GraphError::new("SERIALIZATION", error.to_string()))?;
         Ok(format!("sha256:{:x}", Sha256::digest(bytes)))
+    }
+}
+
+fn canonicalize(value: Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let sorted: BTreeMap<_, _> = object.into_iter().collect();
+            Value::Object(
+                sorted
+                    .into_iter()
+                    .map(|(key, value)| (key, canonicalize(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(values) => Value::Array(values.into_iter().map(canonicalize).collect()),
+        value => value,
     }
 }

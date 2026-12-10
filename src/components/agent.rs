@@ -60,12 +60,18 @@ impl Payload {
 
 pub(crate) type LiveState = Arc<Mutex<Option<Arc<Value>>>>;
 
-type Load<S, R> = Box<dyn FnOnce(bool, Option<Value>, Option<R>) -> S + Send>;
+type Initialize<S, R> = Box<dyn FnOnce(bool, Option<Value>, Option<R>) -> S + Send>;
+
+struct Load<R> {
+    previous: Option<Value>,
+    reply: Option<R>,
+}
 
 /// A running Agent and its live, read-only State.
 pub struct Run<S, T, R> {
     stream: Option<Pin<Box<S>>>,
-    load: Option<Load<S, R>>,
+    initialize: Option<Initialize<S, R>>,
+    load: Option<Box<Load<R>>>,
     state: LiveState,
     state_type: PhantomData<fn() -> T>,
 }
@@ -77,41 +83,32 @@ impl<S, T, R> std::fmt::Debug for Run<S, T, R> {
 }
 
 impl<S, T, R> Run<S, T, R> {
-    /// Bind an event stream to the state published by this invocation.
-    pub fn new(stream: S, state: Arc<Mutex<Option<Arc<Value>>>>) -> Self {
+    /// Construct a run whose stream is initialized on its first poll.
+    ///
+    /// The initializer receives whether the run is nested, the child state
+    /// saved by its owning Attempt, and the owner's reply handle. A root run
+    /// receives `(false, None, None)` and can load its configured Checkpoint.
+    pub fn new(
+        state: Arc<Mutex<Option<Arc<Value>>>>,
+        initialize: impl FnOnce(bool, Option<Value>, Option<R>) -> S + Send + 'static,
+    ) -> Self {
         Self {
-            stream: Some(Box::pin(stream)),
+            stream: None,
+            initialize: Some(Box::new(initialize)),
             load: None,
             state,
             state_type: PhantomData,
         }
     }
 
-    /// Construct the stream after the owner has selected its recovery data.
-    /// The closure receives whether the run is nested, followed by the saved
-    /// state and reply handle. The returned
-    /// stream performs asynchronous work when first polled.
-    pub fn defer(
-        state: Arc<Mutex<Option<Arc<Value>>>>,
-        load: impl FnOnce(bool, Option<Value>, Option<R>) -> S + Send + 'static,
-    ) -> Self {
-        Self {
-            stream: None,
-            load: Some(Box::new(load)),
-            state,
-            state_type: PhantomData,
-        }
-    }
-
     pub(crate) fn load(&mut self, previous: Option<Value>, reply: Option<R>) -> Result<(), Error> {
-        if let Some(load) = self.load.take() {
-            self.stream = Some(Box::pin(load(true, previous, reply)));
-        } else if previous.is_some() {
+        if self.initialize.is_none() || self.load.is_some() {
             return Err(Error::new(
-                "UNSUPPORTED",
-                "Agent run cannot load a saved Attempt",
+                "CONFLICT",
+                "Agent run must be loaded once before polling",
             ));
         }
+        self.load = Some(Box::new(Load { previous, reply }));
         Ok(())
     }
 
@@ -127,12 +124,22 @@ impl<S, T, R> Run<S, T, R> {
         S: 'static,
         R: 'static,
     {
-        match (self.stream, self.load) {
-            (Some(stream), _) => Run::new(map(stream), self.state),
-            (_, Some(load)) => Run::defer(self.state, |nested, previous, reply| {
-                map(Box::pin(load(nested, previous, reply)))
-            }),
+        let (stream, initialize) = match (self.stream, self.initialize) {
+            (Some(stream), _) => (Some(Box::pin(map(stream))), None),
+            (_, Some(initialize)) => {
+                let initialize: Initialize<U, R> = Box::new(move |nested, previous, reply| {
+                    map(Box::pin(initialize(nested, previous, reply)))
+                });
+                (None, Some(initialize))
+            }
             (None, None) => unreachable!("Run must have a stream or initializer"),
+        };
+        Run {
+            stream,
+            initialize,
+            load: self.load,
+            state: self.state,
+            state_type: PhantomData,
         }
     }
 
@@ -159,8 +166,12 @@ where
     type Item = Result<crate::event::Event, Error>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if let Some(load) = self.load.take() {
-            self.stream = Some(Box::pin(load(false, None, None)));
+        if let Some(initialize) = self.initialize.take() {
+            let stream = match self.load.take() {
+                Some(load) => initialize(true, load.previous, load.reply),
+                None => initialize(false, None, None),
+            };
+            self.stream = Some(Box::pin(stream));
         }
         self.stream
             .as_mut()

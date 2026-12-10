@@ -93,18 +93,21 @@ impl halo::agent::Agent for CountingSubAgent {
         _input: Input,
         _stream: bool,
     ) -> Result<halo::agent::Run<Self::Stream>, Error> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        let calls = self.calls.clone();
         let mut message = Message::new(Role::Assistant);
         message.parts.push(Part {
             r#type: "text".into(),
             data: halo::agent::model::parts::object(json!({"value": "done child"})),
             mime_type: None,
         });
-        Ok(halo::agent::Run::new(futures_util::stream::iter(vec![Ok(Event::Complete {
-            message,
-            usage: None,
-            finish_reason: Some("stop".into()),
-        })]), Default::default()))
+        Ok(halo::agent::Run::new(Default::default(), move |_, _, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            futures_util::stream::iter(vec![Ok(Event::Complete {
+                message,
+                usage: None,
+                finish_reason: Some("stop".into()),
+            })])
+        }))
     }
 }
 

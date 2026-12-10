@@ -184,9 +184,6 @@ fn scene_node<'a>(scene: &'a Value, id: &str) -> Result<Option<&'a Value>, Error
 }
 
 fn check_scene(scene: &Value) -> Result<(), Error> {
-    if scene["type"] != "agent" {
-        return Err(invalid("waiting locator child scene is not Agent state"));
-    }
     if !matches!(
         scene["status"].as_str(),
         Some("running" | "waiting" | "paused")

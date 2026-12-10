@@ -144,7 +144,7 @@ impl Engine {
         }
         let session_id = self.state.session_id;
         let chat_id = self.state.chat_id;
-        self.state.bind_agent_identity(session_id, chat_id)?;
+        self.state.check_identity(session_id, chat_id)?;
         if !delta {
             wait::update(&mut self.state, node_id, exec_id)?;
         }
